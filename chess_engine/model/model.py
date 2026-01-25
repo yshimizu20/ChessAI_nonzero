@@ -1,7 +1,8 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-import torch.utils.checkpoint as checkpoint
+# Note: gradient checkpointing disabled during debugging
+# import torch.utils.checkpoint as checkpoint
 
 from chess_engine.utils.state import STATE_CHANNELS
 
@@ -47,7 +48,8 @@ class ChessModel(nn.Module):
 
         for layer in self.res_layers:
             # Standard ResNet: ReLU after skip connection addition
-            x = F.relu(checkpoint.checkpoint(layer, x) + x)
+            # Note: gradient checkpointing disabled during debugging
+            x = F.relu(layer(x) + x)
 
         policy_out = self.conv_policy(x)
         policy_out = self.bn_policy(policy_out)
