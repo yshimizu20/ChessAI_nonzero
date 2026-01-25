@@ -172,7 +172,16 @@ def createStateObj(board):
 tag = {"1/2-1/2": 0.0, "1-0": 1.0, "0-1": -1.0}
 
 
-def createData(fp, n_data=200):
+def createData(fp, n_data=200, gamma=0.99):
+    """
+    Create training data from PGN games.
+    
+    Args:
+        fp: File pointer to the PGN file
+        n_data: Number of games to process
+        gamma: Discount factor for value targets (0.99-0.999 recommended).
+               Positions closer to the game's end get higher weight.
+    """
     X, y, win = [], [], []
 
     for i in range(n_data):
@@ -191,7 +200,7 @@ def createData(fp, n_data=200):
 
         lst = list(game.mainline_moves())
         len_lst = len(lst)
-        for move in lst[:-1]:
+        for idx, move in enumerate(lst[:-1]):
             X.append(createStateObj(board))
             board.push(move)
             y_ele = torch.zeros(1968, dtype=torch.float32)
@@ -201,6 +210,11 @@ def createData(fp, n_data=200):
                 X.pop()
                 break
             y.append(y_ele)
-            win.append(torch.tensor(w * (i + 1) / len_lst, dtype=torch.float32))
+            
+            # Gamma-based discounting: positions closer to end get higher weight
+            # plies_to_end counts how many moves remain after this position
+            plies_to_end = len_lst - 1 - idx
+            value_target = w * (gamma ** plies_to_end)
+            win.append(torch.tensor(value_target, dtype=torch.float32))
 
     return X, y, win
