@@ -193,14 +193,14 @@ class TestStateChannels:
     """Test that the state representation has the correct number of channels."""
 
     def test_state_channels_count(self):
-        """Verify STATE_CHANNELS is 17."""
-        assert STATE_CHANNELS == 17
+        """Verify STATE_CHANNELS is 21."""
+        assert STATE_CHANNELS == 21
 
     def test_state_tensor_shape(self):
         """Verify that createStateObj produces correct shape."""
         board = chess.Board()
         state = createStateObj(board)
-        assert state.shape == (17, 8, 8), f"Expected shape (17, 8, 8), got {state.shape}"
+        assert state.shape == (21, 8, 8), f"Expected shape (21, 8, 8), got {state.shape}"
 
     def test_no_turn_plane(self):
         """Verify that the turn plane has been removed."""
@@ -210,46 +210,167 @@ class TestStateChannels:
         board_black = chess.Board("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1")
         state_black = createStateObj(board_black)
         
-        # Both should have 17 channels (no turn plane)
-        assert state_white.shape[0] == 17
-        assert state_black.shape[0] == 17
+        # Both should have 21 channels (no turn plane)
+        assert state_white.shape[0] == 21
+        assert state_black.shape[0] == 21
 
 
 class TestCastlingRights:
-    """Test castling rights encoding in canonical representation."""
+    """Test castling rights encoding with Left/Right semantics.
+    
+    Left/Right is relative to the canonical board:
+    - White's turn: Left = Queenside, Right = Kingside
+    - Black's turn: Left = Kingside, Right = Queenside (board is flipped 180°)
+    
+    Trajectory planes include both king AND rook movements.
+    
+    Planes:
+    - 12: My Left Availability (fill with 1.0)
+    - 13: My Left Trajectory (king & rook: -1.0 at start, +1.0 at dest)
+    - 14: My Right Availability (fill with 1.0)
+    - 15: My Right Trajectory (king & rook: -1.0 at start, +1.0 at dest)
+    - 16: Opponent Left Availability
+    - 17: Opponent Left Trajectory
+    - 18: Opponent Right Availability
+    - 19: Opponent Right Trajectory
+    """
 
-    def test_white_castling_rights(self):
-        """Test White's castling rights are encoded as side-to-move."""
-        board = chess.Board()  # White to move with castling rights
+    def test_white_castling_availability(self):
+        """Test White's castling availability planes."""
+        board = chess.Board()  # White to move with all castling rights
         state = createStateObj(board)
         
-        # Planes 12-13 are side-to-move castling rights
-        assert state[12, 0, 0] == 1.0, "White queenside castling should be set"
-        assert state[13, 0, 0] == 1.0, "White kingside castling should be set"
+        # For White: Left = Queenside, Right = Kingside
+        # Plane 12: My Left (Queenside) Availability
+        assert state[12, 0, 0] == 1.0, "White Left (Queenside) should be available"
+        # Plane 14: My Right (Kingside) Availability
+        assert state[14, 0, 0] == 1.0, "White Right (Kingside) should be available"
 
-    def test_black_castling_rights(self):
-        """Test Black's castling rights are encoded as side-to-move."""
+    def test_white_castling_trajectory(self):
+        """Test White's castling trajectory planes with king AND rook."""
+        board = chess.Board()  # White to move with all castling rights
+        state = createStateObj(board)
+        
+        # Plane 13: My Left Trajectory (Queenside)
+        # King: e1 (sq 4) -> c1 (sq 2)
+        # Rook: a1 (sq 0) -> d1 (sq 3)
+        assert state[13, 4 // 8, 4 % 8] == -1.0, "King start (e1) should be -1.0"
+        assert state[13, 2 // 8, 2 % 8] == 1.0, "King dest (c1) should be +1.0"
+        assert state[13, 0 // 8, 0 % 8] == -1.0, "Rook start (a1) should be -1.0"
+        assert state[13, 3 // 8, 3 % 8] == 1.0, "Rook dest (d1) should be +1.0"
+        
+        # Plane 15: My Right Trajectory (Kingside)
+        # King: e1 (sq 4) -> g1 (sq 6)
+        # Rook: h1 (sq 7) -> f1 (sq 5)
+        assert state[15, 4 // 8, 4 % 8] == -1.0, "King start (e1) should be -1.0"
+        assert state[15, 6 // 8, 6 % 8] == 1.0, "King dest (g1) should be +1.0"
+        assert state[15, 7 // 8, 7 % 8] == -1.0, "Rook start (h1) should be -1.0"
+        assert state[15, 5 // 8, 5 % 8] == 1.0, "Rook dest (f1) should be +1.0"
+
+    def test_black_castling_availability(self):
+        """Test Black's castling availability planes (Left/Right after rotation)."""
         board = chess.Board("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1")
         state = createStateObj(board)
         
-        # Planes 12-13 are side-to-move castling rights (Black in this case)
-        assert state[12, 0, 0] == 1.0, "Black queenside castling should be set"
-        assert state[13, 0, 0] == 1.0, "Black kingside castling should be set"
+        # For Black (after 180° flip): Left = Kingside, Right = Queenside
+        # Plane 12: My Left (Kingside) Availability
+        assert state[12, 0, 0] == 1.0, "Black Left (Kingside) should be available"
+        # Plane 14: My Right (Queenside) Availability
+        assert state[14, 0, 0] == 1.0, "Black Right (Queenside) should be available"
+
+    def test_black_castling_trajectory(self):
+        """Test Black's castling trajectory planes with king AND rook (canonical coords)."""
+        board = chess.Board("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1")
+        state = createStateObj(board)
+        
+        # For Black, positions are rotated 180°
+        # Plane 13: My Left Trajectory (Kingside for Black: e8->g8, h8->f8)
+        # King: e8 (sq 60), rot(60) = 3
+        # King dest: g8 (sq 62), rot(62) = 1
+        # Rook: h8 (sq 63), rot(63) = 0
+        # Rook dest: f8 (sq 61), rot(61) = 2
+        assert state[13, 3 // 8, 3 % 8] == -1.0, "King start (canonical) should be -1.0"
+        assert state[13, 1 // 8, 1 % 8] == 1.0, "King dest (canonical) should be +1.0"
+        assert state[13, 0 // 8, 0 % 8] == -1.0, "Rook start (canonical) should be -1.0"
+        assert state[13, 2 // 8, 2 % 8] == 1.0, "Rook dest (canonical) should be +1.0"
+        
+        # Plane 15: My Right Trajectory (Queenside for Black: e8->c8, a8->d8)
+        # King: e8 (sq 60), rot(60) = 3
+        # King dest: c8 (sq 58), rot(58) = 5
+        # Rook: a8 (sq 56), rot(56) = 7
+        # Rook dest: d8 (sq 59), rot(59) = 4
+        assert state[15, 3 // 8, 3 % 8] == -1.0, "King start (canonical) should be -1.0"
+        assert state[15, 5 // 8, 5 % 8] == 1.0, "King dest (canonical) should be +1.0"
+        assert state[15, 7 // 8, 7 % 8] == -1.0, "Rook start (canonical) should be -1.0"
+        assert state[15, 4 // 8, 4 % 8] == 1.0, "Rook dest (canonical) should be +1.0"
+
+    def test_opponent_castling_planes(self):
+        """Test opponent castling planes with king AND rook."""
+        board = chess.Board()  # White to move, Black has castling rights
+        state = createStateObj(board)
+        
+        # Opponent (Black) has both castling rights
+        # For Black as opponent: Left = Queenside, Right = Kingside (from White's perspective)
+        # Plane 16: Opponent Left (Queenside) Availability
+        assert state[16, 0, 0] == 1.0, "Opponent Left should be available"
+        # Plane 18: Opponent Right (Kingside) Availability
+        assert state[18, 0, 0] == 1.0, "Opponent Right should be available"
+        
+        # Plane 17: Opponent Left Trajectory (Queenside: e8->c8, a8->d8)
+        # e8 = sq 60, c8 = sq 58, a8 = sq 56, d8 = sq 59 (no rotation since White to move)
+        assert state[17, 60 // 8, 60 % 8] == -1.0, "Opponent king start (e8) should be -1.0"
+        assert state[17, 58 // 8, 58 % 8] == 1.0, "Opponent king dest (c8) should be +1.0"
+        assert state[17, 56 // 8, 56 % 8] == -1.0, "Opponent rook start (a8) should be -1.0"
+        assert state[17, 59 // 8, 59 % 8] == 1.0, "Opponent rook dest (d8) should be +1.0"
+        
+        # Plane 19: Opponent Right Trajectory (Kingside: e8->g8, h8->f8)
+        # e8 = sq 60, g8 = sq 62, h8 = sq 63, f8 = sq 61
+        assert state[19, 60 // 8, 60 % 8] == -1.0, "Opponent king start (e8) should be -1.0"
+        assert state[19, 62 // 8, 62 % 8] == 1.0, "Opponent king dest (g8) should be +1.0"
+        assert state[19, 63 // 8, 63 % 8] == -1.0, "Opponent rook start (h8) should be -1.0"
+        assert state[19, 61 // 8, 61 % 8] == 1.0, "Opponent rook dest (f8) should be +1.0"
 
     def test_no_castling_rights(self):
         """Test position with no castling rights."""
         board = chess.Board("4k3/8/8/8/8/8/8/4K3 w - - 0 1")
         state = createStateObj(board)
         
-        # All castling planes should be 0
-        assert state[12, 0, 0] == 0.0
-        assert state[13, 0, 0] == 0.0
-        assert state[14, 0, 0] == 0.0
-        assert state[15, 0, 0] == 0.0
+        # All availability planes should be 0
+        assert state[12, 0, 0] == 0.0, "My Left should be unavailable"
+        assert state[14, 0, 0] == 0.0, "My Right should be unavailable"
+        assert state[16, 0, 0] == 0.0, "Opponent Left should be unavailable"
+        assert state[18, 0, 0] == 0.0, "Opponent Right should be unavailable"
+        
+        # All trajectory planes should be empty (all zeros)
+        assert state[13].sum() == 0.0, "My Left trajectory should be empty"
+        assert state[15].sum() == 0.0, "My Right trajectory should be empty"
+        assert state[17].sum() == 0.0, "Opponent Left trajectory should be empty"
+        assert state[19].sum() == 0.0, "Opponent Right trajectory should be empty"
+
+    def test_partial_castling_rights(self):
+        """Test position with only kingside castling rights."""
+        # Only White kingside and Black kingside castling available
+        board = chess.Board("r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R w Kk - 0 1")
+        state = createStateObj(board)
+        
+        # For White: Left = Queenside (unavailable), Right = Kingside (available)
+        assert state[12, 0, 0] == 0.0, "My Left (Queenside) should be unavailable"
+        assert state[14, 0, 0] == 1.0, "My Right (Kingside) should be available"
+        
+        # My Left trajectory should be empty
+        assert state[13].sum() == 0.0, "My Left trajectory should be empty"
+        
+        # My Right trajectory should have king AND rook
+        # King: e1 (sq 4) -> g1 (sq 6)
+        # Rook: h1 (sq 7) -> f1 (sq 5)
+        assert state[15, 4 // 8, 4 % 8] == -1.0, "King start for Right castle"
+        assert state[15, 6 // 8, 6 % 8] == 1.0, "King dest for Right castle"
+        assert state[15, 7 // 8, 7 % 8] == -1.0, "Rook start for Right castle"
+        assert state[15, 5 // 8, 5 % 8] == 1.0, "Rook dest for Right castle"
 
 
 class TestEnPassant:
-    """Test en passant encoding in canonical representation."""
+    """Test en passant encoding in canonical representation (plane 20)."""
 
     def test_en_passant_white(self):
         """Test en passant square encoding for White."""
@@ -258,8 +379,8 @@ class TestEnPassant:
         state = createStateObj(board)
         
         # En passant square d6 is square 43
-        # Should be set in plane 16
-        assert state[16, 43 // 8, 43 % 8] == 1.0, "En passant square should be set"
+        # Should be set in plane 20
+        assert state[20, 43 // 8, 43 % 8] == 1.0, "En passant square should be set"
 
     def test_en_passant_black(self):
         """Test en passant square encoding for Black (canonicalized)."""
@@ -269,7 +390,7 @@ class TestEnPassant:
         
         # En passant square e3 (square 20) should be rotated
         # rot(20) = 43
-        assert state[16, 43 // 8, 43 % 8] == 1.0, \
+        assert state[20, 43 // 8, 43 % 8] == 1.0, \
             "En passant square should be set in canonical coordinates"
 
     def test_no_en_passant(self):
@@ -277,8 +398,8 @@ class TestEnPassant:
         board = chess.Board()
         state = createStateObj(board)
         
-        # Plane 16 should be all zeros
-        assert state[16].sum() == 0.0, "No en passant square should be set"
+        # Plane 20 should be all zeros
+        assert state[20].sum() == 0.0, "No en passant square should be set"
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 import torch
 import torch.nn as nn
-from torch.amp import autocast
+from torch.amp import autocast, GradScaler
 import cProfile
 import pstats
 import io
@@ -18,6 +18,10 @@ elif torch.backends.mps.is_available():
 else:
     device = torch.device("cpu")
 print(f"Using device: {device}")
+
+# GradScaler for mixed precision training stability (CUDA only)
+use_scaler = device.type == "cuda"
+scaler = GradScaler() if use_scaler else None
 
 lr = 1e-3
 batch_size = 30
@@ -168,10 +172,17 @@ def train(
 
             total_loss = policy_loss + 0.75 * value_loss
 
-        # Backward pass stays in float32
-        total_loss.backward()
-        torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
-        optimizer.step()
+        # Backward pass with optional GradScaler for CUDA
+        if scaler:
+            scaler.scale(total_loss).backward()
+            scaler.unscale_(optimizer)
+            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+            scaler.step(optimizer)
+            scaler.update()
+        else:
+            total_loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+            optimizer.step()
 
         scheduler.step()
 
