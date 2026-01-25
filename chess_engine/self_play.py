@@ -48,7 +48,7 @@ def train(
             X, y, win = self_play(model)
         elif data_source == "dataset":
             try:
-                X, y, win = training_iterators[training_idx].get_data(200)
+                X, y, win, legal_masks = training_iterators[training_idx].get_data(200)
             except StopIteration:
                 training_idx += 1
                 if training_idx == len(training_iterators):
@@ -56,11 +56,17 @@ def train(
                 continue
 
         X = torch.stack(X, dim=0).to(device)
-        y = torch.stack(y, dim=0).to(device)
+        y = torch.tensor(y, dtype=torch.long).to(device)  # y is list of indices
         win = torch.stack(win).unsqueeze(1).to(device)
+        if data_source == "dataset":
+            legal_masks = torch.stack(legal_masks, dim=0).to(device)
 
         model.train()
         policy, value = model(X)
+
+        # Apply illegal move masking for dataset training
+        if data_source == "dataset":
+            policy = policy.masked_fill(~legal_masks, -1e9)
 
         # train both networks
         optimizer.zero_grad()
@@ -80,17 +86,23 @@ def train(
             fp.write(f"Policy Loss: {policy_loss}, Value Loss: {value_loss}\n")
 
         del X, y, win, policy, value
+        if data_source == "dataset":
+            del legal_masks
 
         if epoch % 10 == 0:
             # evaluate
-            X, y, win = (
+            X, y, win, legal_masks_test = (
                 testing_iterator.X.to(device),
                 testing_iterator.y.to(device),
                 testing_iterator.win.to(device),
+                testing_iterator.legal_masks.to(device),
             )
 
+            model.eval()
             with torch.no_grad():
                 policy, value = model(X)
+                # Apply illegal move masking during evaluation
+                policy = policy.masked_fill(~legal_masks_test, -1e9)
                 policy_loss = policy_criterion(policy, y)
                 value_loss = value_criterion(value, win)
 
@@ -100,7 +112,7 @@ def train(
                     f"Test Policy Loss: {policy_loss}, Test Value Loss: {value_loss}\n"
                 )
 
-            del X, y, win, policy, value
+            del X, y, win, legal_masks_test, policy, value
 
         # save model
         if epoch % 100 == 99:
@@ -137,6 +149,7 @@ def self_play(model):
 
             # Select best move based on value network
             best_move = None
+            best_move_idx = None
             best_value = float('-inf')
             model.eval()
             with torch.no_grad():
@@ -148,10 +161,11 @@ def self_play(model):
                     _, value = model(state_next)
                     if value.item() > best_value:
                         best_move = move
+                        best_move_idx = idx.item()
                         best_value = value.item()
                     board.pop()
 
-            moves.append(best_move)
+            moves.append(best_move_idx)  # Store index, not chess.Move object
             board.push(best_move)
 
         # get winner
@@ -162,8 +176,9 @@ def self_play(model):
             winner = -1.0
 
         # add to data
+        winner_tensor = torch.tensor(winner, dtype=torch.float32)
         for i in range(len(states)):
-            data.append((states[i], moves[i], winner))
+            data.append((states[i], moves[i], winner_tensor))
 
     random.shuffle(data)
     X, y, win = zip(*data)
