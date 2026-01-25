@@ -8,13 +8,14 @@ from chess_engine.utils.state import STATE_CHANNELS
 
 
 class ChessModel(nn.Module):
-    def __init__(self, num_blocks=4, num_channels=64):
+    def __init__(self, num_blocks=4, num_channels=64, verbose=True):
         """
         Initialize ChessModel with configurable architecture.
         
         Args:
             num_blocks (int): Number of residual blocks (default: 4)
             num_channels (int): Number of channels in conv layers (default: 64)
+            verbose (bool): Print model configuration and parameter counts (default: True)
         
         Default configuration: ~300K parameters for faster training
         """
@@ -42,6 +43,9 @@ class ChessModel(nn.Module):
         self.flatten_value = nn.Flatten()
         self.fc_value1 = nn.Linear(8 * 8 * 4, 32)
         self.fc_value2 = nn.Linear(32, 1)
+        
+        if verbose:
+            self.print_model_summary()
 
     def residual_layer(self):
         return nn.Sequential(
@@ -80,3 +84,81 @@ class ChessModel(nn.Module):
         value_out = torch.tanh(value_out)
 
         return policy_out, value_out
+    
+    def print_model_summary(self):
+        """Print detailed model configuration and parameter counts."""
+        print("\n" + "="*70)
+        print("CHESS MODEL CONFIGURATION")
+        print("="*70)
+        print(f"Architecture: {self.num_blocks} residual blocks, {self.num_channels} channels")
+        print(f"Input channels: {STATE_CHANNELS} (state representation)")
+        print("="*70)
+        
+        def count_parameters(module):
+            return sum(p.numel() for p in module.parameters())
+        
+        print("\nLAYER-BY-LAYER PARAMETER COUNT:")
+        print("-"*70)
+        
+        # Input block
+        input_params = count_parameters(self.conv_input) + count_parameters(self.bn_input)
+        print(f"Input Block:")
+        print(f"  Conv2d({STATE_CHANNELS}, {self.num_channels}, 5x5):".ljust(45) + 
+              f"{count_parameters(self.conv_input):>10,}")
+        print(f"  BatchNorm2d({self.num_channels}):".ljust(45) + 
+              f"{count_parameters(self.bn_input):>10,}")
+        print(f"  {'Subtotal:'.ljust(45)}{input_params:>10,}")
+        print()
+        
+        # Residual blocks
+        total_res_params = 0
+        for i, layer in enumerate(self.res_layers):
+            layer_params = count_parameters(layer)
+            total_res_params += layer_params
+            print(f"Residual Block {i+1}:")
+            print(f"  Conv2d({self.num_channels}, {self.num_channels}, 3x3) x2 + BN x2:".ljust(45) + 
+                  f"{layer_params:>10,}")
+        print(f"  {'Residual Blocks Total:'.ljust(45)}{total_res_params:>10,}")
+        print()
+        
+        # Policy head
+        policy_params = (count_parameters(self.conv_policy) + 
+                        count_parameters(self.bn_policy) + 
+                        count_parameters(self.fc_policy))
+        print(f"Policy Head:")
+        print(f"  Conv2d({self.num_channels}, 2, 1x1):".ljust(45) + 
+              f"{count_parameters(self.conv_policy):>10,}")
+        print(f"  BatchNorm2d(2):".ljust(45) + 
+              f"{count_parameters(self.bn_policy):>10,}")
+        print(f"  Linear(128, 1968):".ljust(45) + 
+              f"{count_parameters(self.fc_policy):>10,}")
+        print(f"  {'Subtotal:'.ljust(45)}{policy_params:>10,}")
+        print()
+        
+        # Value head
+        value_params = (count_parameters(self.conv_value) + 
+                       count_parameters(self.bn_value) + 
+                       count_parameters(self.fc_value1) + 
+                       count_parameters(self.fc_value2))
+        print(f"Value Head:")
+        print(f"  Conv2d({self.num_channels}, 4, 1x1):".ljust(45) + 
+              f"{count_parameters(self.conv_value):>10,}")
+        print(f"  BatchNorm2d(4):".ljust(45) + 
+              f"{count_parameters(self.bn_value):>10,}")
+        print(f"  Linear(256, 32):".ljust(45) + 
+              f"{count_parameters(self.fc_value1):>10,}")
+        print(f"  Linear(32, 1):".ljust(45) + 
+              f"{count_parameters(self.fc_value2):>10,}")
+        print(f"  {'Subtotal:'.ljust(45)}{value_params:>10,}")
+        
+        # Total
+        total_params = count_parameters(self)
+        trainable_params = sum(p.numel() for p in self.parameters() if p.requires_grad)
+        print()
+        print("="*70)
+        print(f"{'TOTAL PARAMETERS:'.ljust(45)}{total_params:>10,}")
+        print(f"{'Trainable parameters:'.ljust(45)}{trainable_params:>10,}")
+        print(f"{'Non-trainable parameters:'.ljust(45)}{(total_params - trainable_params):>10,}")
+        print("="*70)
+        print(f"Model size: ~{total_params / 1e6:.2f}M parameters")
+        print("="*70 + "\n")
