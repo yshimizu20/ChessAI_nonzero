@@ -113,20 +113,23 @@ def createStateObj(board):
 
     # Place pieces on the board (planes 0-11) using batched bitboard extraction
     # Extract all 12 bitboards (6 piece types × 2 colors) in one numpy operation
-    bitboards = np.array([
-        board.pieces_mask(chess.PAWN, stm),
-        board.pieces_mask(chess.KNIGHT, stm),
-        board.pieces_mask(chess.BISHOP, stm),
-        board.pieces_mask(chess.ROOK, stm),
-        board.pieces_mask(chess.QUEEN, stm),
-        board.pieces_mask(chess.KING, stm),
-        board.pieces_mask(chess.PAWN, opp),
-        board.pieces_mask(chess.KNIGHT, opp),
-        board.pieces_mask(chess.BISHOP, opp),
-        board.pieces_mask(chess.ROOK, opp),
-        board.pieces_mask(chess.QUEEN, opp),
-        board.pieces_mask(chess.KING, opp),
-    ], dtype='>u8')  # big-endian uint64
+    bitboards = np.array(
+        [
+            board.pieces_mask(chess.PAWN, stm),
+            board.pieces_mask(chess.KNIGHT, stm),
+            board.pieces_mask(chess.BISHOP, stm),
+            board.pieces_mask(chess.ROOK, stm),
+            board.pieces_mask(chess.QUEEN, stm),
+            board.pieces_mask(chess.KING, stm),
+            board.pieces_mask(chess.PAWN, opp),
+            board.pieces_mask(chess.KNIGHT, opp),
+            board.pieces_mask(chess.BISHOP, opp),
+            board.pieces_mask(chess.ROOK, opp),
+            board.pieces_mask(chess.QUEEN, opp),
+            board.pieces_mask(chess.KING, opp),
+        ],
+        dtype='>u8',
+    )  # big-endian uint64
 
     # Unpack all 12 bitboards to binary in one operation: (12, 8) bytes -> (12, 64) bits
     layers = np.unpackbits(bitboards.view(np.uint8).reshape(12, 8), axis=1)
