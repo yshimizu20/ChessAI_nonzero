@@ -3,11 +3,15 @@ import torch.nn as nn
 import torch.nn.functional as F
 import torch.utils.checkpoint as checkpoint
 
+from chess_engine.utils.state import STATE_CHANNELS
+
 
 class ChessModel(nn.Module):
     def __init__(self):
         super(ChessModel, self).__init__()
-        self.conv_input = nn.Conv2d(35, 128, 5, padding="same")
+        # Input channels match the state representation (18 planes)
+        # See state.py for the description of each plane
+        self.conv_input = nn.Conv2d(STATE_CHANNELS, 128, 5, padding="same")
         self.bn_input = nn.BatchNorm2d(128)
         self.relu_input = nn.ReLU()
 
