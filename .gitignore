@@ -7,3 +7,4 @@ datasets
 log*.txt
 __pycache__
 *.txt
+*.log

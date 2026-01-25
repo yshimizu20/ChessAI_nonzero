@@ -65,81 +65,81 @@ class DataLoaderCluster:
         # DataLoaderCluster is always in training mode (no legal masks)
         self.loaders = [
             DataLoader(f"data/training/lichess_elite_{yr}-{mo:02d}.pgn", training_mode=True)
-            for mo in range(1, 13)
             for yr in range(2020, 2024)
-            if f"lichess_elite_{yr}-{mo:02d}.pgn"
-            in os.listdir("data/training")
+            for mo in range(1, 13)
+            if f"lichess_elite_{yr}-{mo:02d}.pgn" in os.listdir("data/training")
         ]
         self.checkpoint_file = "pgn_checkpoint.log"
-        self.idx = self._load_checkpoint()
+        self.idx, self.training_checkpoint = self._load_checkpoint()
 
     def _load_checkpoint(self):
-        """Load the PGN file index from checkpoint file, or return 0 if not found.
-        Also restores file position and game count if available."""
+        """Load the PGN file index and training state from checkpoint file.
+        Returns (idx, checkpoint_dict) tuple."""
         if not os.path.exists(self.checkpoint_file):
             print("No checkpoint found. Starting from first PGN file.")
-            return 0
-        
+            return 0, {}
+
         try:
-            with open(self.checkpoint_file, "r") as f:
-                lines = f.readlines()
-                
-                # Parse checkpoint data
-                idx = None
-                position = None
-                game_count = None
-                
-                for line in lines:
-                    if line.startswith("index:"):
-                        idx = int(line.split(":", 1)[1].strip())
-                    elif line.startswith("position:"):
-                        position = int(line.split(":", 1)[1].strip())
-                    elif line.startswith("game_count:"):
-                        game_count = int(line.split(":", 1)[1].strip())
-                
-                # Validate the index
-                if idx is None:
-                    print("Warning: checkpoint file malformed (no index). Starting from 0.")
-                    return 0
-                    
-                if not (0 <= idx < len(self.loaders)):
-                    print(f"Warning: checkpoint index {idx} out of bounds. Starting from 0.")
-                    return 0
-                
-                # Restore file position if available
-                if position is not None:
-                    success = self.loaders[idx].seek_to_position(position)
-                    if success:
-                        print(f"Loaded checkpoint: resuming from PGN file index {idx}, position {position}")
-                    else:
-                        print(f"Loaded checkpoint: resuming from PGN file index {idx} (position restore failed, starting from beginning)")
+            # Try to load as torch checkpoint (new format)
+            checkpoint = torch.load(self.checkpoint_file, weights_only=False)
+            
+            # Extract PGN file position
+            idx = checkpoint['pgn_idx']
+            
+            # Validate the index
+            if not (0 <= idx < len(self.loaders)):
+                print(f"Warning: checkpoint index {idx} out of bounds. Starting from 0.")
+                return 0, {}
+            
+            # Restore file position and game count
+            if 'pgn_position' in checkpoint:
+                success = self.loaders[idx].seek_to_position(checkpoint['pgn_position'])
+                if success:
+                    print(f"Loaded checkpoint: resuming from PGN file index {idx}, position {checkpoint['pgn_position']}")
                 else:
-                    print(f"Loaded checkpoint: resuming from PGN file index {idx} (no position saved, starting from beginning)")
-                
-                # Restore game count if available
-                if game_count is not None:
-                    self.loaders[idx].game_count = game_count
-                    print(f"Resuming from game ~{game_count}")
-                
-                return idx
-                
+                    print(f"Loaded checkpoint: resuming from PGN file index {idx} (position restore failed, starting from beginning)")
+            else:
+                print(f"Loaded checkpoint: resuming from PGN file index {idx}")
+            
+            if 'game_count' in checkpoint:
+                self.loaders[idx].game_count = checkpoint['game_count']
+                print(f"Resuming from game ~{checkpoint['game_count']}")
+            
+            # Return both idx and full checkpoint (for training state)
+            return idx, checkpoint
+
         except Exception as e:
             print(f"Warning: error loading checkpoint ({e}). Starting from 0.")
-            return 0
+            return 0, {}
 
-    def save_checkpoint(self):
-        """Save the current PGN file index, position, and game count to checkpoint file."""
+    def save_checkpoint(self, optimizer=None, scheduler=None, scaler=None, step=None):
+        """Save the current PGN file index, position, game count, and training state to checkpoint file."""
         try:
             loader = self.loaders[self.idx]
             filename = loader.filename
             position = loader.get_position()
             game_count = loader.game_count
             
-            with open(self.checkpoint_file, "w") as f:
-                f.write(f"index: {self.idx}\n")
-                f.write(f"file: {filename}\n")
-                f.write(f"position: {position}\n")
-                f.write(f"game_count: {game_count}\n")
+            # Build checkpoint dictionary
+            checkpoint = {
+                'pgn_idx': self.idx,
+                'pgn_file': filename,
+                'pgn_position': position,
+                'game_count': game_count,
+            }
+            
+            # Add training state if provided
+            if optimizer is not None:
+                checkpoint['optimizer_state_dict'] = optimizer.state_dict()
+            if scheduler is not None:
+                checkpoint['scheduler_state_dict'] = scheduler.state_dict()
+            if scaler is not None:
+                checkpoint['scaler_state_dict'] = scaler.state_dict()
+            if step is not None:
+                checkpoint['step'] = step
+            
+            # Save using torch.save
+            torch.save(checkpoint, self.checkpoint_file)
             print(f"Checkpoint saved: PGN file index {self.idx} ({filename}), position {position}, game ~{game_count}")
         except Exception as e:
             print(f"Warning: error saving checkpoint ({e})")

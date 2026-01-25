@@ -27,7 +27,7 @@ lr = 1e-3
 batch_size = 30
 
 # Step-based scheduling constants
-EVAL_EVERY_STEPS = 10
+EVAL_EVERY_STEPS = 100
 SAVE_EVERY_STEPS = 100
 LR_DECAY_EVERY_STEPS = 5000
 
@@ -142,6 +142,19 @@ def train(
     optimizer = torch.optim.Adam(model.parameters(), lr=lr)
     scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=LR_DECAY_EVERY_STEPS, gamma=0.5)
 
+    # Restore training state from checkpoint if it exists
+    if cluster.training_checkpoint:
+        if 'optimizer_state_dict' in cluster.training_checkpoint:
+            optimizer.load_state_dict(cluster.training_checkpoint['optimizer_state_dict'])
+            print(f"Restored optimizer state")
+        if 'scheduler_state_dict' in cluster.training_checkpoint:
+            scheduler.load_state_dict(cluster.training_checkpoint['scheduler_state_dict'])
+            current_lr = scheduler.get_last_lr()[0]
+            print(f"Restored scheduler state, current LR: {current_lr}")
+        if scaler and 'scaler_state_dict' in cluster.training_checkpoint:
+            scaler.load_state_dict(cluster.training_checkpoint['scaler_state_dict'])
+            print(f"Restored scaler state")
+
     # In profile mode, limit steps for faster profiling
     if profile_mode:
         end_step = start_step + profile_steps
@@ -239,8 +252,13 @@ def train(
         # save model
         if (step + 1) % SAVE_EVERY_STEPS == 0:
             torch.save(model.state_dict(), f"saved_models/model_{step + 1}.pth")
-            # Also save the PGN checkpoint to ensure consistency
-            cluster.save_checkpoint()
+            # Save checkpoint with full training state
+            cluster.save_checkpoint(
+                optimizer=optimizer,
+                scheduler=scheduler,
+                scaler=scaler,
+                step=step + 1
+            )
 
 
 if __name__ == "__main__":
