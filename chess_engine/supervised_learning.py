@@ -1,5 +1,6 @@
 import torch
 import torch.nn as nn
+from torch.amp import autocast
 import cProfile
 import pstats
 import io
@@ -10,11 +11,16 @@ from chess_engine.model.model import ChessModel
 from chess_engine.utils.dataloader import DataLoaderCluster, TestLoader
 
 # Hyperparameters
-device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-print("device: ", device)
+if torch.cuda.is_available():
+    device = torch.device("cuda")
+elif torch.backends.mps.is_available():
+    device = torch.device("mps")
+else:
+    device = torch.device("cpu")
+print(f"Using device: {device}")
 
 lr = 1e-3
-# batch_size = 200
+batch_size = 30
 # num_games = 200
 
 cluster = DataLoaderCluster()
@@ -24,36 +30,36 @@ testing_iterator = TestLoader("data/validation/lichess_elite_2020-12.pgn")
 def print_profile_stats(profiler, output_file="profile_results.txt"):
     """
     Format and display profiling results sorted by cumulative time.
-    
+
     Args:
         profiler: cProfile.Profile object with collected stats
         output_file: Path to save detailed profiling results
     """
     # Create a string buffer to capture stats
     s = io.StringIO()
-    
+
     # Sort by cumulative time
     stats = pstats.Stats(profiler, stream=s)
     stats.strip_dirs()  # Remove path prefixes for readability
     stats.sort_stats(SortKey.CUMULATIVE)
-    
-    print("\n" + "="*80)
+
+    print("\n" + "=" * 80)
     print("PROFILING RESULTS - Top 30 functions by cumulative time")
-    print("="*80)
-    
+    print("=" * 80)
+
     # Print to console
     stats.print_stats(30)
-    
+
     # Get the string output
     output = s.getvalue()
     print(output)
-    
+
     # Save to file with more details
     with open(output_file, 'w') as f:
-        f.write("="*80 + "\n")
+        f.write("=" * 80 + "\n")
         f.write("PROFILING RESULTS - Detailed Statistics\n")
-        f.write("="*80 + "\n\n")
-        
+        f.write("=" * 80 + "\n\n")
+
         # Reset the StringIO and get full stats
         s = io.StringIO()
         stats = pstats.Stats(profiler, stream=s)
@@ -61,31 +67,26 @@ def print_profile_stats(profiler, output_file="profile_results.txt"):
         stats.sort_stats(SortKey.CUMULATIVE)
         stats.print_stats()  # Print all functions
         f.write(s.getvalue())
-        
+
         # Also add stats sorted by total time
-        f.write("\n" + "="*80 + "\n")
+        f.write("\n" + "=" * 80 + "\n")
         f.write("SORTED BY TOTAL TIME (time spent in function itself)\n")
-        f.write("="*80 + "\n\n")
+        f.write("=" * 80 + "\n\n")
         s = io.StringIO()
         stats = pstats.Stats(profiler, stream=s)
         stats.strip_dirs()
         stats.sort_stats(SortKey.TIME)
         stats.print_stats(50)
         f.write(s.getvalue())
-    
+
     print(f"\nDetailed profiling results saved to: {output_file}")
-    print("="*80 + "\n")
+    print("=" * 80 + "\n")
 
 
-def profile_training(
-    start_epoch=0,
-    profile_iterations=20,
-    model_path=None,
-    output_file="profile_results.txt"
-):
+def profile_training(start_epoch=0, profile_iterations=20, model_path=None, output_file="profile_results.txt"):
     """
     Run training with cProfile enabled for performance analysis.
-    
+
     Args:
         start_epoch: Starting epoch number
         profile_iterations: Number of iterations to profile
@@ -94,10 +95,10 @@ def profile_training(
     """
     print(f"Starting profiling for {profile_iterations} iterations...")
     print("This will help identify performance bottlenecks.\n")
-    
+
     # Create profiler
     profiler = cProfile.Profile()
-    
+
     # Profile the training function
     profiler.enable()
     train(
@@ -108,7 +109,7 @@ def profile_training(
         profile_iterations=profile_iterations,
     )
     profiler.disable()
-    
+
     # Display and save results
     print_profile_stats(profiler, output_file)
 
@@ -139,7 +140,7 @@ def train(
         print(f"Profile mode enabled: running {profile_iterations} iterations")
 
     for epoch in range(start_epoch, end_epoch):
-        X, y, win = cluster.get_data(30)
+        X, y, win = cluster.get_data(batch_size)
 
         X = torch.stack(X, dim=0).to(device)
         y = torch.stack(y).to(device)  # y is now list of 0-d tensors
@@ -148,18 +149,22 @@ def train(
         model.train()
         optimizer.zero_grad()
 
-        policy, value = model(X)
+        # Enable mixed precision for forward pass and loss
+        with autocast(device_type=str(device).split(':')[0], dtype=torch.float16):
+            policy, value = model(X)
 
-        # Note: We skip illegal move masking during training for performance.
-        # Target moves from PGN are legal by construction, so masking is unnecessary.
-        # Masking is still applied during evaluation to compute accurate metrics.
+            # Note: We skip illegal move masking during training for performance.
+            # Target moves from PGN are legal by construction, so masking is unnecessary.
+            # Masking is still applied during evaluation to compute accurate metrics.
 
-        policy_loss = policy_criterion(policy, y)
-        value_loss = value_criterion(value, win)
+            policy_loss = policy_criterion(policy, y)
+            value_loss = value_criterion(value, win)
 
-        del X, y, win, policy, value
+            del X, y, win, policy, value
 
-        total_loss = policy_loss + 0.75 * value_loss
+            total_loss = policy_loss + 0.75 * value_loss
+
+        # Backward pass stays in float32
         total_loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
         optimizer.step()
@@ -183,16 +188,17 @@ def train(
 
             model.eval()
             with torch.no_grad():
-                policy, value = model(X)
-                # Apply illegal move masking during evaluation too
-                policy = policy.masked_fill(~legal_masks_test, float("-inf"))
-                policy_loss = policy_criterion(policy, y)
-                value_loss = value_criterion(value, win)
+                with autocast(device_type=str(device).split(':')[0], dtype=torch.float16):
+                    policy, value = model(X)
+                    # Apply illegal move masking during evaluation too
+                    policy = policy.masked_fill(~legal_masks_test, float("-inf"))
+                    policy_loss = policy_criterion(policy, y)
+                    value_loss = value_criterion(value, win)
 
-                # Calculate top-k accuracy metrics
-                top1_acc = (policy.argmax(dim=1) == y).float().mean()
-                top5_preds = policy.topk(5, dim=1).indices
-                top5_acc = (top5_preds == y.unsqueeze(1)).any(dim=1).float().mean()
+                    # Calculate top-k accuracy metrics
+                    top1_acc = (policy.argmax(dim=1) == y).float().mean()
+                    top5_preds = policy.topk(5, dim=1).indices
+                    top5_acc = (top5_preds == y.unsqueeze(1)).any(dim=1).float().mean()
 
             print(f"Test Policy Loss: {policy_loss}, Test Value Loss: {value_loss}")
             print(f"Top-1 Acc: {top1_acc:.4f}, Top-5 Acc: {top5_acc:.4f}")
@@ -217,9 +223,8 @@ if __name__ == "__main__":
                 profile_iterations = int(sys.argv[2])
             except ValueError:
                 print(f"Invalid iteration count: {sys.argv[2]}, using default 20")
-        
+
         profile_training(profile_iterations=profile_iterations)
     else:
         # Normal training mode
         train()
-

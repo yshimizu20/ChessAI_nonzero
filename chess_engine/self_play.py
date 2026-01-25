@@ -1,5 +1,6 @@
 import torch
 import torch.nn as nn
+from torch.amp import autocast
 import chess
 import random
 
@@ -9,7 +10,13 @@ from chess_engine.utils.dataloader import DataLoader, TestLoader
 from chess_engine.utils.utils import uci_dict, uci_table
 
 # Hyperparameters
-device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+if torch.cuda.is_available():
+    device = torch.device("cuda")
+elif torch.backends.mps.is_available():
+    device = torch.device("mps")
+else:
+    device = torch.device("cpu")
+print(f"Using device: {device}")
 lr = 0.001
 batch_size = 200
 num_games = 200
@@ -135,7 +142,8 @@ def self_play(model):
 
             model.eval()
             with torch.no_grad():
-                policy, _ = model(state.unsqueeze(0).to(device))
+                with autocast(device_type=str(device).split(':')[0], dtype=torch.float16):
+                    policy, _ = model(state.unsqueeze(0).to(device))
             
             # Apply legal move masking
             policy = policy.masked_fill(~legal_mask.to(device), float('-inf'))
@@ -149,17 +157,18 @@ def self_play(model):
             best_value = float('-inf')
             model.eval()
             with torch.no_grad():
-                for idx in top_indices[0]:
-                    move_uci = uci_table[idx.item()]
-                    move = chess.Move.from_uci(move_uci)
-                    board.push(move)
-                    state_next = createStateObj(board).unsqueeze(0).to(device)
-                    _, value = model(state_next)
-                    if value.item() > best_value:
-                        best_move = move
-                        best_move_idx = idx.item()
-                        best_value = value.item()
-                    board.pop()
+                with autocast(device_type=str(device).split(':')[0], dtype=torch.float16):
+                    for idx in top_indices[0]:
+                        move_uci = uci_table[idx.item()]
+                        move = chess.Move.from_uci(move_uci)
+                        board.push(move)
+                        state_next = createStateObj(board).unsqueeze(0).to(device)
+                        _, value = model(state_next)
+                        if value.item() > best_value:
+                            best_move = move
+                            best_move_idx = idx.item()
+                            best_value = value.item()
+                        board.pop()
 
             moves.append(best_move_idx)  # Store index, not chess.Move object
             board.push(best_move)

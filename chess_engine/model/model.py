@@ -9,7 +9,7 @@ from chess_engine.utils.state import STATE_CHANNELS
 
 
 class ChessModel(nn.Module):
-    def __init__(self, num_blocks=3, num_channels=32, verbose=True):
+    def __init__(self, num_blocks=2, num_channels=16, verbose=True):
         """
         Initialize ChessModel with configurable architecture.
 
