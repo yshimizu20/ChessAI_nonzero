@@ -33,7 +33,7 @@ class ChessModel(nn.Module):
             nn.ReLU(),
             nn.Conv2d(128, 128, 3, padding="same"),
             nn.BatchNorm2d(128),
-            nn.ReLU(),
+            # No ReLU here - applied after skip connection in forward()
         )
 
     def forward(self, x):
@@ -42,8 +42,8 @@ class ChessModel(nn.Module):
         x = self.relu_input(x)
 
         for layer in self.res_layers:
-            # x = self.relu_input(layer(x) + x)
-            x = checkpoint.checkpoint(layer, x) + x
+            # Standard ResNet: ReLU after skip connection addition
+            x = F.relu(checkpoint.checkpoint(layer, x) + x)
 
         policy_out = self.conv_policy(x)
         policy_out = self.bn_policy(policy_out)
