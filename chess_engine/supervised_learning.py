@@ -1,5 +1,10 @@
 import torch
 import torch.nn as nn
+import cProfile
+import pstats
+import io
+from pstats import SortKey
+import sys
 
 from chess_engine.model.model import ChessModel
 from chess_engine.utils.dataloader import DataLoaderCluster, TestLoader
@@ -16,10 +21,104 @@ cluster = DataLoaderCluster()
 testing_iterator = TestLoader("data/validation/lichess_elite_2020-12.pgn")
 
 
+def print_profile_stats(profiler, output_file="profile_results.txt"):
+    """
+    Format and display profiling results sorted by cumulative time.
+    
+    Args:
+        profiler: cProfile.Profile object with collected stats
+        output_file: Path to save detailed profiling results
+    """
+    # Create a string buffer to capture stats
+    s = io.StringIO()
+    
+    # Sort by cumulative time
+    stats = pstats.Stats(profiler, stream=s)
+    stats.strip_dirs()  # Remove path prefixes for readability
+    stats.sort_stats(SortKey.CUMULATIVE)
+    
+    print("\n" + "="*80)
+    print("PROFILING RESULTS - Top 30 functions by cumulative time")
+    print("="*80)
+    
+    # Print to console
+    stats.print_stats(30)
+    
+    # Get the string output
+    output = s.getvalue()
+    print(output)
+    
+    # Save to file with more details
+    with open(output_file, 'w') as f:
+        f.write("="*80 + "\n")
+        f.write("PROFILING RESULTS - Detailed Statistics\n")
+        f.write("="*80 + "\n\n")
+        
+        # Reset the StringIO and get full stats
+        s = io.StringIO()
+        stats = pstats.Stats(profiler, stream=s)
+        stats.strip_dirs()
+        stats.sort_stats(SortKey.CUMULATIVE)
+        stats.print_stats()  # Print all functions
+        f.write(s.getvalue())
+        
+        # Also add stats sorted by total time
+        f.write("\n" + "="*80 + "\n")
+        f.write("SORTED BY TOTAL TIME (time spent in function itself)\n")
+        f.write("="*80 + "\n\n")
+        s = io.StringIO()
+        stats = pstats.Stats(profiler, stream=s)
+        stats.strip_dirs()
+        stats.sort_stats(SortKey.TIME)
+        stats.print_stats(50)
+        f.write(s.getvalue())
+    
+    print(f"\nDetailed profiling results saved to: {output_file}")
+    print("="*80 + "\n")
+
+
+def profile_training(
+    start_epoch=0,
+    profile_iterations=20,
+    model_path=None,
+    output_file="profile_results.txt"
+):
+    """
+    Run training with cProfile enabled for performance analysis.
+    
+    Args:
+        start_epoch: Starting epoch number
+        profile_iterations: Number of iterations to profile
+        model_path: Path to pre-trained model (optional)
+        output_file: Where to save profiling results
+    """
+    print(f"Starting profiling for {profile_iterations} iterations...")
+    print("This will help identify performance bottlenecks.\n")
+    
+    # Create profiler
+    profiler = cProfile.Profile()
+    
+    # Profile the training function
+    profiler.enable()
+    train(
+        start_epoch=start_epoch,
+        end_epoch=start_epoch + profile_iterations,
+        model_path=model_path,
+        profile_mode=True,
+        profile_iterations=profile_iterations,
+    )
+    profiler.disable()
+    
+    # Display and save results
+    print_profile_stats(profiler, output_file)
+
+
 def train(
     start_epoch=0,
-    end_epoch=500000,
+    end_epoch=10,
     model_path=None,
+    profile_mode=False,
+    profile_iterations=20,
 ):
     model = ChessModel()
     if model_path is not None:
@@ -33,6 +132,11 @@ def train(
 
     optimizer = torch.optim.Adam(model.parameters(), lr=lr)
     scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=5000, gamma=0.5)
+
+    # In profile mode, limit iterations for faster profiling
+    if profile_mode:
+        end_epoch = start_epoch + profile_iterations
+        print(f"Profile mode enabled: running {profile_iterations} iterations")
 
     for epoch in range(start_epoch, end_epoch):
         X, y, win, legal_masks = cluster.get_data(30)
@@ -105,4 +209,18 @@ def train(
 
 
 if __name__ == "__main__":
-    train()
+    # Check for command-line arguments
+    if len(sys.argv) > 1 and sys.argv[1] == "--profile":
+        # Profiling mode: run limited iterations and analyze performance
+        profile_iterations = 20
+        if len(sys.argv) > 2:
+            try:
+                profile_iterations = int(sys.argv[2])
+            except ValueError:
+                print(f"Invalid iteration count: {sys.argv[2]}, using default 20")
+        
+        profile_training(profile_iterations=profile_iterations)
+    else:
+        # Normal training mode
+        train()
+
