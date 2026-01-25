@@ -1,8 +1,14 @@
+import logging
+from collections import defaultdict
+
 import chess
 import chess.pgn
 import torch
 
 from chess_engine.utils.utils import uci_dict, uci_table
+
+# Set up logging for data processing statistics
+logger = logging.getLogger(__name__)
 
 
 # Number of input channels for the state representation
@@ -94,23 +100,35 @@ def createData(fp, n_data=200, gamma=0.99):
         legal_masks: List of boolean masks indicating legal moves (1968,)
     """
     X, y, win, legal_masks = [], [], [], []
+    
+    # Statistics for logging
+    total_games_processed = 0
+    games_with_invalid_result = 0
+    positions_dropped_keyerror = 0
+    games_with_keyerror = 0
+    moves_not_in_dict = defaultdict(int)  # Track which moves cause KeyErrors
 
     for i in range(n_data):
         game = chess.pgn.read_game(fp)
         if game is None:
-            if len(X) == 0:
-                return [], [], [], []
-            return X, y, win, legal_masks
+            break
 
         try:
             w = tag[game.headers["Result"]]
         except KeyError:
+            games_with_invalid_result += 1
             continue
-
+        
+        total_games_processed += 1
         board = game.board()
 
         lst = list(game.mainline_moves())
         len_lst = len(lst)
+        
+        # Track starting index to allow dropping entire game on error
+        game_start_idx = len(X)
+        game_had_keyerror = False
+        
         for idx, move in enumerate(lst[:-1]):
             # Create legal move mask BEFORE pushing the move
             legal_mask = create_legal_mask(board)
@@ -118,10 +136,13 @@ def createData(fp, n_data=200, gamma=0.99):
             X.append(createStateObj(board))
             board.push(move)
             y_ele = torch.zeros(1968, dtype=torch.float32)
+            move_str = str(move)
             try:
-                y_ele[uci_dict[str(move)]] = 1.0
+                y_ele[uci_dict[move_str]] = 1.0
             except KeyError:
-                X.pop()
+                moves_not_in_dict[move_str] += 1
+                game_had_keyerror = True
+                # Stop processing - we'll drop the entire game below
                 break
             y.append(y_ele)
             legal_masks.append(legal_mask)
@@ -131,5 +152,37 @@ def createData(fp, n_data=200, gamma=0.99):
             plies_to_end = len_lst - 1 - idx
             value_target = w * (gamma ** plies_to_end)
             win.append(torch.tensor(value_target, dtype=torch.float32))
+        
+        if game_had_keyerror:
+            # Drop ALL positions from this game - we don't have complete move sequence
+            positions_to_drop = len(X) - game_start_idx
+            positions_dropped_keyerror += positions_to_drop
+            del X[game_start_idx:]
+            del y[game_start_idx:]
+            del win[game_start_idx:]
+            del legal_masks[game_start_idx:]
+            games_with_keyerror += 1
 
+    # Log statistics
+    total_positions = len(X) + positions_dropped_keyerror
+    if total_games_processed > 0 or games_with_invalid_result > 0:
+        logger.info(
+            f"Data loading stats: processed {total_games_processed} games, "
+            f"skipped {games_with_invalid_result} games with invalid result"
+        )
+    
+    if positions_dropped_keyerror > 0:
+        drop_rate = (positions_dropped_keyerror / total_positions * 100) if total_positions > 0 else 0
+        logger.warning(
+            f"Dropped {positions_dropped_keyerror} positions ({drop_rate:.2f}%) due to KeyError in move encoding. "
+            f"Affected {games_with_keyerror} games."
+        )
+        # Log the top problematic moves (up to 10)
+        top_missing = sorted(moves_not_in_dict.items(), key=lambda x: -x[1])[:10]
+        if top_missing:
+            logger.warning(f"Top moves not in uci_dict: {dict(top_missing)}")
+    
+    if len(X) == 0:
+        return [], [], [], []
+    
     return X, y, win, legal_masks
