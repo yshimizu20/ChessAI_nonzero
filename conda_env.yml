@@ -1,0 +1,14 @@
+name: chess
+channels:
+  - pytorch
+  - conda-forge
+  - defaults
+dependencies:
+  - python
+  - pytorch
+  - numpy
+  - jupyter
+  - ipykernel
+  - pip
+  - pip:
+      - python-chess
