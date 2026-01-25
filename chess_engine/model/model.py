@@ -50,7 +50,7 @@ class ChessModel(nn.Module):
         policy_out = self.relu_policy(policy_out)
         policy_out = self.flatten_policy(policy_out)
         policy_out = self.fc_policy(policy_out)
-        policy_out = F.softmax(policy_out, dim=1)
+        # memo: Return raw logits - CrossEntropyLoss applies log_softmax internally
 
         value_out = self.conv_value(x)
         value_out = self.bn_value(value_out)
