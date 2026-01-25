@@ -8,7 +8,7 @@ from chess_engine.utils.dataloader import DataLoaderCluster, TestLoader
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 print("device: ", device)
 
-lr = 0.01
+lr = 1e-3
 # batch_size = 200
 # num_games = 200
 
@@ -25,7 +25,7 @@ def train(
 ):
     model = ChessModel()
     if model_path is not None:
-        model.load_state_dict(torch.load(model_path))
+        model.load_state_dict(torch.load(model_path, weights_only=True))
     model.to(device)
 
     log_path = f"log_{start_epoch}.txt"
@@ -34,13 +34,13 @@ def train(
     value_criterion = nn.MSELoss()
 
     optimizer = torch.optim.Adam(model.parameters(), lr=lr)
-    scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=200, gamma=0.9)
+    scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=5000, gamma=0.5)
 
     for epoch in range(start_epoch, end_epoch):
         X, y, win, legal_masks = cluster.get_data(30)
 
         X = torch.stack(X, dim=0).to(device)
-        y = torch.stack(y, dim=0).to(device)
+        y = torch.tensor(y, dtype=torch.long).to(device)  # y is now list of indices
         win = torch.stack(win).unsqueeze(1).to(device)
         legal_masks = torch.stack(legal_masks, dim=0).to(device)
 
@@ -60,6 +60,7 @@ def train(
 
         total_loss = policy_loss + 0.75 * value_loss
         total_loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
         optimizer.step()
 
         scheduler.step()
@@ -86,12 +87,19 @@ def train(
                 policy = policy.masked_fill(~legal_masks_test, -1e9)
                 policy_loss = policy_criterion(policy, y)
                 value_loss = value_criterion(value, win)
+                
+                # Calculate top-k accuracy metrics
+                top1_acc = (policy.argmax(dim=1) == y).float().mean()
+                top5_preds = policy.topk(5, dim=1).indices
+                top5_acc = (top5_preds == y.unsqueeze(1)).any(dim=1).float().mean()
 
             print(f"Test Policy Loss: {policy_loss}, Test Value Loss: {value_loss}")
+            print(f"Top-1 Acc: {top1_acc:.4f}, Top-5 Acc: {top5_acc:.4f}")
             with open(log_path, "a") as fp:
                 fp.write(
                     f"Test Policy Loss: {policy_loss}, Test Value Loss: {value_loss}\n"
                 )
+                fp.write(f"Top-1 Acc: {top1_acc:.4f}, Top-5 Acc: {top5_acc:.4f}\n")
 
             del X, y, win, legal_masks_test, policy, value
 

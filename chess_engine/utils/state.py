@@ -95,7 +95,7 @@ def createData(fp, n_data=200, gamma=0.99):
                
     Returns:
         X: List of state tensors (18 x 8 x 8)
-        y: List of one-hot encoded target moves (1968,)
+        y: List of move class indices (scalars as LongTensor)
         win: List of value targets
         legal_masks: List of boolean masks indicating legal moves (1968,)
     """
@@ -133,24 +133,29 @@ def createData(fp, n_data=200, gamma=0.99):
             # Create legal move mask BEFORE pushing the move
             legal_mask = create_legal_mask(board)
             
+            # Store the side to move BEFORE pushing (for value target calculation)
+            side_to_move = board.turn
+            
             X.append(createStateObj(board))
             board.push(move)
-            y_ele = torch.zeros(1968, dtype=torch.float32)
             move_str = str(move)
             try:
-                y_ele[uci_dict[move_str]] = 1.0
+                target_idx = uci_dict[move_str]
             except KeyError:
                 moves_not_in_dict[move_str] += 1
                 game_had_keyerror = True
                 # Stop processing - we'll drop the entire game below
                 break
-            y.append(y_ele)
+            y.append(torch.tensor(target_idx, dtype=torch.long))  # Index, not one-hot
             legal_masks.append(legal_mask)
             
             # Gamma-based discounting: positions closer to end get higher weight
             # plies_to_end counts how many moves remain after this position
             plies_to_end = len_lst - 1 - idx
-            value_target = w * (gamma ** plies_to_end)
+            # Adjust value from White's perspective to side-to-move's perspective
+            # If it's White's turn, keep the sign; if Black's turn, flip it
+            side = 1.0 if side_to_move == chess.WHITE else -1.0
+            value_target = side * w * (gamma ** plies_to_end)
             win.append(torch.tensor(value_target, dtype=torch.float32))
         
         if game_had_keyerror:

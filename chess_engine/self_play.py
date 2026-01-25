@@ -6,6 +6,7 @@ import random
 from chess_engine.model.model import ChessModel
 from chess_engine.utils.state import createStateObj
 from chess_engine.utils.dataloader import DataLoader, TestLoader
+from chess_engine.utils.utils import uci_dict, uci_table
 
 # Hyperparameters
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -29,7 +30,7 @@ def train(
 ):
     model = ChessModel()
     if model_path is not None:
-        model.load_state_dict(torch.load(model_path))
+        model.load_state_dict(torch.load(model_path, weights_only=True))
     model.to(device)
 
     num_epochs = end_epoch - start_epoch
@@ -117,25 +118,38 @@ def self_play(model):
             state = createStateObj(board)
             states.append(state)
 
-            legal_moves = board.legal_moves
-            legal_mask = torch.zeros(1968, dtype=torch.float32)
+            legal_moves = list(board.legal_moves)
+            legal_mask = torch.zeros(1968, dtype=torch.bool)
             for move in legal_moves:
-                legal_mask[move.from_square * 64 + move.to_square] = 1.0
+                move_str = str(move)
+                if move_str in uci_dict:
+                    legal_mask[uci_dict[move_str]] = True
 
-            policy, _ = model(state.unsqueeze(0).to(device))
-            # select top 10 moves
-            top10 = torch.topk(policy, 10)[1]
+            model.eval()
+            with torch.no_grad():
+                policy, _ = model(state.unsqueeze(0).to(device))
+            
+            # Apply legal move masking
+            policy = policy.masked_fill(~legal_mask.to(device), float('-inf'))
+            
+            # Select top 10 legal moves
+            top_indices = torch.topk(policy, min(10, legal_mask.sum().item()))[1]
 
-            # select best move based on value network
+            # Select best move based on value network
             best_move = None
-            best_value = -10
-            for move in top10:
-                board.push(move)
-                _, value = model(createStateObj(board))
-                if value > best_value:
-                    best_move = move
-                    best_value = value
-                board.pop()
+            best_value = float('-inf')
+            model.eval()
+            with torch.no_grad():
+                for idx in top_indices[0]:
+                    move_uci = uci_table[idx.item()]
+                    move = chess.Move.from_uci(move_uci)
+                    board.push(move)
+                    state_next = createStateObj(board).unsqueeze(0).to(device)
+                    _, value = model(state_next)
+                    if value.item() > best_value:
+                        best_move = move
+                        best_value = value.item()
+                    board.pop()
 
             moves.append(best_move)
             board.push(best_move)
