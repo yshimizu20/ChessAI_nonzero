@@ -86,7 +86,7 @@ def run_overfit_test():
         policy, value = model(X)
         
         # Apply legal move masking
-        policy = policy.masked_fill(~legal_masks, -1e9)
+        policy = policy.masked_fill(~legal_masks, float("-inf"))
         
         # Compute losses
         policy_loss = policy_criterion(policy, y)
@@ -103,7 +103,7 @@ def run_overfit_test():
             model.eval()
             with torch.no_grad():
                 policy, value = model(X)
-                policy = policy.masked_fill(~legal_masks, -1e9)
+                policy = policy.masked_fill(~legal_masks, float("-inf"))
                 
                 # Calculate metrics
                 policy_loss_eval = policy_criterion(policy, y)
@@ -126,7 +126,7 @@ def run_overfit_test():
     model.eval()
     with torch.no_grad():
         policy, value = model(X)
-        policy = policy.masked_fill(~legal_masks, -1e9)
+        policy = policy.masked_fill(~legal_masks, float("-inf"))
         
         # Calculate final metrics
         final_policy_loss = policy_criterion(policy, y).item()

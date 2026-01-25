@@ -133,6 +133,11 @@ def createData(fp, n_data=200, gamma=0.99):
             # Create legal move mask BEFORE pushing the move
             legal_mask = create_legal_mask(board)
 
+            # Ensure at least one legal move is representable
+            if not legal_mask.any():
+                game_had_keyerror = True
+                break
+
             # Store the side to move BEFORE pushing (for value target calculation)
             side_to_move = board.turn
 
@@ -146,6 +151,13 @@ def createData(fp, n_data=200, gamma=0.99):
                 game_had_keyerror = True
                 # Stop processing - we'll drop the entire game below
                 break
+
+            # Ensure the played move is marked legal
+            if not legal_mask[target_idx]:
+                game_had_keyerror = True
+                moves_not_in_dict[move_str] += 1  # Track this specific failure mode
+                break
+
             y.append(torch.tensor(target_idx, dtype=torch.long))  # Index, not one-hot
             legal_masks.append(legal_mask)
 

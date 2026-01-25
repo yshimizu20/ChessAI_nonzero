@@ -109,7 +109,7 @@ class ChessModel(nn.Module):
         input_params = count_parameters(self.conv_input) + count_parameters(self.bn_input)
         print(f"Input Block:")
         print(
-            f"  Conv2d({STATE_CHANNELS}, {self.num_channels}, 5x5):".ljust(45)
+            f"  Conv2d({STATE_CHANNELS}, {self.num_channels}, 3x3):".ljust(45)
             + f"{count_parameters(self.conv_input):>10,}"
         )
         print(f"  BatchNorm2d({self.num_channels}):".ljust(45) + f"{count_parameters(self.bn_input):>10,}")

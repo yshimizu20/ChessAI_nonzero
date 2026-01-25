@@ -51,18 +51,3 @@ def create_uci_labels():
 
 uci_table = create_uci_labels()
 uci_dict = {label: i for i, label in enumerate(uci_table)}
-
-piece_values = {
-    "p": 1,
-    "n": 3,
-    "b": 3,
-    "r": 5,
-    "q": 9,
-    "k": 1000,
-    "P": -1,
-    "N": -3,
-    "B": -3,
-    "R": -5,
-    "Q": -9,
-    "K": -1000,
-}
