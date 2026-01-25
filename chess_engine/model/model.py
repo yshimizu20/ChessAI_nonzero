@@ -9,7 +9,7 @@ from chess_engine.utils.state import STATE_CHANNELS
 
 
 class ChessModel(nn.Module):
-    def __init__(self, num_blocks=3, num_channels=64, verbose=True):
+    def __init__(self, num_blocks=3, num_channels=32, verbose=True):
         """
         Initialize ChessModel with configurable architecture.
 
@@ -26,7 +26,7 @@ class ChessModel(nn.Module):
 
         # Input channels match the state representation (18 planes)
         # See state.py for the description of each plane
-        self.conv_input = nn.Conv2d(STATE_CHANNELS, num_channels, 5, padding="same")
+        self.conv_input = nn.Conv2d(STATE_CHANNELS, num_channels, 3, padding="same")
         self.bn_input = nn.BatchNorm2d(num_channels)
         self.relu_input = nn.ReLU()
 
@@ -36,9 +36,9 @@ class ChessModel(nn.Module):
         self.bn_policy = nn.BatchNorm2d(2)
         self.relu_policy = nn.ReLU()
         self.flatten_policy = nn.Flatten()
-        self.fc_policy1 = nn.Linear(8 * 8 * 2, 64)
+        self.fc_policy1 = nn.Linear(8 * 8 * 2, 32)
         self.relu_policy_fc = nn.ReLU()
-        self.fc_policy2 = nn.Linear(64, 1968)
+        self.fc_policy2 = nn.Linear(32, 1968)
 
         self.conv_value = nn.Conv2d(num_channels, 4, 1)
         self.bn_value = nn.BatchNorm2d(4)
@@ -131,13 +131,16 @@ class ChessModel(nn.Module):
 
         # Policy head
         policy_params = (
-            count_parameters(self.conv_policy) + count_parameters(self.bn_policy) + count_parameters(self.fc_policy1) + count_parameters(self.fc_policy2)
+            count_parameters(self.conv_policy)
+            + count_parameters(self.bn_policy)
+            + count_parameters(self.fc_policy1)
+            + count_parameters(self.fc_policy2)
         )
         print(f"Policy Head:")
         print(f"  Conv2d({self.num_channels}, 2, 1x1):".ljust(45) + f"{count_parameters(self.conv_policy):>10,}")
         print(f"  BatchNorm2d(2):".ljust(45) + f"{count_parameters(self.bn_policy):>10,}")
-        print(f"  Linear(128, 64):".ljust(45) + f"{count_parameters(self.fc_policy1):>10,}")
-        print(f"  Linear(64, 1968):".ljust(45) + f"{count_parameters(self.fc_policy2):>10,}")
+        print(f"  Linear(128, 32):".ljust(45) + f"{count_parameters(self.fc_policy1):>10,}")
+        print(f"  Linear(32, 1968):".ljust(45) + f"{count_parameters(self.fc_policy2):>10,}")
         print(f"  {'Subtotal:'.ljust(45)}{policy_params:>10,}")
         print()
 

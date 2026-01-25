@@ -13,9 +13,7 @@ lr = 1e-3
 # num_games = 200
 
 cluster = DataLoaderCluster()
-testing_iterator = TestLoader(
-    "data/validation/lichess_elite_2020-12.pgn"
-)
+testing_iterator = TestLoader("data/validation/lichess_elite_2020-12.pgn")
 
 
 def train(
@@ -40,7 +38,7 @@ def train(
         X, y, win, legal_masks = cluster.get_data(30)
 
         X = torch.stack(X, dim=0).to(device)
-        y = torch.tensor(y, dtype=torch.long).to(device)  # y is now list of indices
+        y = torch.stack(y).to(device)  # y is now list of 0-d tensors
         win = torch.stack(win).unsqueeze(1).to(device)
         legal_masks = torch.stack(legal_masks, dim=0).to(device)
 
@@ -49,9 +47,9 @@ def train(
 
         policy, value = model(X)
 
-        # Apply illegal move masking: set logits for illegal moves to -1e9
+        # Apply illegal move masking: set logits for illegal moves to -inf
         # This prevents the model from wasting capacity learning about illegal moves
-        policy = policy.masked_fill(~legal_masks, -1e9)
+        policy = policy.masked_fill(~legal_masks, float("-inf"))
 
         policy_loss = policy_criterion(policy, y)
         value_loss = value_criterion(value, win)
@@ -84,10 +82,10 @@ def train(
             with torch.no_grad():
                 policy, value = model(X)
                 # Apply illegal move masking during evaluation too
-                policy = policy.masked_fill(~legal_masks_test, -1e9)
+                policy = policy.masked_fill(~legal_masks_test, float("-inf"))
                 policy_loss = policy_criterion(policy, y)
                 value_loss = value_criterion(value, win)
-                
+
                 # Calculate top-k accuracy metrics
                 top1_acc = (policy.argmax(dim=1) == y).float().mean()
                 top5_preds = policy.topk(5, dim=1).indices
@@ -96,15 +94,13 @@ def train(
             print(f"Test Policy Loss: {policy_loss}, Test Value Loss: {value_loss}")
             print(f"Top-1 Acc: {top1_acc:.4f}, Top-5 Acc: {top5_acc:.4f}")
             with open(log_path, "a") as fp:
-                fp.write(
-                    f"Test Policy Loss: {policy_loss}, Test Value Loss: {value_loss}\n"
-                )
+                fp.write(f"Test Policy Loss: {policy_loss}, Test Value Loss: {value_loss}\n")
                 fp.write(f"Top-1 Acc: {top1_acc:.4f}, Top-5 Acc: {top5_acc:.4f}\n")
 
             del X, y, win, legal_masks_test, policy, value
 
         # save model
-        if epoch % 1000 == 0:
+        if epoch % 100 == 99:
             torch.save(model.state_dict(), f"saved_models/model_{epoch + 1}.pth")
 
 

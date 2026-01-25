@@ -55,7 +55,7 @@ class DataLoaderCluster:
 class TestLoader(DataLoader):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        X, y, win, legal_masks = self.get_data(10)
+        X, y, win, legal_masks = self.get_data(100)
         self.X = torch.stack(X, dim=0)
         self.y = torch.stack(y, dim=0)
         self.win = torch.stack(win).unsqueeze(1)

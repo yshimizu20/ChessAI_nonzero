@@ -19,7 +19,7 @@ STATE_CHANNELS = 18
 def createStateObj(board):
     """
     Convert board state into an 18 x 8 x 8 tensor.
-    
+
     Simplified state representation (18 planes):
     - Planes 0-5: White pieces (pawn, knight, bishop, rook, queen, king)
     - Planes 6-11: Black pieces (pawn, knight, bishop, rook, queen, king)
@@ -29,7 +29,7 @@ def createStateObj(board):
     - Plane 15: Black can castle kingside
     - Plane 16: Side to move (1 = white, 0 = black)
     - Plane 17: En passant square
-    
+
     Note: Attack/mobility planes and net piece value were removed to simplify
     the representation and let the convolutional network learn these patterns
     from piece positions directly.
@@ -68,10 +68,10 @@ tag = {"1/2-1/2": 0.0, "1-0": 1.0, "0-1": -1.0}
 def create_legal_mask(board):
     """
     Create a boolean mask indicating which moves are legal for the given position.
-    
+
     Args:
         board: A chess.Board object representing the current position
-        
+
     Returns:
         A tensor of shape (1968,) with True for legal moves, False otherwise
     """
@@ -86,13 +86,13 @@ def create_legal_mask(board):
 def createData(fp, n_data=200, gamma=0.99):
     """
     Create training data from PGN games.
-    
+
     Args:
         fp: File pointer to the PGN file
         n_data: Number of games to process
         gamma: Discount factor for value targets (0.99-0.999 recommended).
                Positions closer to the game's end get higher weight.
-               
+
     Returns:
         X: List of state tensors (18 x 8 x 8)
         y: List of move class indices (scalars as LongTensor)
@@ -100,7 +100,7 @@ def createData(fp, n_data=200, gamma=0.99):
         legal_masks: List of boolean masks indicating legal moves (1968,)
     """
     X, y, win, legal_masks = [], [], [], []
-    
+
     # Statistics for logging
     total_games_processed = 0
     games_with_invalid_result = 0
@@ -118,24 +118,24 @@ def createData(fp, n_data=200, gamma=0.99):
         except KeyError:
             games_with_invalid_result += 1
             continue
-        
+
         total_games_processed += 1
         board = game.board()
 
         lst = list(game.mainline_moves())
         len_lst = len(lst)
-        
+
         # Track starting index to allow dropping entire game on error
         game_start_idx = len(X)
         game_had_keyerror = False
-        
+
         for idx, move in enumerate(lst[:-1]):
             # Create legal move mask BEFORE pushing the move
             legal_mask = create_legal_mask(board)
-            
+
             # Store the side to move BEFORE pushing (for value target calculation)
             side_to_move = board.turn
-            
+
             X.append(createStateObj(board))
             board.push(move)
             move_str = str(move)
@@ -148,16 +148,16 @@ def createData(fp, n_data=200, gamma=0.99):
                 break
             y.append(torch.tensor(target_idx, dtype=torch.long))  # Index, not one-hot
             legal_masks.append(legal_mask)
-            
+
             # Gamma-based discounting: positions closer to end get higher weight
             # plies_to_end counts how many moves remain after this position
             plies_to_end = len_lst - 1 - idx
             # Adjust value from White's perspective to side-to-move's perspective
             # If it's White's turn, keep the sign; if Black's turn, flip it
             side = 1.0 if side_to_move == chess.WHITE else -1.0
-            value_target = side * w * (gamma ** plies_to_end)
+            value_target = side * w * (gamma**plies_to_end)
             win.append(torch.tensor(value_target, dtype=torch.float32))
-        
+
         if game_had_keyerror:
             # Drop ALL positions from this game - we don't have complete move sequence
             positions_to_drop = len(X) - game_start_idx
@@ -175,7 +175,7 @@ def createData(fp, n_data=200, gamma=0.99):
             f"Data loading stats: processed {total_games_processed} games, "
             f"skipped {games_with_invalid_result} games with invalid result"
         )
-    
+
     if positions_dropped_keyerror > 0:
         drop_rate = (positions_dropped_keyerror / total_positions * 100) if total_positions > 0 else 0
         logger.warning(
@@ -186,8 +186,8 @@ def createData(fp, n_data=200, gamma=0.99):
         top_missing = sorted(moves_not_in_dict.items(), key=lambda x: -x[1])[:10]
         if top_missing:
             logger.warning(f"Top moves not in uci_dict: {dict(top_missing)}")
-    
+
     if len(X) == 0:
         return [], [], [], []
-    
+
     return X, y, win, legal_masks
