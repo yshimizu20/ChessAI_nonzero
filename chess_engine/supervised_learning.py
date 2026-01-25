@@ -37,21 +37,26 @@ def train(
     scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=200, gamma=0.9)
 
     for epoch in range(start_epoch, end_epoch):
-        X, y, win = cluster.get_data(30)
+        X, y, win, legal_masks = cluster.get_data(30)
 
         X = torch.stack(X, dim=0).to(device)
         y = torch.stack(y, dim=0).to(device)
         win = torch.stack(win).unsqueeze(1).to(device)
+        legal_masks = torch.stack(legal_masks, dim=0).to(device)
 
         model.train()
         optimizer.zero_grad()
 
         policy, value = model(X)
 
+        # Apply illegal move masking: set logits for illegal moves to -1e9
+        # This prevents the model from wasting capacity learning about illegal moves
+        policy = policy.masked_fill(~legal_masks, -1e9)
+
         policy_loss = policy_criterion(policy, y)
         value_loss = value_criterion(value, win)
 
-        del X, y, win, policy, value
+        del X, y, win, legal_masks, policy, value
 
         total_loss = policy_loss + 0.75 * value_loss
         total_loss.backward()
@@ -67,15 +72,18 @@ def train(
 
         if epoch % 10 == 0:
             # evaluate
-            X, y, win = (
+            X, y, win, legal_masks_test = (
                 testing_iterator.X.to(device),
                 testing_iterator.y.to(device),
                 testing_iterator.win.to(device),
+                testing_iterator.legal_masks.to(device),
             )
 
             model.eval()
             with torch.no_grad():
                 policy, value = model(X)
+                # Apply illegal move masking during evaluation too
+                policy = policy.masked_fill(~legal_masks_test, -1e9)
                 policy_loss = policy_criterion(policy, y)
                 value_loss = value_criterion(value, win)
 
@@ -85,7 +93,7 @@ def train(
                     f"Test Policy Loss: {policy_loss}, Test Value Loss: {value_loss}\n"
                 )
 
-            del X, y, win, policy, value
+            del X, y, win, legal_masks_test, policy, value
 
         # save model
         if epoch % 1000 == 0:

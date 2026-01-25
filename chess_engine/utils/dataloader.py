@@ -12,7 +12,7 @@ class DataLoader:
         self.fp = open(self.filename, "r")
 
     def _create_data(self, step=200):
-        X, y, win = createData(self.fp, step)
+        X, y, win, legal_masks = createData(self.fp, step)
         if len(win) < step:
             self.fp.close()
             self.fp = open(self.filename, "r")
@@ -20,7 +20,7 @@ class DataLoader:
             with open("log_training.txt", "a") as tfp:
                 tfp.write(f"reached end of {self.filename}\n")
 
-        return X, y, win
+        return X, y, win, legal_masks
 
     def get_data(self, step=200):
         return self._create_data(step)
@@ -38,24 +38,26 @@ class DataLoaderCluster:
         self.idx = 0
 
     def get_data(self, step=200):
-        X, y, win = self.loaders[self.idx].get_data(step)
+        X, y, win, legal_masks = self.loaders[self.idx].get_data(step)
         if len(win) < step:
             self.idx += 1
             if self.idx == len(self.loaders):
                 self.idx = 0
-            new_X, new_y, new_win = self.loaders[self.idx].get_data(step - len(win))
+            new_X, new_y, new_win, new_legal_masks = self.loaders[self.idx].get_data(step - len(win))
             X.extend(new_X)
             y.extend(new_y)
             win.extend(new_win)
+            legal_masks.extend(new_legal_masks)
 
-        return X, y, win
+        return X, y, win, legal_masks
 
 
 class TestLoader(DataLoader):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        X, y, win = self.get_data(10)
+        X, y, win, legal_masks = self.get_data(10)
         self.X = torch.stack(X, dim=0)
         self.y = torch.stack(y, dim=0)
         self.win = torch.stack(win).unsqueeze(1)
+        self.legal_masks = torch.stack(legal_masks, dim=0)
         self.fp.close()

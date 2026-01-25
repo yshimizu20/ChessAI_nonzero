@@ -172,6 +172,24 @@ def createStateObj(board):
 tag = {"1/2-1/2": 0.0, "1-0": 1.0, "0-1": -1.0}
 
 
+def create_legal_mask(board):
+    """
+    Create a boolean mask indicating which moves are legal for the given position.
+    
+    Args:
+        board: A chess.Board object representing the current position
+        
+    Returns:
+        A tensor of shape (1968,) with True for legal moves, False otherwise
+    """
+    mask = torch.zeros(1968, dtype=torch.bool)
+    for move in board.legal_moves:
+        move_str = str(move)
+        if move_str in uci_dict:
+            mask[uci_dict[move_str]] = True
+    return mask
+
+
 def createData(fp, n_data=200, gamma=0.99):
     """
     Create training data from PGN games.
@@ -181,15 +199,21 @@ def createData(fp, n_data=200, gamma=0.99):
         n_data: Number of games to process
         gamma: Discount factor for value targets (0.99-0.999 recommended).
                Positions closer to the game's end get higher weight.
+               
+    Returns:
+        X: List of state tensors (35 x 8 x 8)
+        y: List of one-hot encoded target moves (1968,)
+        win: List of value targets
+        legal_masks: List of boolean masks indicating legal moves (1968,)
     """
-    X, y, win = [], [], []
+    X, y, win, legal_masks = [], [], [], []
 
     for i in range(n_data):
         game = chess.pgn.read_game(fp)
         if game is None:
             if len(X) == 0:
-                return [], [], []
-            return X, y, win
+                return [], [], [], []
+            return X, y, win, legal_masks
 
         try:
             w = tag[game.headers["Result"]]
@@ -201,6 +225,9 @@ def createData(fp, n_data=200, gamma=0.99):
         lst = list(game.mainline_moves())
         len_lst = len(lst)
         for idx, move in enumerate(lst[:-1]):
+            # Create legal move mask BEFORE pushing the move
+            legal_mask = create_legal_mask(board)
+            
             X.append(createStateObj(board))
             board.push(move)
             y_ele = torch.zeros(1968, dtype=torch.float32)
@@ -210,6 +237,7 @@ def createData(fp, n_data=200, gamma=0.99):
                 X.pop()
                 break
             y.append(y_ele)
+            legal_masks.append(legal_mask)
             
             # Gamma-based discounting: positions closer to end get higher weight
             # plies_to_end counts how many moves remain after this position
@@ -217,4 +245,4 @@ def createData(fp, n_data=200, gamma=0.99):
             value_target = w * (gamma ** plies_to_end)
             win.append(torch.tensor(value_target, dtype=torch.float32))
 
-    return X, y, win
+    return X, y, win, legal_masks
