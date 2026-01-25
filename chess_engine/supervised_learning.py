@@ -32,7 +32,7 @@ SAVE_EVERY_STEPS = 100
 LR_DECAY_EVERY_STEPS = 5000
 
 cluster = DataLoaderCluster()
-testing_iterator = TestLoader("data/validation/lichess_elite_2020-12.pgn")
+testing_iterator = TestLoader("data/validation/lichess_elite_2020-06.pgn")
 
 
 def print_profile_stats(profiler, output_file="profile_results.txt"):
@@ -124,7 +124,7 @@ def profile_training(start_step=0, profile_steps=20, model_path=None, output_fil
 
 def train(
     start_step=0,
-    end_step=10,
+    end_step=1000,
     model_path=None,
     profile_mode=False,
     profile_steps=20,
@@ -192,10 +192,17 @@ def train(
 
         scheduler.step()
 
+        # Get current file information for logging
+        current_loader = cluster.loaders[cluster.idx]
+        current_file = current_loader.filename
+        current_game_count = current_loader.game_count
+        
         print(f"Step {step + 1} of {end_step}")
+        print(f"File: {current_file}, Game ~{current_game_count}")
         print(f"Policy Loss: {policy_loss}, Value Loss: {value_loss}")
         with open(log_path, "a") as fp:
             fp.write(f"Step {step + 1} of {end_step}\n")
+            fp.write(f"File: {current_file}, Game ~{current_game_count}\n")
             fp.write(f"Policy Loss: {policy_loss}, Value Loss: {value_loss}\n")
 
         if step % EVAL_EVERY_STEPS == 0:
@@ -232,6 +239,8 @@ def train(
         # save model
         if (step + 1) % SAVE_EVERY_STEPS == 0:
             torch.save(model.state_dict(), f"saved_models/model_{step + 1}.pth")
+            # Also save the PGN checkpoint to ensure consistency
+            cluster.save_checkpoint()
 
 
 if __name__ == "__main__":
