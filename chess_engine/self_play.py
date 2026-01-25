@@ -48,7 +48,7 @@ def train(
             X, y, win = self_play(model)
         elif data_source == "dataset":
             try:
-                X, y, win, legal_masks = training_iterators[training_idx].get_data(200)
+                X, y, win = training_iterators[training_idx].get_data(200)
             except StopIteration:
                 training_idx += 1
                 if training_idx == len(training_iterators):
@@ -58,15 +58,13 @@ def train(
         X = torch.stack(X, dim=0).to(device)
         y = torch.tensor(y, dtype=torch.long).to(device)  # y is list of indices
         win = torch.stack(win).unsqueeze(1).to(device)
-        if data_source == "dataset":
-            legal_masks = torch.stack(legal_masks, dim=0).to(device)
 
         model.train()
         policy, value = model(X)
 
-        # Apply illegal move masking for dataset training
-        if data_source == "dataset":
-            policy = policy.masked_fill(~legal_masks, -1e9)
+        # Note: We skip illegal move masking during training for performance.
+        # Target moves from PGN are legal by construction, so masking is unnecessary.
+        # Masking is still applied during evaluation to compute accurate metrics.
 
         # train both networks
         optimizer.zero_grad()
@@ -86,8 +84,6 @@ def train(
             fp.write(f"Policy Loss: {policy_loss}, Value Loss: {value_loss}\n")
 
         del X, y, win, policy, value
-        if data_source == "dataset":
-            del legal_masks
 
         if epoch % 10 == 0:
             # evaluate

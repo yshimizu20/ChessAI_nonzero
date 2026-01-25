@@ -7,12 +7,13 @@ device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
 class DataLoader:
-    def __init__(self, filename):
+    def __init__(self, filename, training_mode=True):
         self.filename = filename
+        self.training_mode = training_mode
         self.fp = open(self.filename, "r")
 
     def _create_data(self, step=200):
-        X, y, win, legal_masks = createData(self.fp, step)
+        X, y, win, legal_masks = createData(self.fp, step, training_mode=self.training_mode)
         if len(win) < step:
             self.fp.close()
             self.fp = open(self.filename, "r")
@@ -20,6 +21,8 @@ class DataLoader:
             with open("log_training.txt", "a") as tfp:
                 tfp.write(f"reached end of {self.filename}\n")
 
+        if self.training_mode:
+            return X, y, win
         return X, y, win, legal_masks
 
     def get_data(self, step=200):
@@ -28,8 +31,9 @@ class DataLoader:
 
 class DataLoaderCluster:
     def __init__(self):
+        # DataLoaderCluster is always in training mode (no legal masks)
         self.loaders = [
-            DataLoader(f"data/training/lichess_elite_{yr}-{mo:02d}.pgn")
+            DataLoader(f"data/training/lichess_elite_{yr}-{mo:02d}.pgn", training_mode=True)
             for mo in range(1, 13)
             for yr in range(2020, 2024)
             if f"lichess_elite_{yr}-{mo:02d}.pgn"
@@ -38,23 +42,23 @@ class DataLoaderCluster:
         self.idx = 0
 
     def get_data(self, step=200):
-        X, y, win, legal_masks = self.loaders[self.idx].get_data(step)
+        X, y, win = self.loaders[self.idx].get_data(step)
         if len(win) < step:
             self.idx += 1
             if self.idx == len(self.loaders):
                 self.idx = 0
-            new_X, new_y, new_win, new_legal_masks = self.loaders[self.idx].get_data(step - len(win))
+            new_X, new_y, new_win = self.loaders[self.idx].get_data(step - len(win))
             X.extend(new_X)
             y.extend(new_y)
             win.extend(new_win)
-            legal_masks.extend(new_legal_masks)
 
-        return X, y, win, legal_masks
+        return X, y, win
 
 
 class TestLoader(DataLoader):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
+    def __init__(self, filename):
+        # TestLoader always uses training_mode=False to generate legal masks for evaluation
+        super().__init__(filename, training_mode=False)
         X, y, win, legal_masks = self.get_data(100)
         self.X = torch.stack(X, dim=0)
         self.y = torch.stack(y, dim=0)

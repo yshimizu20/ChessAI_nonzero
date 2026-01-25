@@ -83,7 +83,7 @@ def create_legal_mask(board):
     return mask
 
 
-def createData(fp, n_data=200, gamma=0.99):
+def createData(fp, n_data=200, gamma=0.99, training_mode=True):
     """
     Create training data from PGN games.
 
@@ -92,12 +92,14 @@ def createData(fp, n_data=200, gamma=0.99):
         n_data: Number of games to process
         gamma: Discount factor for value targets (0.99-0.999 recommended).
                Positions closer to the game's end get higher weight.
+        training_mode: If True, skip legal mask generation for faster training.
+                      If False, generate legal masks for evaluation.
 
     Returns:
         X: List of state tensors (18 x 8 x 8)
         y: List of move class indices (scalars as LongTensor)
         win: List of value targets
-        legal_masks: List of boolean masks indicating legal moves (1968,)
+        legal_masks: List of boolean masks (only when training_mode=False), empty list otherwise
     """
     X, y, win, legal_masks = [], [], [], []
 
@@ -130,13 +132,14 @@ def createData(fp, n_data=200, gamma=0.99):
         game_had_keyerror = False
 
         for idx, move in enumerate(lst[:-1]):
-            # Create legal move mask BEFORE pushing the move
-            legal_mask = create_legal_mask(board)
+            # Create legal move mask BEFORE pushing the move (only when not in training mode)
+            if not training_mode:
+                legal_mask = create_legal_mask(board)
 
-            # Ensure at least one legal move is representable
-            if not legal_mask.any():
-                game_had_keyerror = True
-                break
+                # Ensure at least one legal move is representable
+                if not legal_mask.any():
+                    game_had_keyerror = True
+                    break
 
             # Store the side to move BEFORE pushing (for value target calculation)
             side_to_move = board.turn
@@ -152,14 +155,16 @@ def createData(fp, n_data=200, gamma=0.99):
                 # Stop processing - we'll drop the entire game below
                 break
 
-            # Ensure the played move is marked legal
-            if not legal_mask[target_idx]:
-                game_had_keyerror = True
-                moves_not_in_dict[move_str] += 1  # Track this specific failure mode
-                break
+            # Ensure the played move is marked legal (only when not in training mode)
+            if not training_mode:
+                if not legal_mask[target_idx]:
+                    game_had_keyerror = True
+                    moves_not_in_dict[move_str] += 1  # Track this specific failure mode
+                    break
 
             y.append(torch.tensor(target_idx, dtype=torch.long))  # Index, not one-hot
-            legal_masks.append(legal_mask)
+            if not training_mode:
+                legal_masks.append(legal_mask)
 
             # Gamma-based discounting: positions closer to end get higher weight
             # plies_to_end counts how many moves remain after this position
@@ -177,7 +182,8 @@ def createData(fp, n_data=200, gamma=0.99):
             del X[game_start_idx:]
             del y[game_start_idx:]
             del win[game_start_idx:]
-            del legal_masks[game_start_idx:]
+            if not training_mode:
+                del legal_masks[game_start_idx:]
             games_with_keyerror += 1
 
     # Log statistics

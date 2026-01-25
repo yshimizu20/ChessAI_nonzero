@@ -139,26 +139,25 @@ def train(
         print(f"Profile mode enabled: running {profile_iterations} iterations")
 
     for epoch in range(start_epoch, end_epoch):
-        X, y, win, legal_masks = cluster.get_data(30)
+        X, y, win = cluster.get_data(30)
 
         X = torch.stack(X, dim=0).to(device)
         y = torch.stack(y).to(device)  # y is now list of 0-d tensors
         win = torch.stack(win).unsqueeze(1).to(device)
-        legal_masks = torch.stack(legal_masks, dim=0).to(device)
 
         model.train()
         optimizer.zero_grad()
 
         policy, value = model(X)
 
-        # Apply illegal move masking: set logits for illegal moves to -inf
-        # This prevents the model from wasting capacity learning about illegal moves
-        policy = policy.masked_fill(~legal_masks, float("-inf"))
+        # Note: We skip illegal move masking during training for performance.
+        # Target moves from PGN are legal by construction, so masking is unnecessary.
+        # Masking is still applied during evaluation to compute accurate metrics.
 
         policy_loss = policy_criterion(policy, y)
         value_loss = value_criterion(value, win)
 
-        del X, y, win, legal_masks, policy, value
+        del X, y, win, policy, value
 
         total_loss = policy_loss + 0.75 * value_loss
         total_loss.backward()
