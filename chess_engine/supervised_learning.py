@@ -21,7 +21,11 @@ print(f"Using device: {device}")
 
 lr = 1e-3
 batch_size = 30
-# num_games = 200
+
+# Step-based scheduling constants
+EVAL_EVERY_STEPS = 10
+SAVE_EVERY_STEPS = 100
+LR_DECAY_EVERY_STEPS = 5000
 
 cluster = DataLoaderCluster()
 testing_iterator = TestLoader("data/validation/lichess_elite_2020-12.pgn")
@@ -83,17 +87,17 @@ def print_profile_stats(profiler, output_file="profile_results.txt"):
     print("=" * 80 + "\n")
 
 
-def profile_training(start_epoch=0, profile_iterations=20, model_path=None, output_file="profile_results.txt"):
+def profile_training(start_step=0, profile_steps=20, model_path=None, output_file="profile_results.txt"):
     """
     Run training with cProfile enabled for performance analysis.
 
     Args:
-        start_epoch: Starting epoch number
-        profile_iterations: Number of iterations to profile
+        start_step: Starting step number
+        profile_steps: Number of steps to profile
         model_path: Path to pre-trained model (optional)
         output_file: Where to save profiling results
     """
-    print(f"Starting profiling for {profile_iterations} iterations...")
+    print(f"Starting profiling for {profile_steps} steps...")
     print("This will help identify performance bottlenecks.\n")
 
     # Create profiler
@@ -102,11 +106,11 @@ def profile_training(start_epoch=0, profile_iterations=20, model_path=None, outp
     # Profile the training function
     profiler.enable()
     train(
-        start_epoch=start_epoch,
-        end_epoch=start_epoch + profile_iterations,
+        start_step=start_step,
+        end_step=start_step + profile_steps,
         model_path=model_path,
         profile_mode=True,
-        profile_iterations=profile_iterations,
+        profile_steps=profile_steps,
     )
     profiler.disable()
 
@@ -115,31 +119,31 @@ def profile_training(start_epoch=0, profile_iterations=20, model_path=None, outp
 
 
 def train(
-    start_epoch=0,
-    end_epoch=10,
+    start_step=0,
+    end_step=10,
     model_path=None,
     profile_mode=False,
-    profile_iterations=20,
+    profile_steps=20,
 ):
     model = ChessModel()
     if model_path is not None:
         model.load_state_dict(torch.load(model_path, weights_only=True))
     model.to(device)
 
-    log_path = f"log_{start_epoch}.txt"
+    log_path = f"log_{start_step}.txt"
 
     policy_criterion = nn.CrossEntropyLoss()
     value_criterion = nn.MSELoss()
 
     optimizer = torch.optim.Adam(model.parameters(), lr=lr)
-    scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=5000, gamma=0.5)
+    scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=LR_DECAY_EVERY_STEPS, gamma=0.5)
 
-    # In profile mode, limit iterations for faster profiling
+    # In profile mode, limit steps for faster profiling
     if profile_mode:
-        end_epoch = start_epoch + profile_iterations
-        print(f"Profile mode enabled: running {profile_iterations} iterations")
+        end_step = start_step + profile_steps
+        print(f"Profile mode enabled: running {profile_steps} steps")
 
-    for epoch in range(start_epoch, end_epoch):
+    for step in range(start_step, end_step):
         X, y, win = cluster.get_data(batch_size)
 
         X = torch.stack(X, dim=0).to(device)
@@ -171,13 +175,13 @@ def train(
 
         scheduler.step()
 
-        print(f"Epoch {epoch + 1} of {end_epoch}")
+        print(f"Step {step + 1} of {end_step}")
         print(f"Policy Loss: {policy_loss}, Value Loss: {value_loss}")
         with open(log_path, "a") as fp:
-            fp.write(f"Epoch {epoch + 1} of {end_epoch}\n")
+            fp.write(f"Step {step + 1} of {end_step}\n")
             fp.write(f"Policy Loss: {policy_loss}, Value Loss: {value_loss}\n")
 
-        if epoch % 10 == 0:
+        if step % EVAL_EVERY_STEPS == 0:
             # evaluate
             X, y, win, legal_masks_test = (
                 testing_iterator.X.to(device),
@@ -209,22 +213,22 @@ def train(
             del X, y, win, legal_masks_test, policy, value
 
         # save model
-        if epoch % 100 == 99:
-            torch.save(model.state_dict(), f"saved_models/model_{epoch + 1}.pth")
+        if (step + 1) % SAVE_EVERY_STEPS == 0:
+            torch.save(model.state_dict(), f"saved_models/model_{step + 1}.pth")
 
 
 if __name__ == "__main__":
     # Check for command-line arguments
     if len(sys.argv) > 1 and sys.argv[1] == "--profile":
-        # Profiling mode: run limited iterations and analyze performance
-        profile_iterations = 20
+        # Profiling mode: run limited steps and analyze performance
+        profile_steps = 20
         if len(sys.argv) > 2:
             try:
-                profile_iterations = int(sys.argv[2])
+                profile_steps = int(sys.argv[2])
             except ValueError:
-                print(f"Invalid iteration count: {sys.argv[2]}, using default 20")
+                print(f"Invalid step count: {sys.argv[2]}, using default 20")
 
-        profile_training(profile_iterations=profile_iterations)
+        profile_training(profile_steps=profile_steps)
     else:
         # Normal training mode
         train()

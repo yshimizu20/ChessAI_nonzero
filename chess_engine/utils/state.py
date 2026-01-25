@@ -13,52 +13,98 @@ logger = logging.getLogger(__name__)
 
 # Number of input channels for the state representation
 # This should match the model's input channels
-STATE_CHANNELS = 18
+STATE_CHANNELS = 17
+
+
+def rot(sq):
+    """
+    180-degree rotation for board coordinates.
+    Maps square index to its 180-degree rotated counterpart.
+    
+    Args:
+        sq: Square index (0-63)
+    
+    Returns:
+        Rotated square index (0-63)
+    
+    Example:
+        rot(0) = 63 (a1 -> h8)
+        rot(63) = 0 (h8 -> a1)
+    """
+    return 63 - sq
+
+
+def canonicalize_move(move, rotate):
+    """
+    Canonicalize a move for Black-to-move positions.
+    
+    When rotate=True, applies 180-degree rotation to the move
+    so that Black's perspective is represented as if playing from
+    the bottom of the board (like White).
+    
+    Args:
+        move: chess.Move object
+        rotate: Boolean, True if board.turn == chess.BLACK
+    
+    Returns:
+        chess.Move object in canonical coordinates
+    """
+    if not rotate:
+        return move
+    from_sq = rot(move.from_square)
+    to_sq = rot(move.to_square)
+    return chess.Move(from_sq, to_sq, promotion=move.promotion)
 
 
 def createStateObj(board):
     """
-    Convert board state into an 18 x 8 x 8 tensor.
+    Convert board state into a 17 x 8 x 8 tensor with canonical orientation.
+    
+    The board is always represented from the side-to-move's perspective
+    (as if they are playing from the bottom of the board, like White).
+    For Black-to-move positions, pieces and coordinates are rotated 180 degrees.
 
-    Simplified state representation (18 planes):
-    - Planes 0-5: White pieces (pawn, knight, bishop, rook, queen, king)
-    - Planes 6-11: Black pieces (pawn, knight, bishop, rook, queen, king)
-    - Plane 12: White can castle queenside
-    - Plane 13: White can castle kingside
-    - Plane 14: Black can castle queenside
-    - Plane 15: Black can castle kingside
-    - Plane 16: Side to move (1 = white, 0 = black)
-    - Plane 17: En passant square
+    Canonical state representation (17 planes):
+    - Planes 0-5: Side-to-move pieces (pawn, knight, bishop, rook, queen, king)
+    - Planes 6-11: Opponent pieces (pawn, knight, bishop, rook, queen, king)
+    - Plane 12: Side-to-move can castle queenside
+    - Plane 13: Side-to-move can castle kingside
+    - Plane 14: Opponent can castle queenside
+    - Plane 15: Opponent can castle kingside
+    - Plane 16: En passant square (in canonical coordinates)
 
-    Note: Attack/mobility planes and net piece value were removed to simplify
-    the representation and let the convolutional network learn these patterns
-    from piece positions directly.
+    Note: The "side to move" plane has been removed since the representation
+    is now always from the side-to-move's perspective.
     """
     state = torch.zeros((STATE_CHANNELS, 8, 8), dtype=torch.float32)
-
-    piece_map = board.piece_map()
-    piece_types = [
-        piece.piece_type - 1 if piece.color == chess.WHITE else piece.piece_type + 5
-        for piece in board.piece_map().values()
-    ]
-    squares = [square for square in piece_map.keys()]
-    state[
-        piece_types,
-        [square // 8 for square in squares],
-        [square % 8 for square in squares],
-    ] = 1.0
-
-    # Castling rights and side to move
-    state[12, :, :] = float(board.has_queenside_castling_rights(chess.WHITE))
-    state[13, :, :] = float(board.has_kingside_castling_rights(chess.WHITE))
-    state[14, :, :] = float(board.has_queenside_castling_rights(chess.BLACK))
-    state[15, :, :] = float(board.has_kingside_castling_rights(chess.BLACK))
-    state[16, :, :] = float(board.turn)
-
-    # En passant square
+    rotate = board.turn == chess.BLACK
+    
+    # Place pieces on the board
+    for sq, piece in board.piece_map().items():
+        # Apply rotation for Black-to-move positions
+        canonical_sq = rot(sq) if rotate else sq
+        
+        # Side-to-move pieces -> planes 0-5, opponent pieces -> planes 6-11
+        if piece.color == board.turn:
+            plane = piece.piece_type - 1  # planes 0-5
+        else:
+            plane = piece.piece_type + 5  # planes 6-11
+        
+        state[plane, canonical_sq // 8, canonical_sq % 8] = 1.0
+    
+    # Castling rights: planes 12-13 = side-to-move, planes 14-15 = opponent
+    stm = board.turn
+    opp = not board.turn
+    state[12, :, :] = float(board.has_queenside_castling_rights(stm))
+    state[13, :, :] = float(board.has_kingside_castling_rights(stm))
+    state[14, :, :] = float(board.has_queenside_castling_rights(opp))
+    state[15, :, :] = float(board.has_kingside_castling_rights(opp))
+    
+    # En passant square (in canonical coordinates)
     if board.ep_square is not None:
-        state[17, board.ep_square // 8, board.ep_square % 8] = 1.0
-
+        ep = rot(board.ep_square) if rotate else board.ep_square
+        state[16, ep // 8, ep % 8] = 1.0
+    
     return state
 
 
@@ -68,6 +114,9 @@ tag = {"1/2-1/2": 0.0, "1-0": 1.0, "0-1": -1.0}
 def create_legal_mask(board):
     """
     Create a boolean mask indicating which moves are legal for the given position.
+    
+    Moves are canonicalized so that Black-to-move positions are treated as if
+    Black is playing from the bottom of the board (like White).
 
     Args:
         board: A chess.Board object representing the current position
@@ -76,10 +125,14 @@ def create_legal_mask(board):
         A tensor of shape (1968,) with True for legal moves, False otherwise
     """
     mask = torch.zeros(1968, dtype=torch.bool)
+    rotate = board.turn == chess.BLACK
+    
     for move in board.legal_moves:
-        move_str = str(move)
+        canonical_move = canonicalize_move(move, rotate)
+        move_str = str(canonical_move)
         if move_str in uci_dict:
             mask[uci_dict[move_str]] = True
+    
     return mask
 
 
@@ -96,7 +149,7 @@ def createData(fp, n_data=200, gamma=0.99, training_mode=True):
                       If False, generate legal masks for evaluation.
 
     Returns:
-        X: List of state tensors (18 x 8 x 8)
+        X: List of state tensors (17 x 8 x 8)
         y: List of move class indices (scalars as LongTensor)
         win: List of value targets
         legal_masks: List of boolean masks (only when training_mode=False), empty list otherwise
@@ -132,6 +185,9 @@ def createData(fp, n_data=200, gamma=0.99, training_mode=True):
         game_had_keyerror = False
 
         for idx, move in enumerate(lst[:-1]):
+            # Determine if we need to rotate (canonicalize) for Black
+            rotate = board.turn == chess.BLACK
+            
             # Create legal move mask BEFORE pushing the move (only when not in training mode)
             if not training_mode:
                 legal_mask = create_legal_mask(board)
@@ -146,7 +202,10 @@ def createData(fp, n_data=200, gamma=0.99, training_mode=True):
 
             X.append(createStateObj(board))
             board.push(move)
-            move_str = str(move)
+            
+            # Canonicalize the move for encoding
+            canonical_move = canonicalize_move(move, rotate)
+            move_str = str(canonical_move)
             try:
                 target_idx = uci_dict[move_str]
             except KeyError:

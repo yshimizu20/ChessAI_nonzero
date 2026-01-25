@@ -18,14 +18,19 @@ class ChessModel(nn.Module):
             num_channels (int): Number of channels in conv layers
             verbose (bool): Print model configuration and parameter counts
 
+        The model receives canonicalized board states where the side-to-move
+        is always represented from their perspective (as if playing from the
+        bottom of the board). This eliminates color asymmetry in the training data.
+
         Default configuration: ~300K parameters for faster training
         """
         super(ChessModel, self).__init__()
         self.num_blocks = num_blocks
         self.num_channels = num_channels
 
-        # Input channels match the state representation (18 planes)
-        # See state.py for the description of each plane
+        # Input channels match the state representation (17 planes)
+        # Planes encode pieces and state from side-to-move's perspective
+        # See state.py for the canonical representation description
         self.conv_input = nn.Conv2d(STATE_CHANNELS, num_channels, 3, padding="same")
         self.bn_input = nn.BatchNorm2d(num_channels)
         self.relu_input = nn.ReLU()
@@ -96,7 +101,7 @@ class ChessModel(nn.Module):
         print("CHESS MODEL CONFIGURATION")
         print("=" * 70)
         print(f"Architecture: {self.num_blocks} residual blocks, {self.num_channels} channels")
-        print(f"Input channels: {STATE_CHANNELS} (state representation)")
+        print(f"Input channels: {STATE_CHANNELS} (canonical side-to-move representation)")
         print("=" * 70)
 
         def count_parameters(module):
