@@ -3,6 +3,7 @@ from collections import defaultdict
 
 import chess
 import chess.pgn
+import numpy as np
 import torch
 
 from chess_engine.utils.utils import uci_dict, uci_table
@@ -14,6 +15,30 @@ logger = logging.getLogger(__name__)
 # Number of input channels for the state representation
 # This should match the model's input channels
 STATE_CHANNELS = 21
+
+
+def _make_trajectory(king_start, king_dest, rook_start, rook_dest):
+    """Create a pre-computed trajectory array for castling moves."""
+    arr = np.zeros((8, 8), dtype=np.float32)
+    arr[king_start // 8, king_start % 8] = -1.0
+    arr[king_dest // 8, king_dest % 8] = 1.0
+    arr[rook_start // 8, rook_start % 8] = -1.0
+    arr[rook_dest // 8, rook_dest % 8] = 1.0
+    return arr
+
+
+# Pre-computed castling trajectories (unrotated)
+# These are computed once at module load time for performance
+_TRAJ_WHITE_QUEENSIDE = _make_trajectory(chess.E1, chess.C1, chess.A1, chess.D1)
+_TRAJ_WHITE_KINGSIDE = _make_trajectory(chess.E1, chess.G1, chess.H1, chess.F1)
+_TRAJ_BLACK_QUEENSIDE = _make_trajectory(chess.E8, chess.C8, chess.A8, chess.D8)
+_TRAJ_BLACK_KINGSIDE = _make_trajectory(chess.E8, chess.G8, chess.H8, chess.F8)
+
+# Pre-computed castling trajectories (rotated 180 degrees for Black's perspective)
+_TRAJ_WHITE_QUEENSIDE_ROT = np.flip(_TRAJ_WHITE_QUEENSIDE).copy()
+_TRAJ_WHITE_KINGSIDE_ROT = np.flip(_TRAJ_WHITE_KINGSIDE).copy()
+_TRAJ_BLACK_QUEENSIDE_ROT = np.flip(_TRAJ_BLACK_QUEENSIDE).copy()
+_TRAJ_BLACK_KINGSIDE_ROT = np.flip(_TRAJ_BLACK_KINGSIDE).copy()
 
 
 def rot(sq):
@@ -81,100 +106,91 @@ def createStateObj(board):
     - White's turn: Left = Queenside (a-file), Right = Kingside (h-file)
     - Black's turn: Left = Kingside, Right = Queenside (board is flipped 180°)
     """
-    state = torch.zeros((STATE_CHANNELS, 8, 8), dtype=torch.float32)
+    state = np.zeros((STATE_CHANNELS, 8, 8), dtype=np.float32)
     rotate = board.turn == chess.BLACK
     stm = board.turn
     opp = not stm
 
-    # Place pieces on the board (planes 0-11)
-    for sq, piece in board.piece_map().items():
-        # Apply rotation for Black-to-move positions
-        canonical_sq = rot(sq) if rotate else sq
+    # Place pieces on the board (planes 0-11) using batched bitboard extraction
+    # Extract all 12 bitboards (6 piece types × 2 colors) in one numpy operation
+    bitboards = np.array([
+        board.pieces_mask(chess.PAWN, stm),
+        board.pieces_mask(chess.KNIGHT, stm),
+        board.pieces_mask(chess.BISHOP, stm),
+        board.pieces_mask(chess.ROOK, stm),
+        board.pieces_mask(chess.QUEEN, stm),
+        board.pieces_mask(chess.KING, stm),
+        board.pieces_mask(chess.PAWN, opp),
+        board.pieces_mask(chess.KNIGHT, opp),
+        board.pieces_mask(chess.BISHOP, opp),
+        board.pieces_mask(chess.ROOK, opp),
+        board.pieces_mask(chess.QUEEN, opp),
+        board.pieces_mask(chess.KING, opp),
+    ], dtype='>u8')  # big-endian uint64
 
-        # Side-to-move pieces -> planes 0-5, opponent pieces -> planes 6-11
-        if piece.color == stm:
-            plane = piece.piece_type - 1  # planes 0-5
-        else:
-            plane = piece.piece_type + 5  # planes 6-11
+    # Unpack all 12 bitboards to binary in one operation: (12, 8) bytes -> (12, 64) bits
+    layers = np.unpackbits(bitboards.view(np.uint8).reshape(12, 8), axis=1)
+    # Reverse bit order for chess square mapping (A1=0, H8=63), reshape to 8x8
+    layers = layers[:, ::-1].reshape(12, 8, 8)
 
-        state[plane, canonical_sq // 8, canonical_sq % 8] = 1.0
+    if rotate:
+        # Rotate all 12 layers 180 degrees at once
+        state[:12] = np.rot90(layers, 2, axes=(1, 2)).astype(np.float32)
+    else:
+        state[:12] = layers.astype(np.float32)
 
     # Castling rights with Left/Right semantics (planes 12-19)
     # Left/Right is relative to canonical board orientation
-    # Trajectory planes include both king AND rook movements
+    # Uses pre-computed trajectory arrays for performance
     if stm == chess.WHITE:
         # White's turn (no rotation): Left = Queenside, Right = Kingside
         my_left = board.has_queenside_castling_rights(stm)
         my_right = board.has_kingside_castling_rights(stm)
         opp_left = board.has_queenside_castling_rights(opp)
         opp_right = board.has_kingside_castling_rights(opp)
-        # Castle squares for White (king_start, king_dest, rook_start, rook_dest)
-        my_left_castle = (chess.E1, chess.C1, chess.A1, chess.D1)  # Queenside
-        my_right_castle = (chess.E1, chess.G1, chess.H1, chess.F1)  # Kingside
-        opp_left_castle = (chess.E8, chess.C8, chess.A8, chess.D8)  # Black Queenside
-        opp_right_castle = (chess.E8, chess.G8, chess.H8, chess.F8)  # Black Kingside
+        # Pre-computed trajectory arrays (no rotation)
+        my_left_traj = _TRAJ_WHITE_QUEENSIDE
+        my_right_traj = _TRAJ_WHITE_KINGSIDE
+        opp_left_traj = _TRAJ_BLACK_QUEENSIDE
+        opp_right_traj = _TRAJ_BLACK_KINGSIDE
     else:
         # Black's turn (180° rotation): Left = Kingside, Right = Queenside
         my_left = board.has_kingside_castling_rights(stm)
         my_right = board.has_queenside_castling_rights(stm)
         opp_left = board.has_kingside_castling_rights(opp)
         opp_right = board.has_queenside_castling_rights(opp)
-        # Castle squares for Black (will be rotated)
-        my_left_castle = (chess.E8, chess.G8, chess.H8, chess.F8)  # Kingside
-        my_right_castle = (chess.E8, chess.C8, chess.A8, chess.D8)  # Queenside
-        opp_left_castle = (chess.E1, chess.G1, chess.H1, chess.F1)  # White Kingside
-        opp_right_castle = (chess.E1, chess.C1, chess.A1, chess.D1)  # White Queenside
+        # Pre-computed trajectory arrays (rotated 180°)
+        my_left_traj = _TRAJ_BLACK_KINGSIDE_ROT
+        my_right_traj = _TRAJ_BLACK_QUEENSIDE_ROT
+        opp_left_traj = _TRAJ_WHITE_KINGSIDE_ROT
+        opp_right_traj = _TRAJ_WHITE_QUEENSIDE_ROT
 
-    # Helper to set trajectory plane with both king and rook movements
-    def set_trajectory(plane_idx, castle_squares, should_rotate):
-        king_start, king_dest, rook_start, rook_dest = castle_squares
-        # Apply rotation if needed
-        if should_rotate:
-            king_start = rot(king_start)
-            king_dest = rot(king_dest)
-            rook_start = rot(rook_start)
-            rook_dest = rot(rook_dest)
-        # Mark king movement
-        state[plane_idx, king_start // 8, king_start % 8] = -1.0
-        state[plane_idx, king_dest // 8, king_dest % 8] = 1.0
-        # Mark rook movement
-        state[plane_idx, rook_start // 8, rook_start % 8] = -1.0
-        state[plane_idx, rook_dest // 8, rook_dest % 8] = 1.0
-
-    # Plane 12: My Left Availability
-    state[12, :, :] = float(my_left)
-
-    # Plane 13: My Left Trajectory
+    # Plane 12-13: My Left castling (availability + trajectory)
     if my_left:
-        set_trajectory(13, my_left_castle, rotate)
+        state[12].fill(1.0)
+        state[13] = my_left_traj
 
-    # Plane 14: My Right Availability
-    state[14, :, :] = float(my_right)
-
-    # Plane 15: My Right Trajectory
+    # Plane 14-15: My Right castling (availability + trajectory)
     if my_right:
-        set_trajectory(15, my_right_castle, rotate)
+        state[14].fill(1.0)
+        state[15] = my_right_traj
 
-    # Plane 16: Opponent Left Availability
-    state[16, :, :] = float(opp_left)
-
-    # Plane 17: Opponent Left Trajectory
+    # Plane 16-17: Opponent Left castling (availability + trajectory)
     if opp_left:
-        set_trajectory(17, opp_left_castle, rotate)
+        state[16].fill(1.0)
+        state[17] = opp_left_traj
 
-    # Plane 18: Opponent Right Availability
-    state[18, :, :] = float(opp_right)
-
-    # Plane 19: Opponent Right Trajectory
+    # Plane 18-19: Opponent Right castling (availability + trajectory)
     if opp_right:
-        set_trajectory(19, opp_right_castle, rotate)
+        state[18].fill(1.0)
+        state[19] = opp_right_traj
 
     # Plane 20: En passant square (in canonical coordinates)
     if board.ep_square is not None:
         ep = rot(board.ep_square) if rotate else board.ep_square
         state[20, ep // 8, ep % 8] = 1.0
 
-    return state
+    return torch.from_numpy(state)
 
 
 tag = {"1/2-1/2": 0.0, "1-0": 1.0, "0-1": -1.0}
