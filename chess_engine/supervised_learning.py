@@ -159,7 +159,8 @@ def train(
 
         # Enable mixed precision for forward pass and loss
         with autocast(device_type=str(device).split(':')[0], dtype=torch.float16):
-            policy, value = model(X)
+            # Train on raw logits (apply_tanh=False) to avoid gradient saturation
+            policy, value = model(X, apply_tanh=False)
 
             # Note: We skip illegal move masking during training for performance.
             # Target moves from PGN are legal by construction, so masking is unnecessary.
@@ -171,6 +172,11 @@ def train(
             del X, y, win, policy, value
 
             total_loss = policy_loss + 0.75 * value_loss
+
+        # Safeguard against numerical instabilities (especially on MPS with float16)
+        if device.type == "mps":
+            assert not torch.isnan(total_loss), "NaN detected in loss (MPS float16 issue)"
+            assert not torch.isinf(total_loss), "Inf detected in loss (MPS float16 issue)"
 
         # Backward pass with optional GradScaler for CUDA
         if scaler:
@@ -194,7 +200,7 @@ def train(
 
         if step % EVAL_EVERY_STEPS == 0:
             # evaluate
-            X, y, win, legal_masks_test = (
+            X_test, y_test, win_test, legal_masks_test = (
                 testing_iterator.X.to(device),
                 testing_iterator.y.to(device),
                 testing_iterator.win.to(device),
@@ -204,24 +210,24 @@ def train(
             model.eval()
             with torch.no_grad():
                 with autocast(device_type=str(device).split(':')[0], dtype=torch.float16):
-                    policy, value = model(X)
+                    policy_test, value_test = model(X_test)
                     # Apply illegal move masking during evaluation too
-                    policy = policy.masked_fill(~legal_masks_test, float("-inf"))
-                    policy_loss = policy_criterion(policy, y)
-                    value_loss = value_criterion(value, win)
+                    policy_test = policy_test.masked_fill(~legal_masks_test, float("-inf"))
+                    test_policy_loss = policy_criterion(policy_test, y_test)
+                    test_value_loss = value_criterion(value_test, win_test)
 
                     # Calculate top-k accuracy metrics
-                    top1_acc = (policy.argmax(dim=1) == y).float().mean()
-                    top5_preds = policy.topk(5, dim=1).indices
-                    top5_acc = (top5_preds == y.unsqueeze(1)).any(dim=1).float().mean()
+                    top1_acc = (policy_test.argmax(dim=1) == y_test).float().mean()
+                    top5_preds = policy_test.topk(5, dim=1).indices
+                    top5_acc = (top5_preds == y_test.unsqueeze(1)).any(dim=1).float().mean()
 
-            print(f"Test Policy Loss: {policy_loss}, Test Value Loss: {value_loss}")
+            print(f"Test Policy Loss: {test_policy_loss}, Test Value Loss: {test_value_loss}")
             print(f"Top-1 Acc: {top1_acc:.4f}, Top-5 Acc: {top5_acc:.4f}")
             with open(log_path, "a") as fp:
-                fp.write(f"Test Policy Loss: {policy_loss}, Test Value Loss: {value_loss}\n")
+                fp.write(f"Test Policy Loss: {test_policy_loss}, Test Value Loss: {test_value_loss}\n")
                 fp.write(f"Top-1 Acc: {top1_acc:.4f}, Top-5 Acc: {top5_acc:.4f}\n")
 
-            del X, y, win, legal_masks_test, policy, value
+            del X_test, y_test, win_test, legal_masks_test, policy_test, value_test
 
         # save model
         if (step + 1) % SAVE_EVERY_STEPS == 0:

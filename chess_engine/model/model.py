@@ -28,7 +28,7 @@ class ChessModel(nn.Module):
         self.num_blocks = num_blocks
         self.num_channels = num_channels
 
-        # Input channels match the state representation (17 planes)
+        # Input channels match the state representation (21 planes)
         # Planes encode pieces and state from side-to-move's perspective
         # See state.py for the canonical representation description
         self.conv_input = nn.Conv2d(STATE_CHANNELS, num_channels, 3, padding="same")
@@ -65,7 +65,7 @@ class ChessModel(nn.Module):
             # No ReLU here - applied after skip connection in forward()
         )
 
-    def forward(self, x):
+    def forward(self, x, apply_tanh=True):
         x = self.conv_input(x)
         x = self.bn_input(x)
         x = self.relu_input(x)
@@ -91,7 +91,9 @@ class ChessModel(nn.Module):
         value_out = self.fc_value1(value_out)
         value_out = self.relu_value(value_out)
         value_out = self.fc_value2(value_out)
-        value_out = torch.tanh(value_out)
+        # Apply tanh only at inference to avoid gradient saturation during training
+        if apply_tanh:
+            value_out = torch.tanh(value_out)
 
         return policy_out, value_out
 
