@@ -1,5 +1,6 @@
 import torch
 import os
+import json
 
 from chess_engine.utils.state import createData
 
@@ -69,7 +70,9 @@ class DataLoaderCluster:
             for mo in range(1, 13)
             if f"lichess_elite_{yr}-{mo:02d}.pgn" in os.listdir("data/training")
         ]
-        self.checkpoint_file = "pgn_checkpoint.log"
+        # Create checkpoint directory if it doesn't exist
+        os.makedirs("checkpoint", exist_ok=True)
+        self.checkpoint_file = "checkpoint/pgn_checkpoint.log"
         self.idx, self.training_checkpoint = self._load_checkpoint()
 
     def _load_checkpoint(self):
@@ -80,8 +83,23 @@ class DataLoaderCluster:
             return 0, {}
 
         try:
-            # Try to load as torch checkpoint (new format)
-            checkpoint = torch.load(self.checkpoint_file, weights_only=False)
+            # Try to load as JSON (new format)
+            try:
+                with open(self.checkpoint_file, 'r') as f:
+                    checkpoint = json.load(f)
+                
+                # Load separate .pth files for training state if they exist
+                if os.path.exists('checkpoint/optimizer.pth'):
+                    checkpoint['optimizer_state_dict'] = torch.load('checkpoint/optimizer.pth', weights_only=False)
+                if os.path.exists('checkpoint/scheduler.pth'):
+                    checkpoint['scheduler_state_dict'] = torch.load('checkpoint/scheduler.pth', weights_only=False)
+                if os.path.exists('checkpoint/scaler.pth'):
+                    checkpoint['scaler_state_dict'] = torch.load('checkpoint/scaler.pth', weights_only=False)
+                    
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                # Fall back to torch.load for old binary format
+                print("Loading checkpoint in old binary format (will convert to JSON on next save)...")
+                checkpoint = torch.load(self.checkpoint_file, weights_only=False)
             
             # Extract PGN file position
             idx = checkpoint['pgn_idx']
@@ -115,31 +133,37 @@ class DataLoaderCluster:
     def save_checkpoint(self, optimizer=None, scheduler=None, scaler=None, step=None):
         """Save the current PGN file index, position, game count, and training state to checkpoint file."""
         try:
+            # Ensure checkpoint directory exists
+            os.makedirs("checkpoint", exist_ok=True)
+            
             loader = self.loaders[self.idx]
             filename = loader.filename
             position = loader.get_position()
             game_count = loader.game_count
             
-            # Build checkpoint dictionary
-            checkpoint = {
+            # Build checkpoint metadata dictionary (JSON-serializable)
+            checkpoint_metadata = {
                 'pgn_idx': self.idx,
                 'pgn_file': filename,
                 'pgn_position': position,
                 'game_count': game_count,
             }
             
-            # Add training state if provided
-            if optimizer is not None:
-                checkpoint['optimizer_state_dict'] = optimizer.state_dict()
-            if scheduler is not None:
-                checkpoint['scheduler_state_dict'] = scheduler.state_dict()
-            if scaler is not None:
-                checkpoint['scaler_state_dict'] = scaler.state_dict()
             if step is not None:
-                checkpoint['step'] = step
+                checkpoint_metadata['step'] = step
             
-            # Save using torch.save
-            torch.save(checkpoint, self.checkpoint_file)
+            # Save metadata as JSON (human-readable)
+            with open(self.checkpoint_file, 'w') as f:
+                json.dump(checkpoint_metadata, f, indent=2)
+            
+            # Save training state dictionaries as separate binary .pth files
+            if optimizer is not None:
+                torch.save(optimizer.state_dict(), 'checkpoint/optimizer.pth')
+            if scheduler is not None:
+                torch.save(scheduler.state_dict(), 'checkpoint/scheduler.pth')
+            if scaler is not None:
+                torch.save(scaler.state_dict(), 'checkpoint/scaler.pth')
+            
             print(f"Checkpoint saved: PGN file index {self.idx} ({filename}), position {position}, game ~{game_count}")
         except Exception as e:
             print(f"Warning: error saving checkpoint ({e})")
