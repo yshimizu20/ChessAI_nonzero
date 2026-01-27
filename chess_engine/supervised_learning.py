@@ -23,13 +23,13 @@ print(f"Using device: {device}")
 use_scaler = device.type == "cuda"
 scaler = GradScaler() if use_scaler else None
 
-lr = 1e-3
+lr = 3e-4
 batch_size = 30
 
 # Step-based scheduling constants
 EVAL_EVERY_STEPS = 100
-SAVE_EVERY_STEPS = 100
-LR_DECAY_EVERY_STEPS = 5000
+SAVE_EVERY_STEPS = 2000
+LR_DECAY_EVERY_STEPS = 15000
 
 cluster = DataLoaderCluster()
 testing_iterator = TestLoader("data/validation/lichess_elite_2020-06.pgn")
@@ -140,7 +140,7 @@ def train(
     value_criterion = nn.MSELoss()
 
     optimizer = torch.optim.Adam(model.parameters(), lr=lr)
-    scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=LR_DECAY_EVERY_STEPS, gamma=0.5)
+    scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=LR_DECAY_EVERY_STEPS, gamma=0.98)
 
     # Restore training state from checkpoint if it exists
     if cluster.training_checkpoint:
