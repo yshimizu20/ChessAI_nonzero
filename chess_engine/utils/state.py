@@ -232,7 +232,8 @@ def createData(fp, n_data=200, gamma=0.99, training_mode=True):
         fp: File pointer to the PGN file
         n_data: Number of games to process
         gamma: Discount factor for value targets (0.99-0.999 recommended).
-               Positions closer to the game's end get higher weight.
+               Values are normalized so first position = 0 and last position = ±1.
+               Positions closer to the game's end receive higher magnitude values.
         training_mode: If True, skip legal mask generation for faster training.
                       If False, generate legal masks for evaluation.
 
@@ -267,6 +268,11 @@ def createData(fp, n_data=200, gamma=0.99, training_mode=True):
 
         lst = list(game.mainline_moves())
         len_lst = len(lst)
+
+        # Calculate normalization factor for gamma discounting
+        # This ensures first position = 0 and last position = ±1
+        game_length = len_lst - 1  # Total number of positions we'll generate
+        gamma_first = gamma ** game_length
 
         # Track starting index to allow dropping entire game on error
         game_start_idx = len(X)
@@ -313,13 +319,22 @@ def createData(fp, n_data=200, gamma=0.99, training_mode=True):
             if not training_mode:
                 legal_masks.append(legal_mask)
 
-            # Gamma-based discounting: positions closer to end get higher weight
+            # Normalized gamma discounting: first position = 0, last position = ±1
             # plies_to_end counts how many moves remain after this position
             plies_to_end = len_lst - 1 - idx
+            gamma_current = gamma ** plies_to_end
+            
             # Adjust value from White's perspective to side-to-move's perspective
             # If it's White's turn, keep the sign; if Black's turn, flip it
             side = 1.0 if side_to_move == chess.WHITE else -1.0
-            value_target = side * w * (gamma**plies_to_end)
+            
+            # Normalize: (current - first) / (last - first) ensures 0 to 1 scaling
+            if gamma == 1.0:
+                # Special case: no discounting, use uniform value
+                value_target = side * w
+            else:
+                value_target = side * w * (gamma_current - gamma_first) / (1 - gamma_first)
+            
             win.append(torch.tensor(value_target, dtype=torch.float32))
 
         if game_had_keyerror:

@@ -37,16 +37,21 @@ class TestValueTargets:
         fp = io.StringIO(pgn_string)
         X, y, win, _ = createData(fp, n_data=1, gamma=0.99, training_mode=True)
         
-        # Track which side is moving
+        # Track which side is moving (skip first position which is always 0)
         board = game.board()
         white_values = []
         black_values = []
         
         for idx in range(len(win)):
-            if board.turn == chess.WHITE:
-                white_values.append(win[idx].item())
+            value = win[idx].item()
+            # Skip first position which should be 0 with normalized discounting
+            if idx == 0:
+                assert abs(value) < 1e-6, f"First position should be 0, got {value:.6f}"
             else:
-                black_values.append(win[idx].item())
+                if board.turn == chess.WHITE:
+                    white_values.append(value)
+                else:
+                    black_values.append(value)
             board.push(moves[idx])
         
         # In a white win (1-0): white positions positive, black positions negative
@@ -133,16 +138,23 @@ class TestValueTargets:
         fp2 = io.StringIO(pgn_string)
         _, _, win_90, _ = createData(fp2, n_data=1, gamma=0.9, training_mode=True)
         
-        if len(win_99) < 3 or len(win_90) < 3:
+        if len(win_99) < 5 or len(win_90) < 5:
             pytest.skip("Game too short")
         
-        # Calculate percent change for first and last positions
-        first_change = abs((abs(win_90[0].item()) - abs(win_99[0].item())) / abs(win_99[0].item()))
+        # Calculate percent change for second position (first is always 0) and last positions
+        # Use position index 1 instead of 0 since first position is always 0
+        second_val_99 = abs(win_99[1].item())
+        second_val_90 = abs(win_90[1].item())
+        
+        if second_val_99 < 1e-10:
+            pytest.skip("Second position value too small")
+        
+        second_change = abs((second_val_90 - second_val_99) / second_val_99)
         last_change = abs((abs(win_90[-1].item()) - abs(win_99[-1].item())) / abs(win_99[-1].item()))
         
-        # First position should change more than last (last position has gamma^0 = 1, no change)
-        assert first_change > last_change, \
-            f"First position change ({first_change:.4f}) should exceed last ({last_change:.4f})"
+        # Early positions (not the first which is 0) should change more than last (last position has gamma^0 = 1, no change)
+        assert second_change > last_change, \
+            f"Second position change ({second_change:.4f}) should exceed last ({last_change:.4f})"
 
     def test_multiple_games_processed(self, real_pgn_games):
         """Test that createData correctly processes multiple games."""
