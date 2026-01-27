@@ -152,6 +152,9 @@ class DataLoaderCluster:
             if step is not None:
                 checkpoint_metadata['step'] = step
             
+            if scheduler is not None:
+                checkpoint_metadata['learning_rate'] = scheduler.get_last_lr()[0]
+            
             # Save metadata as JSON (human-readable)
             with open(self.checkpoint_file, 'w') as f:
                 json.dump(checkpoint_metadata, f, indent=2)
