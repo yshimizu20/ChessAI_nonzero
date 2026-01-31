@@ -6,6 +6,7 @@ import pstats
 import io
 from pstats import SortKey
 import sys
+from collections import deque
 
 from chess_engine.model.model import ChessModel
 from chess_engine.utils.dataloader import DataLoaderCluster, TestLoader
@@ -23,13 +24,14 @@ print(f"Using device: {device}")
 use_scaler = device.type == "cuda"
 scaler = GradScaler() if use_scaler else None
 
-lr = 3e-4
+lr = 3e-5  # Lowered from 3e-4, then 1e-4
 batch_size = 30
 
 # Step-based scheduling constants
 EVAL_EVERY_STEPS = 100
 SAVE_EVERY_STEPS = 2000
 LR_DECAY_EVERY_STEPS = 15000
+WARMUP_STEPS = 1000
 
 cluster = DataLoaderCluster()
 testing_iterator = TestLoader("data/validation/lichess_elite_2020-06.pgn")
@@ -160,6 +162,12 @@ def train(
         end_step = start_step + profile_steps
         print(f"Profile mode enabled: running {profile_steps} steps")
 
+    # Track loss delta for divergence detection
+    prev_policy_loss = None
+    
+    # Track 100-step moving average
+    loss_history = deque(maxlen=100)
+
     for step in range(start_step, end_step):
         X, y, win = cluster.get_data(batch_size)
 
@@ -194,6 +202,17 @@ def train(
 
             total_loss = policy_loss + 0.75 * value_loss
 
+        # Calculate loss delta for divergence detection
+        if prev_policy_loss is not None:
+            policy_loss_delta = policy_loss.item() - prev_policy_loss
+        else:
+            policy_loss_delta = 0.0
+        prev_policy_loss = policy_loss.item()
+        
+        # Update moving average
+        loss_history.append(policy_loss.item())
+        moving_avg = sum(loss_history) / len(loss_history) if loss_history else 0.0
+
         # Safeguard against numerical instabilities (especially on MPS with float16)
         if device.type == "mps":
             assert not torch.isnan(total_loss), "NaN detected in loss (MPS float16 issue)"
@@ -203,37 +222,94 @@ def train(
         if scaler:
             scaler.scale(total_loss).backward()
             scaler.unscale_(optimizer)
-            grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+            
+            # Compute per-head gradient norms before clipping
+            policy_head_params = (
+                list(model.conv_policy.parameters()) +
+                list(model.bn_policy.parameters()) +
+                list(model.fc_policy1.parameters()) +
+                list(model.fc_policy2.parameters())
+            )
+            value_head_params = (
+                list(model.conv_value.parameters()) +
+                list(model.bn_value.parameters()) +
+                list(model.fc_value1.parameters()) +
+                list(model.fc_value2.parameters())
+            )
+            
+            # Compute norms without clipping (use inf as max_norm to just measure)
+            policy_grad_norm = torch.nn.utils.clip_grad_norm_(policy_head_params, max_norm=float('inf'))
+            value_grad_norm = torch.nn.utils.clip_grad_norm_(value_head_params, max_norm=float('inf'))
+            
+            # Then clip total gradients as before
+            total_grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+            
+            # Check if gradient norm is near clipping threshold
+            grad_warning = " WARNING: Near clip threshold!" if total_grad_norm >= 0.95 else ""
+            
             scaler.step(optimizer)
             scaler.update()
         else:
             total_loss.backward()
-            grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+            
+            # Compute per-head gradient norms before clipping
+            policy_head_params = (
+                list(model.conv_policy.parameters()) +
+                list(model.bn_policy.parameters()) +
+                list(model.fc_policy1.parameters()) +
+                list(model.fc_policy2.parameters())
+            )
+            value_head_params = (
+                list(model.conv_value.parameters()) +
+                list(model.bn_value.parameters()) +
+                list(model.fc_value1.parameters()) +
+                list(model.fc_value2.parameters())
+            )
+            
+            # Compute norms without clipping (use inf as max_norm to just measure)
+            policy_grad_norm = torch.nn.utils.clip_grad_norm_(policy_head_params, max_norm=float('inf'))
+            value_grad_norm = torch.nn.utils.clip_grad_norm_(value_head_params, max_norm=float('inf'))
+            
+            # Then clip total gradients as before
+            total_grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+            
+            # Check if gradient norm is near clipping threshold
+            grad_warning = " WARNING: Near clip threshold!" if total_grad_norm >= 0.95 else ""
+            
             optimizer.step()
 
         scheduler.step()
         
+        # Apply LR warmup for first WARMUP_STEPS
+        if step < WARMUP_STEPS:
+            warmup_factor = (step + 1) / WARMUP_STEPS
+            for param_group in optimizer.param_groups:
+                param_group['lr'] = lr * warmup_factor
+        
         # Get current learning rate
-        current_lr = scheduler.get_last_lr()[0]
+        current_lr = optimizer.param_groups[0]['lr']  # Get actual LR from optimizer
 
         # Get current file information for logging
         current_loader = cluster.loaders[cluster.idx]
         current_file = current_loader.filename
         current_game_count = current_loader.game_count
         
+        # Format delta with sign
+        delta_str = f"{policy_loss_delta:+.4f}" if policy_loss_delta != 0.0 else "+0.0000"
+        
         # Structured diagnostic logging
         print(f"Step {step + 1} of {end_step}")
         print(f"File: {current_file}, Game ~{current_game_count}")
-        print(f"Policy Loss: {policy_loss.item():.4f}, Value Loss: {value_loss.item():.4f}, Total Loss: {total_loss.item():.4f}")
-        print(f"Gradient Norm: {grad_norm:.4f}, Learning Rate: {current_lr:.2e}")
+        print(f"Policy Loss: {policy_loss.item():.4f} (delta: {delta_str}, MA: {moving_avg:.4f}), Value Loss: {value_loss.item():.4f}, Total Loss: {total_loss.item():.4f}")
+        print(f"Gradient Norm: {total_grad_norm:.4f} (Policy: {policy_grad_norm:.4f}, Value: {value_grad_norm:.4f}), Learning Rate: {current_lr:.2e}{grad_warning}")
         print(f"Policy logits (min/mean/max): {policy_min:.2f}/{policy_mean:.2f}/{policy_max:.2f}")
         print(f"Value preds (min/mean/max): {value_min:.2f}/{value_mean:.2f}/{value_max:.2f}")
         
         with open(log_path, "a") as fp:
             fp.write(f"Step {step + 1} of {end_step}\n")
             fp.write(f"File: {current_file}, Game ~{current_game_count}\n")
-            fp.write(f"Policy Loss: {policy_loss.item():.4f}, Value Loss: {value_loss.item():.4f}, Total Loss: {total_loss.item():.4f}\n")
-            fp.write(f"Gradient Norm: {grad_norm:.4f}, Learning Rate: {current_lr:.2e}\n")
+            fp.write(f"Policy Loss: {policy_loss.item():.4f} (delta: {delta_str}, MA: {moving_avg:.4f}), Value Loss: {value_loss.item():.4f}, Total Loss: {total_loss.item():.4f}\n")
+            fp.write(f"Gradient Norm: {total_grad_norm:.4f} (Policy: {policy_grad_norm:.4f}, Value: {value_grad_norm:.4f}), Learning Rate: {current_lr:.2e}{grad_warning}\n")
             fp.write(f"Policy logits (min/mean/max): {policy_min:.2f}/{policy_mean:.2f}/{policy_max:.2f}\n")
             fp.write(f"Value preds (min/mean/max): {value_min:.2f}/{value_mean:.2f}/{value_max:.2f}\n")
 
@@ -250,6 +326,15 @@ def train(
             with torch.no_grad():
                 with autocast(device_type=str(device).split(':')[0], dtype=torch.float16):
                     policy_test, value_test = model(X_test)
+                    
+                    # Capture test output statistics before masking
+                    test_policy_min = policy_test.min().item()
+                    test_policy_max = policy_test.max().item()
+                    test_policy_mean = policy_test.mean().item()
+                    test_value_min = value_test.min().item()
+                    test_value_max = value_test.max().item()
+                    test_value_mean = value_test.mean().item()
+                    
                     # Apply illegal move masking during evaluation too
                     policy_test = policy_test.masked_fill(~legal_masks_test, float("-inf"))
                     test_policy_loss = policy_criterion(policy_test, y_test)
@@ -261,9 +346,13 @@ def train(
                     top5_acc = (top5_preds == y_test.unsqueeze(1)).any(dim=1).float().mean()
 
             print(f"Test Policy Loss: {test_policy_loss}, Test Value Loss: {test_value_loss}")
+            print(f"Test Policy logits (min/mean/max): {test_policy_min:.2f}/{test_policy_mean:.2f}/{test_policy_max:.2f}")
+            print(f"Test Value preds (min/mean/max): {test_value_min:.2f}/{test_value_mean:.2f}/{test_value_max:.2f}")
             print(f"Top-1 Acc: {top1_acc:.4f}, Top-5 Acc: {top5_acc:.4f}")
             with open(log_path, "a") as fp:
                 fp.write(f"Test Policy Loss: {test_policy_loss}, Test Value Loss: {test_value_loss}\n")
+                fp.write(f"Test Policy logits (min/mean/max): {test_policy_min:.2f}/{test_policy_mean:.2f}/{test_policy_max:.2f}\n")
+                fp.write(f"Test Value preds (min/mean/max): {test_value_min:.2f}/{test_value_mean:.2f}/{test_value_max:.2f}\n")
                 fp.write(f"Top-1 Acc: {top1_acc:.4f}, Top-5 Acc: {top5_acc:.4f}\n")
 
             del X_test, y_test, win_test, legal_masks_test, policy_test, value_test
