@@ -179,6 +179,14 @@ def train(
             # Target moves from PGN are legal by construction, so masking is unnecessary.
             # Masking is still applied during evaluation to compute accurate metrics.
 
+            # Capture output statistics before computing loss
+            policy_min = policy.min().item()
+            policy_max = policy.max().item()
+            policy_mean = policy.mean().item()
+            value_min = value.min().item()
+            value_max = value.max().item()
+            value_mean = value.mean().item()
+
             policy_loss = policy_criterion(policy, y)
             value_loss = value_criterion(value, win)
 
@@ -195,28 +203,39 @@ def train(
         if scaler:
             scaler.scale(total_loss).backward()
             scaler.unscale_(optimizer)
-            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+            grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
             scaler.step(optimizer)
             scaler.update()
         else:
             total_loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+            grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
             optimizer.step()
 
         scheduler.step()
+        
+        # Get current learning rate
+        current_lr = scheduler.get_last_lr()[0]
 
         # Get current file information for logging
         current_loader = cluster.loaders[cluster.idx]
         current_file = current_loader.filename
         current_game_count = current_loader.game_count
         
+        # Structured diagnostic logging
         print(f"Step {step + 1} of {end_step}")
         print(f"File: {current_file}, Game ~{current_game_count}")
-        print(f"Policy Loss: {policy_loss}, Value Loss: {value_loss}")
+        print(f"Policy Loss: {policy_loss.item():.4f}, Value Loss: {value_loss.item():.4f}, Total Loss: {total_loss.item():.4f}")
+        print(f"Gradient Norm: {grad_norm:.4f}, Learning Rate: {current_lr:.2e}")
+        print(f"Policy logits (min/mean/max): {policy_min:.2f}/{policy_mean:.2f}/{policy_max:.2f}")
+        print(f"Value preds (min/mean/max): {value_min:.2f}/{value_mean:.2f}/{value_max:.2f}")
+        
         with open(log_path, "a") as fp:
             fp.write(f"Step {step + 1} of {end_step}\n")
             fp.write(f"File: {current_file}, Game ~{current_game_count}\n")
-            fp.write(f"Policy Loss: {policy_loss}, Value Loss: {value_loss}\n")
+            fp.write(f"Policy Loss: {policy_loss.item():.4f}, Value Loss: {value_loss.item():.4f}, Total Loss: {total_loss.item():.4f}\n")
+            fp.write(f"Gradient Norm: {grad_norm:.4f}, Learning Rate: {current_lr:.2e}\n")
+            fp.write(f"Policy logits (min/mean/max): {policy_min:.2f}/{policy_mean:.2f}/{policy_max:.2f}\n")
+            fp.write(f"Value preds (min/mean/max): {value_min:.2f}/{value_mean:.2f}/{value_max:.2f}\n")
 
         if step % EVAL_EVERY_STEPS == 0:
             # evaluate
