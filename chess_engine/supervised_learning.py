@@ -1,5 +1,6 @@
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from torch.amp import autocast, GradScaler
 import cProfile
 import pstats
@@ -10,6 +11,12 @@ from collections import deque
 
 from chess_engine.model.model import ChessModel
 from chess_engine.utils.dataloader import DataLoaderCluster, TestLoader
+from chess_engine.utils.debug_visualization import (
+    decode_uci_move,
+    decanon_move,
+    reconstruct_board_from_state,
+    visualize_board_ascii,
+)
 
 # Hyperparameters
 if torch.cuda.is_available():
@@ -203,6 +210,33 @@ def train(
             policy_loss = policy_criterion(policy, y)
             value_loss = value_criterion(value, win)
 
+            # Debug: Extract worst sample data BEFORE deleting tensors
+            # Compute per-sample policy losses to find highest loss
+            policy_losses_individual = F.cross_entropy(policy, y, reduction='none', label_smoothing=0.2)
+            worst_idx = policy_losses_individual.argmax().item()
+            worst_loss_value = policy_losses_individual[worst_idx].item()
+
+            # Extract data for worst sample (move to CPU to avoid device issues)
+            worst_state = X[worst_idx].cpu()  # Shape: (21, 8, 8)
+            worst_target = y[worst_idx].item()
+            worst_logits = policy[worst_idx].cpu()  # Shape: (1968,)
+
+            # Get top 3 predictions
+            top3_values, top3_indices = worst_logits.topk(3)
+            top3_moves = [(decode_uci_move(idx.item()), logit.item()) for idx, logit in zip(top3_indices, top3_values)]
+
+            # Reconstruct board and get moves
+            board, was_rotated = reconstruct_board_from_state(worst_state)
+            target_move_uci = decode_uci_move(worst_target)
+
+            # If state was rotated (Black's turn), de-canonicalize moves
+            if was_rotated:
+                top3_moves = [(decanon_move(m), l) for m, l in top3_moves]
+                target_move_uci = decanon_move(target_move_uci)
+
+            # Store debug info for printing later
+            debug_visualization = visualize_board_ascii(board, top3_moves, target_move_uci, worst_loss_value)
+
             del X, y, win, policy, value
 
             total_loss = policy_loss + value_loss
@@ -230,16 +264,16 @@ def train(
 
             # Compute per-head gradient norms before clipping
             policy_head_params = (
-                list(model.conv_policy.parameters()) +
-                list(model.bn_policy.parameters()) +
-                list(model.fc_policy1.parameters()) +
-                list(model.fc_policy2.parameters())
+                list(model.conv_policy.parameters())
+                + list(model.bn_policy.parameters())
+                + list(model.fc_policy1.parameters())
+                + list(model.fc_policy2.parameters())
             )
             value_head_params = (
-                list(model.conv_value.parameters()) +
-                list(model.bn_value.parameters()) +
-                list(model.fc_value1.parameters()) +
-                list(model.fc_value2.parameters())
+                list(model.conv_value.parameters())
+                + list(model.bn_value.parameters())
+                + list(model.fc_value1.parameters())
+                + list(model.fc_value2.parameters())
             )
 
             # Compute norms without clipping (use inf as max_norm to just measure)
@@ -259,16 +293,16 @@ def train(
 
             # Compute per-head gradient norms before clipping
             policy_head_params = (
-                list(model.conv_policy.parameters()) +
-                list(model.bn_policy.parameters()) +
-                list(model.fc_policy1.parameters()) +
-                list(model.fc_policy2.parameters())
+                list(model.conv_policy.parameters())
+                + list(model.bn_policy.parameters())
+                + list(model.fc_policy1.parameters())
+                + list(model.fc_policy2.parameters())
             )
             value_head_params = (
-                list(model.conv_value.parameters()) +
-                list(model.bn_value.parameters()) +
-                list(model.fc_value1.parameters()) +
-                list(model.fc_value2.parameters())
+                list(model.conv_value.parameters())
+                + list(model.bn_value.parameters())
+                + list(model.fc_value1.parameters())
+                + list(model.fc_value2.parameters())
             )
 
             # Compute norms without clipping (use inf as max_norm to just measure)
@@ -305,18 +339,38 @@ def train(
         # Structured diagnostic logging
         print(f"Step {step + 1} of {end_step}")
         print(f"File: {current_file}, Game ~{current_game_count}")
-        print(f"Policy Loss: {policy_loss.item():.4f} (delta: {delta_str}, MA: {moving_avg:.4f}), Value Loss: {value_loss.item():.4f}, Total Loss: {total_loss.item():.4f}")
-        print(f"Gradient Norm: {total_grad_norm:.4f} (Policy: {policy_grad_norm:.4f}, Value: {value_grad_norm:.4f}), Learning Rate: {current_lr:.2e}{grad_warning}")
-        print(f"Policy logits (min/p10/med/p90/max): {policy_min:.2f}/{policy_p10:.2f}/{policy_median:.2f}/{policy_p90:.2f}/{policy_max:.2f}")
+        print(
+            f"Policy Loss: {policy_loss.item():.4f} (delta: {delta_str}, MA: {moving_avg:.4f}), Value Loss: {value_loss.item():.4f}, Total Loss: {total_loss.item():.4f}"
+        )
+        print(
+            f"Gradient Norm: {total_grad_norm:.4f} (Policy: {policy_grad_norm:.4f}, Value: {value_grad_norm:.4f}), Learning Rate: {current_lr:.2e}{grad_warning}"
+        )
+        print(
+            f"Policy logits (min/p10/med/p90/max): {policy_min:.2f}/{policy_p10:.2f}/{policy_median:.2f}/{policy_p90:.2f}/{policy_max:.2f}"
+        )
         print(f"Value preds (min/mean/max): {value_min:.2f}/{value_mean:.2f}/{value_max:.2f}")
+
+        # Debug: Print worst prediction visualization
+        print("\nDEBUG: Highest policy loss in batch:")
+        print(debug_visualization)
+        print()  # Blank line separator
 
         with open(log_path, "a") as fp:
             fp.write(f"Step {step + 1} of {end_step}\n")
             fp.write(f"File: {current_file}, Game ~{current_game_count}\n")
-            fp.write(f"Policy Loss: {policy_loss.item():.4f} (delta: {delta_str}, MA: {moving_avg:.4f}), Value Loss: {value_loss.item():.4f}, Total Loss: {total_loss.item():.4f}\n")
-            fp.write(f"Gradient Norm: {total_grad_norm:.4f} (Policy: {policy_grad_norm:.4f}, Value: {value_grad_norm:.4f}), Learning Rate: {current_lr:.2e}{grad_warning}\n")
-            fp.write(f"Policy logits (min/p10/med/p90/max): {policy_min:.2f}/{policy_p10:.2f}/{policy_median:.2f}/{policy_p90:.2f}/{policy_max:.2f}\n")
+            fp.write(
+                f"Policy Loss: {policy_loss.item():.4f} (delta: {delta_str}, MA: {moving_avg:.4f}), Value Loss: {value_loss.item():.4f}, Total Loss: {total_loss.item():.4f}\n"
+            )
+            fp.write(
+                f"Gradient Norm: {total_grad_norm:.4f} (Policy: {policy_grad_norm:.4f}, Value: {value_grad_norm:.4f}), Learning Rate: {current_lr:.2e}{grad_warning}\n"
+            )
+            fp.write(
+                f"Policy logits (min/p10/med/p90/max): {policy_min:.2f}/{policy_p10:.2f}/{policy_median:.2f}/{policy_p90:.2f}/{policy_max:.2f}\n"
+            )
             fp.write(f"Value preds (min/mean/max): {value_min:.2f}/{value_mean:.2f}/{value_max:.2f}\n")
+            fp.write(f"\nDEBUG: Highest policy loss in batch:\n")
+            fp.write(debug_visualization)
+            fp.write("\n\n")
 
         if step % EVAL_EVERY_STEPS == 0:
             # evaluate
@@ -356,13 +410,19 @@ def train(
                     top5_acc = (top5_preds == y_test.unsqueeze(1)).any(dim=1).float().mean()
 
             print(f"Test Policy Loss: {test_policy_loss}, Test Value Loss: {test_value_loss}")
-            print(f"Test Policy logits (min/p10/med/p90/max): {test_policy_min:.2f}/{test_policy_p10:.2f}/{test_policy_median:.2f}/{test_policy_p90:.2f}/{test_policy_max:.2f}")
+            print(
+                f"Test Policy logits (min/p10/med/p90/max): {test_policy_min:.2f}/{test_policy_p10:.2f}/{test_policy_median:.2f}/{test_policy_p90:.2f}/{test_policy_max:.2f}"
+            )
             print(f"Test Value preds (min/mean/max): {test_value_min:.2f}/{test_value_mean:.2f}/{test_value_max:.2f}")
             print(f"Top-1 Acc: {top1_acc:.4f}, Top-5 Acc: {top5_acc:.4f}")
             with open(log_path, "a") as fp:
                 fp.write(f"Test Policy Loss: {test_policy_loss}, Test Value Loss: {test_value_loss}\n")
-                fp.write(f"Test Policy logits (min/p10/med/p90/max): {test_policy_min:.2f}/{test_policy_p10:.2f}/{test_policy_median:.2f}/{test_policy_p90:.2f}/{test_policy_max:.2f}\n")
-                fp.write(f"Test Value preds (min/mean/max): {test_value_min:.2f}/{test_value_mean:.2f}/{test_value_max:.2f}\n")
+                fp.write(
+                    f"Test Policy logits (min/p10/med/p90/max): {test_policy_min:.2f}/{test_policy_p10:.2f}/{test_policy_median:.2f}/{test_policy_p90:.2f}/{test_policy_max:.2f}\n"
+                )
+                fp.write(
+                    f"Test Value preds (min/mean/max): {test_value_min:.2f}/{test_value_mean:.2f}/{test_value_max:.2f}\n"
+                )
                 fp.write(f"Top-1 Acc: {top1_acc:.4f}, Top-5 Acc: {top5_acc:.4f}\n")
 
             del X_test, y_test, win_test, legal_masks_test, policy_test, value_test
@@ -371,12 +431,7 @@ def train(
         if (step + 1) % SAVE_EVERY_STEPS == 0:
             torch.save(model.state_dict(), f"checkpoint/saved_models/model_{step + 1}.pth")
             # Save checkpoint with full training state
-            cluster.save_checkpoint(
-                optimizer=optimizer,
-                scheduler=scheduler,
-                scaler=scaler,
-                step=step + 1
-            )
+            cluster.save_checkpoint(optimizer=optimizer, scheduler=scheduler, scaler=scaler, step=step + 1)
 
 
 if __name__ == "__main__":
