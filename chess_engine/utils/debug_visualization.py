@@ -170,36 +170,23 @@ def visualize_board_ascii(board, top_moves_with_logits, target_move_uci, loss_va
     """
     lines = []
 
-    # Board visualization with Unicode pieces
-    piece_symbols = {
-        'P': '♙',
-        'N': '♘',
-        'B': '♗',
-        'R': '♖',
-        'Q': '♕',
-        'K': '♔',
-        'p': '♟',
-        'n': '♞',
-        'b': '♝',
-        'r': '♜',
-        'q': '♛',
-        'k': '♚',
-        '.': '·',
-    }
-
+    # Board visualization with simple ASCII pieces
+    # P/p=pawn, N/n=knight, B/b=bishop, R/r=rook, Q/q=queen, K/k=king
+    # Uppercase = White, Lowercase = Black, . = empty
     for rank in range(7, -1, -1):  # 8 to 1
         line = f"{rank + 1} "
         for file in range(8):  # a to h
             sq = rank * 8 + file
             piece = board.piece_at(sq)
             if piece:
-                symbol = piece.symbol()
-                line += piece_symbols.get(symbol, symbol) + " "
+                line += piece.symbol() + " "
             else:
-                line += piece_symbols['.'] + " "
+                line += ". "
         lines.append(line)
 
     lines.append("  a b c d e f g h")
+    lines.append("")
+    lines.append(f"FEN: {board.fen()}")
     lines.append("")
 
     # Turn information
