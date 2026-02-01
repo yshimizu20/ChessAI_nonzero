@@ -179,7 +179,9 @@ def train(
         optimizer.zero_grad()
 
         # Enable mixed precision for forward pass and loss
-        with autocast(device_type=str(device).split(':')[0], dtype=torch.float16):
+        # Temporarily disable autocast to test float16 precision issues on MPS
+        # with autocast(device_type=str(device).split(':')[0], dtype=torch.float16):
+        if True:  # Keep indentation, run without autocast
             # Train on raw logits (apply_tanh=False) to avoid gradient saturation
             policy, value = model(X, apply_tanh=False)
 
@@ -191,6 +193,9 @@ def train(
             policy_min = policy.min().item()
             policy_max = policy.max().item()
             policy_mean = policy.mean().item()
+            policy_p25 = torch.quantile(policy.float(), 0.25).item()
+            policy_median = torch.quantile(policy.float(), 0.50).item()
+            policy_p75 = torch.quantile(policy.float(), 0.75).item()
             value_min = value.min().item()
             value_max = value.max().item()
             value_mean = value.mean().item()
@@ -302,7 +307,7 @@ def train(
         print(f"File: {current_file}, Game ~{current_game_count}")
         print(f"Policy Loss: {policy_loss.item():.4f} (delta: {delta_str}, MA: {moving_avg:.4f}), Value Loss: {value_loss.item():.4f}, Total Loss: {total_loss.item():.4f}")
         print(f"Gradient Norm: {total_grad_norm:.4f} (Policy: {policy_grad_norm:.4f}, Value: {value_grad_norm:.4f}), Learning Rate: {current_lr:.2e}{grad_warning}")
-        print(f"Policy logits (min/mean/max): {policy_min:.2f}/{policy_mean:.2f}/{policy_max:.2f}")
+        print(f"Policy logits (min/p25/med/p75/max): {policy_min:.2f}/{policy_p25:.2f}/{policy_median:.2f}/{policy_p75:.2f}/{policy_max:.2f}")
         print(f"Value preds (min/mean/max): {value_min:.2f}/{value_mean:.2f}/{value_max:.2f}")
         
         with open(log_path, "a") as fp:
@@ -310,7 +315,7 @@ def train(
             fp.write(f"File: {current_file}, Game ~{current_game_count}\n")
             fp.write(f"Policy Loss: {policy_loss.item():.4f} (delta: {delta_str}, MA: {moving_avg:.4f}), Value Loss: {value_loss.item():.4f}, Total Loss: {total_loss.item():.4f}\n")
             fp.write(f"Gradient Norm: {total_grad_norm:.4f} (Policy: {policy_grad_norm:.4f}, Value: {value_grad_norm:.4f}), Learning Rate: {current_lr:.2e}{grad_warning}\n")
-            fp.write(f"Policy logits (min/mean/max): {policy_min:.2f}/{policy_mean:.2f}/{policy_max:.2f}\n")
+            fp.write(f"Policy logits (min/p25/med/p75/max): {policy_min:.2f}/{policy_p25:.2f}/{policy_median:.2f}/{policy_p75:.2f}/{policy_max:.2f}\n")
             fp.write(f"Value preds (min/mean/max): {value_min:.2f}/{value_mean:.2f}/{value_max:.2f}\n")
 
         if step % EVAL_EVERY_STEPS == 0:
@@ -324,13 +329,18 @@ def train(
 
             model.eval()
             with torch.no_grad():
-                with autocast(device_type=str(device).split(':')[0], dtype=torch.float16):
+                # Temporarily disable autocast to test float16 precision issues on MPS
+                # with autocast(device_type=str(device).split(':')[0], dtype=torch.float16):
+                if True:  # Keep indentation, run without autocast
                     policy_test, value_test = model(X_test)
                     
                     # Capture test output statistics before masking
                     test_policy_min = policy_test.min().item()
                     test_policy_max = policy_test.max().item()
                     test_policy_mean = policy_test.mean().item()
+                    test_policy_p25 = torch.quantile(policy_test.float(), 0.25).item()
+                    test_policy_median = torch.quantile(policy_test.float(), 0.50).item()
+                    test_policy_p75 = torch.quantile(policy_test.float(), 0.75).item()
                     test_value_min = value_test.min().item()
                     test_value_max = value_test.max().item()
                     test_value_mean = value_test.mean().item()
@@ -346,12 +356,12 @@ def train(
                     top5_acc = (top5_preds == y_test.unsqueeze(1)).any(dim=1).float().mean()
 
             print(f"Test Policy Loss: {test_policy_loss}, Test Value Loss: {test_value_loss}")
-            print(f"Test Policy logits (min/mean/max): {test_policy_min:.2f}/{test_policy_mean:.2f}/{test_policy_max:.2f}")
+            print(f"Test Policy logits (min/p25/med/p75/max): {test_policy_min:.2f}/{test_policy_p25:.2f}/{test_policy_median:.2f}/{test_policy_p75:.2f}/{test_policy_max:.2f}")
             print(f"Test Value preds (min/mean/max): {test_value_min:.2f}/{test_value_mean:.2f}/{test_value_max:.2f}")
             print(f"Top-1 Acc: {top1_acc:.4f}, Top-5 Acc: {top5_acc:.4f}")
             with open(log_path, "a") as fp:
                 fp.write(f"Test Policy Loss: {test_policy_loss}, Test Value Loss: {test_value_loss}\n")
-                fp.write(f"Test Policy logits (min/mean/max): {test_policy_min:.2f}/{test_policy_mean:.2f}/{test_policy_max:.2f}\n")
+                fp.write(f"Test Policy logits (min/p25/med/p75/max): {test_policy_min:.2f}/{test_policy_p25:.2f}/{test_policy_median:.2f}/{test_policy_p75:.2f}/{test_policy_max:.2f}\n")
                 fp.write(f"Test Value preds (min/mean/max): {test_value_min:.2f}/{test_value_mean:.2f}/{test_value_max:.2f}\n")
                 fp.write(f"Top-1 Acc: {top1_acc:.4f}, Top-5 Acc: {top5_acc:.4f}\n")
 
