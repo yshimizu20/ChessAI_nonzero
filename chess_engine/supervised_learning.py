@@ -34,6 +34,9 @@ scaler = GradScaler() if use_scaler else None
 lr = 3e-5  # Lowered from 3e-4, then 1e-4
 batch_size = 30
 
+# Logit L2 regularization to prevent logit drift
+LOGIT_REG_SCALE = 0.01
+
 # Step-based scheduling constants
 EVAL_EVERY_STEPS = 100
 SAVE_EVERY_STEPS = 2000
@@ -210,24 +213,28 @@ def train(
             policy_loss = policy_criterion(policy, y)
             value_loss = value_criterion(value, win)
 
-            # Debug: Extract worst sample data BEFORE deleting tensors
-            # Compute per-sample policy losses to find highest loss
-            policy_losses_individual = F.cross_entropy(policy, y, reduction='none', label_smoothing=0.2)
-            worst_idx = policy_losses_individual.argmax().item()
-            worst_loss_value = policy_losses_individual[worst_idx].item()
+            # Debug: Extract sample with highest confidence prediction BEFORE deleting tensors
+            # Find the sample with the maximum logit value (most confident prediction)
+            max_logits_per_sample = policy.max(dim=1).values
+            most_confident_idx = max_logits_per_sample.argmax().item()
 
-            # Extract data for worst sample (move to CPU to avoid device issues)
-            worst_state = X[worst_idx].cpu()  # Shape: (21, 8, 8)
-            worst_target = y[worst_idx].item()
-            worst_logits = policy[worst_idx].cpu()  # Shape: (1968,)
+            # Calculate the loss for this specific sample for reporting purposes
+            most_confident_loss = F.cross_entropy(
+                policy[most_confident_idx].unsqueeze(0), y[most_confident_idx].unsqueeze(0), label_smoothing=0.2
+            ).item()
+
+            # Extract data for most confident sample (move to CPU to avoid device issues)
+            most_confident_state = X[most_confident_idx].cpu()  # Shape: (21, 8, 8)
+            most_confident_target = y[most_confident_idx].item()
+            most_confident_logits = policy[most_confident_idx].cpu()  # Shape: (1968,)
 
             # Get top 3 predictions
-            top3_values, top3_indices = worst_logits.topk(3)
+            top3_values, top3_indices = most_confident_logits.topk(3)
             top3_moves = [(decode_uci_move(idx.item()), logit.item()) for idx, logit in zip(top3_indices, top3_values)]
 
             # Reconstruct board and get moves
-            board, was_rotated = reconstruct_board_from_state(worst_state)
-            target_move_uci = decode_uci_move(worst_target)
+            board, was_rotated = reconstruct_board_from_state(most_confident_state)
+            target_move_uci = decode_uci_move(most_confident_target)
 
             # If state was rotated (Black's turn), de-canonicalize moves
             if was_rotated:
@@ -235,11 +242,15 @@ def train(
                 target_move_uci = decanon_move(target_move_uci)
 
             # Store debug info for printing later
-            debug_visualization = visualize_board_ascii(board, top3_moves, target_move_uci, worst_loss_value)
+            debug_visualization = visualize_board_ascii(board, top3_moves, target_move_uci, most_confident_loss)
+
+            # Calculate Logit L2 Penalty to prevent logit drift
+            # Penalizes the magnitude of raw logits to anchor them near 0
+            logit_reg = torch.mean(policy**2) * LOGIT_REG_SCALE
 
             del X, y, win, policy, value
 
-            total_loss = policy_loss + value_loss
+            total_loss = policy_loss + value_loss + logit_reg
 
         # Calculate loss delta for divergence detection
         if prev_policy_loss is not None:
@@ -340,7 +351,7 @@ def train(
         print(f"Step {step + 1} of {end_step}")
         print(f"File: {current_file}, Game ~{current_game_count}")
         print(
-            f"Policy Loss: {policy_loss.item():.4f} (delta: {delta_str}, MA: {moving_avg:.4f}), Value Loss: {value_loss.item():.4f}, Total Loss: {total_loss.item():.4f}"
+            f"Policy Loss: {policy_loss.item():.4f} (delta: {delta_str}, MA: {moving_avg:.4f}), Value Loss: {value_loss.item():.4f}, Logit Reg: {logit_reg.item():.4f}, Total Loss: {total_loss.item():.4f}"
         )
         print(
             f"Gradient Norm: {total_grad_norm:.4f} (Policy: {policy_grad_norm:.4f}, Value: {value_grad_norm:.4f}), Learning Rate: {current_lr:.2e}{grad_warning}"
@@ -350,8 +361,8 @@ def train(
         )
         print(f"Value preds (min/mean/max): {value_min:.2f}/{value_mean:.2f}/{value_max:.2f}")
 
-        # Debug: Print worst prediction visualization
-        print("\nDEBUG: Highest policy loss in batch:")
+        # Debug: Print highest confidence prediction visualization
+        print("\nDEBUG: Highest confidence prediction in batch:")
         print(debug_visualization)
         print()  # Blank line separator
 
@@ -359,7 +370,7 @@ def train(
             fp.write(f"Step {step + 1} of {end_step}\n")
             fp.write(f"File: {current_file}, Game ~{current_game_count}\n")
             fp.write(
-                f"Policy Loss: {policy_loss.item():.4f} (delta: {delta_str}, MA: {moving_avg:.4f}), Value Loss: {value_loss.item():.4f}, Total Loss: {total_loss.item():.4f}\n"
+                f"Policy Loss: {policy_loss.item():.4f} (delta: {delta_str}, MA: {moving_avg:.4f}), Value Loss: {value_loss.item():.4f}, Logit Reg: {logit_reg.item():.4f}, Total Loss: {total_loss.item():.4f}\n"
             )
             fp.write(
                 f"Gradient Norm: {total_grad_norm:.4f} (Policy: {policy_grad_norm:.4f}, Value: {value_grad_norm:.4f}), Learning Rate: {current_lr:.2e}{grad_warning}\n"
@@ -368,7 +379,7 @@ def train(
                 f"Policy logits (min/p10/med/p90/max): {policy_min:.2f}/{policy_p10:.2f}/{policy_median:.2f}/{policy_p90:.2f}/{policy_max:.2f}\n"
             )
             fp.write(f"Value preds (min/mean/max): {value_min:.2f}/{value_mean:.2f}/{value_max:.2f}\n")
-            fp.write(f"\nDEBUG: Highest policy loss in batch:\n")
+            fp.write(f"\nDEBUG: Highest confidence prediction in batch:\n")
             fp.write(debug_visualization)
             fp.write("\n\n")
 
@@ -388,35 +399,39 @@ def train(
                 if True:  # Keep indentation, run without autocast
                     policy_test, value_test = model(X_test)
 
-                    # Capture test output statistics before masking
+                    # Calculate loss BEFORE masking to avoid inf with label smoothing
+                    # This ensures validation loss is comparable to training loss
+                    test_policy_loss = policy_criterion(policy_test, y_test)
+                    test_value_loss = value_criterion(value_test, win_test)
+
+                    # Capture test output statistics (on unmasked logits)
                     test_policy_min = policy_test.min().item()
                     test_policy_max = policy_test.max().item()
                     test_policy_mean = policy_test.mean().item()
-                    test_policy_p10 = torch.quantile(policy_test.float(), 0.25).item()
+                    test_policy_p10 = torch.quantile(policy_test.float(), 0.10).item()
                     test_policy_median = torch.quantile(policy_test.float(), 0.50).item()
-                    test_policy_p90 = torch.quantile(policy_test.float(), 0.75).item()
+                    test_policy_p90 = torch.quantile(policy_test.float(), 0.90).item()
                     test_value_min = value_test.min().item()
                     test_value_max = value_test.max().item()
                     test_value_mean = value_test.mean().item()
 
-                    # Apply illegal move masking during evaluation too
-                    policy_test = policy_test.masked_fill(~legal_masks_test, float("-inf"))
-                    test_policy_loss = policy_criterion(policy_test, y_test)
-                    test_value_loss = value_criterion(value_test, win_test)
+                    # Masking is ONLY for accuracy/gameplay metrics
+                    # Clone to avoid modifying logits used for stats/loss above
+                    masked_policy = policy_test.masked_fill(~legal_masks_test, float("-inf"))
 
-                    # Calculate top-k accuracy metrics
-                    top1_acc = (policy_test.argmax(dim=1) == y_test).float().mean()
-                    top5_preds = policy_test.topk(5, dim=1).indices
+                    # Calculate top-k accuracy metrics on masked logits
+                    top1_acc = (masked_policy.argmax(dim=1) == y_test).float().mean()
+                    top5_preds = masked_policy.topk(5, dim=1).indices
                     top5_acc = (top5_preds == y_test.unsqueeze(1)).any(dim=1).float().mean()
 
-            print(f"Test Policy Loss: {test_policy_loss}, Test Value Loss: {test_value_loss}")
+            print(f"Test Policy Loss: {test_policy_loss:.4f}, Test Value Loss: {test_value_loss:.4f}")
             print(
                 f"Test Policy logits (min/p10/med/p90/max): {test_policy_min:.2f}/{test_policy_p10:.2f}/{test_policy_median:.2f}/{test_policy_p90:.2f}/{test_policy_max:.2f}"
             )
             print(f"Test Value preds (min/mean/max): {test_value_min:.2f}/{test_value_mean:.2f}/{test_value_max:.2f}")
             print(f"Top-1 Acc: {top1_acc:.4f}, Top-5 Acc: {top5_acc:.4f}")
             with open(log_path, "a") as fp:
-                fp.write(f"Test Policy Loss: {test_policy_loss}, Test Value Loss: {test_value_loss}\n")
+                fp.write(f"Test Policy Loss: {test_policy_loss:.4f}, Test Value Loss: {test_value_loss:.4f}\n")
                 fp.write(
                     f"Test Policy logits (min/p10/med/p90/max): {test_policy_min:.2f}/{test_policy_p10:.2f}/{test_policy_median:.2f}/{test_policy_p90:.2f}/{test_policy_max:.2f}\n"
                 )
@@ -425,7 +440,7 @@ def train(
                 )
                 fp.write(f"Top-1 Acc: {top1_acc:.4f}, Top-5 Acc: {top5_acc:.4f}\n")
 
-            del X_test, y_test, win_test, legal_masks_test, policy_test, value_test
+            del X_test, y_test, win_test, legal_masks_test, policy_test, value_test, masked_policy
 
         # save model
         if (step + 1) % SAVE_EVERY_STEPS == 0:
