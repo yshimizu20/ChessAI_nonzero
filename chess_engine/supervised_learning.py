@@ -138,7 +138,7 @@ def train(
 
     log_path = f"log_{start_step}.txt"
 
-    policy_criterion = nn.CrossEntropyLoss()
+    policy_criterion = nn.CrossEntropyLoss(label_smoothing=0.2)
     value_criterion = nn.MSELoss()
 
     optimizer = torch.optim.Adam(model.parameters(), lr=lr)
@@ -164,7 +164,7 @@ def train(
 
     # Track loss delta for divergence detection
     prev_policy_loss = None
-    
+
     # Track 100-step moving average
     loss_history = deque(maxlen=100)
 
@@ -193,9 +193,9 @@ def train(
             policy_min = policy.min().item()
             policy_max = policy.max().item()
             policy_mean = policy.mean().item()
-            policy_p25 = torch.quantile(policy.float(), 0.25).item()
+            policy_p10 = torch.quantile(policy.float(), 0.1).item()
             policy_median = torch.quantile(policy.float(), 0.50).item()
-            policy_p75 = torch.quantile(policy.float(), 0.75).item()
+            policy_p90 = torch.quantile(policy.float(), 0.90).item()
             value_min = value.min().item()
             value_max = value.max().item()
             value_mean = value.mean().item()
@@ -205,7 +205,7 @@ def train(
 
             del X, y, win, policy, value
 
-            total_loss = policy_loss + 0.75 * value_loss
+            total_loss = policy_loss + value_loss
 
         # Calculate loss delta for divergence detection
         if prev_policy_loss is not None:
@@ -213,7 +213,7 @@ def train(
         else:
             policy_loss_delta = 0.0
         prev_policy_loss = policy_loss.item()
-        
+
         # Update moving average
         loss_history.append(policy_loss.item())
         moving_avg = sum(loss_history) / len(loss_history) if loss_history else 0.0
@@ -227,7 +227,7 @@ def train(
         if scaler:
             scaler.scale(total_loss).backward()
             scaler.unscale_(optimizer)
-            
+
             # Compute per-head gradient norms before clipping
             policy_head_params = (
                 list(model.conv_policy.parameters()) +
@@ -241,22 +241,22 @@ def train(
                 list(model.fc_value1.parameters()) +
                 list(model.fc_value2.parameters())
             )
-            
+
             # Compute norms without clipping (use inf as max_norm to just measure)
             policy_grad_norm = torch.nn.utils.clip_grad_norm_(policy_head_params, max_norm=float('inf'))
             value_grad_norm = torch.nn.utils.clip_grad_norm_(value_head_params, max_norm=float('inf'))
-            
+
             # Then clip total gradients as before
             total_grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
-            
+
             # Check if gradient norm is near clipping threshold
             grad_warning = " WARNING: Near clip threshold!" if total_grad_norm >= 0.95 else ""
-            
+
             scaler.step(optimizer)
             scaler.update()
         else:
             total_loss.backward()
-            
+
             # Compute per-head gradient norms before clipping
             policy_head_params = (
                 list(model.conv_policy.parameters()) +
@@ -270,27 +270,27 @@ def train(
                 list(model.fc_value1.parameters()) +
                 list(model.fc_value2.parameters())
             )
-            
+
             # Compute norms without clipping (use inf as max_norm to just measure)
             policy_grad_norm = torch.nn.utils.clip_grad_norm_(policy_head_params, max_norm=float('inf'))
             value_grad_norm = torch.nn.utils.clip_grad_norm_(value_head_params, max_norm=float('inf'))
-            
+
             # Then clip total gradients as before
             total_grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
-            
+
             # Check if gradient norm is near clipping threshold
             grad_warning = " WARNING: Near clip threshold!" if total_grad_norm >= 0.95 else ""
-            
+
             optimizer.step()
 
         scheduler.step()
-        
+
         # Apply LR warmup for first WARMUP_STEPS
         if step < WARMUP_STEPS:
             warmup_factor = (step + 1) / WARMUP_STEPS
             for param_group in optimizer.param_groups:
                 param_group['lr'] = lr * warmup_factor
-        
+
         # Get current learning rate
         current_lr = optimizer.param_groups[0]['lr']  # Get actual LR from optimizer
 
@@ -298,24 +298,24 @@ def train(
         current_loader = cluster.loaders[cluster.idx]
         current_file = current_loader.filename
         current_game_count = current_loader.game_count
-        
+
         # Format delta with sign
         delta_str = f"{policy_loss_delta:+.4f}" if policy_loss_delta != 0.0 else "+0.0000"
-        
+
         # Structured diagnostic logging
         print(f"Step {step + 1} of {end_step}")
         print(f"File: {current_file}, Game ~{current_game_count}")
         print(f"Policy Loss: {policy_loss.item():.4f} (delta: {delta_str}, MA: {moving_avg:.4f}), Value Loss: {value_loss.item():.4f}, Total Loss: {total_loss.item():.4f}")
         print(f"Gradient Norm: {total_grad_norm:.4f} (Policy: {policy_grad_norm:.4f}, Value: {value_grad_norm:.4f}), Learning Rate: {current_lr:.2e}{grad_warning}")
-        print(f"Policy logits (min/p25/med/p75/max): {policy_min:.2f}/{policy_p25:.2f}/{policy_median:.2f}/{policy_p75:.2f}/{policy_max:.2f}")
+        print(f"Policy logits (min/p10/med/p90/max): {policy_min:.2f}/{policy_p10:.2f}/{policy_median:.2f}/{policy_p90:.2f}/{policy_max:.2f}")
         print(f"Value preds (min/mean/max): {value_min:.2f}/{value_mean:.2f}/{value_max:.2f}")
-        
+
         with open(log_path, "a") as fp:
             fp.write(f"Step {step + 1} of {end_step}\n")
             fp.write(f"File: {current_file}, Game ~{current_game_count}\n")
             fp.write(f"Policy Loss: {policy_loss.item():.4f} (delta: {delta_str}, MA: {moving_avg:.4f}), Value Loss: {value_loss.item():.4f}, Total Loss: {total_loss.item():.4f}\n")
             fp.write(f"Gradient Norm: {total_grad_norm:.4f} (Policy: {policy_grad_norm:.4f}, Value: {value_grad_norm:.4f}), Learning Rate: {current_lr:.2e}{grad_warning}\n")
-            fp.write(f"Policy logits (min/p25/med/p75/max): {policy_min:.2f}/{policy_p25:.2f}/{policy_median:.2f}/{policy_p75:.2f}/{policy_max:.2f}\n")
+            fp.write(f"Policy logits (min/p10/med/p90/max): {policy_min:.2f}/{policy_p10:.2f}/{policy_median:.2f}/{policy_p90:.2f}/{policy_max:.2f}\n")
             fp.write(f"Value preds (min/mean/max): {value_min:.2f}/{value_mean:.2f}/{value_max:.2f}\n")
 
         if step % EVAL_EVERY_STEPS == 0:
@@ -333,18 +333,18 @@ def train(
                 # with autocast(device_type=str(device).split(':')[0], dtype=torch.float16):
                 if True:  # Keep indentation, run without autocast
                     policy_test, value_test = model(X_test)
-                    
+
                     # Capture test output statistics before masking
                     test_policy_min = policy_test.min().item()
                     test_policy_max = policy_test.max().item()
                     test_policy_mean = policy_test.mean().item()
-                    test_policy_p25 = torch.quantile(policy_test.float(), 0.25).item()
+                    test_policy_p10 = torch.quantile(policy_test.float(), 0.25).item()
                     test_policy_median = torch.quantile(policy_test.float(), 0.50).item()
-                    test_policy_p75 = torch.quantile(policy_test.float(), 0.75).item()
+                    test_policy_p90 = torch.quantile(policy_test.float(), 0.75).item()
                     test_value_min = value_test.min().item()
                     test_value_max = value_test.max().item()
                     test_value_mean = value_test.mean().item()
-                    
+
                     # Apply illegal move masking during evaluation too
                     policy_test = policy_test.masked_fill(~legal_masks_test, float("-inf"))
                     test_policy_loss = policy_criterion(policy_test, y_test)
@@ -356,12 +356,12 @@ def train(
                     top5_acc = (top5_preds == y_test.unsqueeze(1)).any(dim=1).float().mean()
 
             print(f"Test Policy Loss: {test_policy_loss}, Test Value Loss: {test_value_loss}")
-            print(f"Test Policy logits (min/p25/med/p75/max): {test_policy_min:.2f}/{test_policy_p25:.2f}/{test_policy_median:.2f}/{test_policy_p75:.2f}/{test_policy_max:.2f}")
+            print(f"Test Policy logits (min/p10/med/p90/max): {test_policy_min:.2f}/{test_policy_p10:.2f}/{test_policy_median:.2f}/{test_policy_p90:.2f}/{test_policy_max:.2f}")
             print(f"Test Value preds (min/mean/max): {test_value_min:.2f}/{test_value_mean:.2f}/{test_value_max:.2f}")
             print(f"Top-1 Acc: {top1_acc:.4f}, Top-5 Acc: {top5_acc:.4f}")
             with open(log_path, "a") as fp:
                 fp.write(f"Test Policy Loss: {test_policy_loss}, Test Value Loss: {test_value_loss}\n")
-                fp.write(f"Test Policy logits (min/p25/med/p75/max): {test_policy_min:.2f}/{test_policy_p25:.2f}/{test_policy_median:.2f}/{test_policy_p75:.2f}/{test_policy_max:.2f}\n")
+                fp.write(f"Test Policy logits (min/p10/med/p90/max): {test_policy_min:.2f}/{test_policy_p10:.2f}/{test_policy_median:.2f}/{test_policy_p90:.2f}/{test_policy_max:.2f}\n")
                 fp.write(f"Test Value preds (min/mean/max): {test_value_min:.2f}/{test_value_mean:.2f}/{test_value_max:.2f}\n")
                 fp.write(f"Top-1 Acc: {top1_acc:.4f}, Top-5 Acc: {top5_acc:.4f}\n")
 
@@ -369,7 +369,7 @@ def train(
 
         # save model
         if (step + 1) % SAVE_EVERY_STEPS == 0:
-            torch.save(model.state_dict(), f"saved_models/model_{step + 1}.pth")
+            torch.save(model.state_dict(), f"checkpoint/saved_models/model_{step + 1}.pth")
             # Save checkpoint with full training state
             cluster.save_checkpoint(
                 optimizer=optimizer,
