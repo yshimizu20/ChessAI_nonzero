@@ -421,12 +421,7 @@ def train(
                 if True:  # Keep indentation, run without autocast
                     policy_test, value_test = model(X_test)
 
-                    # Calculate loss BEFORE masking to avoid inf with label smoothing
-                    # This ensures validation loss is comparable to training loss
-                    test_policy_loss = policy_criterion(policy_test, y_test)
-                    test_value_loss = value_criterion(value_test, win_test)
-
-                    # Capture test output statistics (on unmasked logits)
+                    # Capture test output statistics (on unmasked logits, same as training)
                     test_policy_min = policy_test.min().item()
                     test_policy_max = policy_test.max().item()
                     test_policy_mean = policy_test.mean().item()
@@ -437,13 +432,16 @@ def train(
                     test_value_max = value_test.max().item()
                     test_value_mean = value_test.mean().item()
 
-                    # Masking is ONLY for accuracy/gameplay metrics
-                    # Clone to avoid modifying logits used for stats/loss above
-                    masked_policy = policy_test.masked_fill(~legal_masks_test, float("-inf"))
+                    # Apply illegal move masking (same as training when MASK_ILLEGAL_MOVES_TRAINING=True)
+                    policy_test = policy_test.masked_fill(~legal_masks_test, float("-inf"))
+
+                    # Calculate loss on masked logits (matches training behavior)
+                    test_policy_loss = policy_criterion(policy_test, y_test)
+                    test_value_loss = value_criterion(value_test, win_test)
 
                     # Calculate top-k accuracy metrics on masked logits
-                    top1_acc = (masked_policy.argmax(dim=1) == y_test).float().mean()
-                    top5_preds = masked_policy.topk(5, dim=1).indices
+                    top1_acc = (policy_test.argmax(dim=1) == y_test).float().mean()
+                    top5_preds = policy_test.topk(5, dim=1).indices
                     top5_acc = (top5_preds == y_test.unsqueeze(1)).any(dim=1).float().mean()
 
             print(f"Test Policy Loss: {test_policy_loss:.4f}, Test Value Loss: {test_value_loss:.4f}")
@@ -462,7 +460,7 @@ def train(
                 )
                 fp.write(f"Top-1 Acc: {top1_acc:.4f}, Top-5 Acc: {top5_acc:.4f}\n")
 
-            del X_test, y_test, win_test, legal_masks_test, policy_test, value_test, masked_policy
+            del X_test, y_test, win_test, legal_masks_test, policy_test, value_test
 
         # save model
         if (step + 1) % SAVE_EVERY_STEPS == 0:
