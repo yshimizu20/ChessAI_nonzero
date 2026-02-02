@@ -62,10 +62,13 @@ class DataLoader:
 
 
 class DataLoaderCluster:
-    def __init__(self):
-        # DataLoaderCluster is always in training mode (no legal masks)
+    def __init__(self, training_mode=True):
+        # training_mode controls whether legal masks are generated
+        # True = skip legal mask generation (faster)
+        # False = generate legal masks for illegal move masking during training
+        self.training_mode = training_mode
         self.loaders = [
-            DataLoader(f"data/training/lichess_elite_{yr}-{mo:02d}.pgn", training_mode=True)
+            DataLoader(f"data/training/lichess_elite_{yr}-{mo:02d}.pgn", training_mode=training_mode)
             for yr in range(2020, 2024)
             for mo in range(1, 13)
             if f"lichess_elite_{yr}-{mo:02d}.pgn" in os.listdir("data/training")
@@ -172,19 +175,35 @@ class DataLoaderCluster:
             print(f"Warning: error saving checkpoint ({e})")
 
     def get_data(self, step=200):
-        X, y, win = self.loaders[self.idx].get_data(step)
-        if len(win) < step:
-            self.idx += 1
-            if self.idx == len(self.loaders):
-                self.idx = 0
-            # Save checkpoint when switching to a new file
-            self.save_checkpoint()
-            new_X, new_y, new_win = self.loaders[self.idx].get_data(step - len(win))
-            X.extend(new_X)
-            y.extend(new_y)
-            win.extend(new_win)
-
-        return X, y, win
+        if self.training_mode:
+            # Fast path: no legal masks
+            X, y, win = self.loaders[self.idx].get_data(step)
+            if len(win) < step:
+                self.idx += 1
+                if self.idx == len(self.loaders):
+                    self.idx = 0
+                # Save checkpoint when switching to a new file
+                self.save_checkpoint()
+                new_X, new_y, new_win = self.loaders[self.idx].get_data(step - len(win))
+                X.extend(new_X)
+                y.extend(new_y)
+                win.extend(new_win)
+            return X, y, win
+        else:
+            # Slow path: generate legal masks for illegal move masking
+            X, y, win, legal_masks = self.loaders[self.idx].get_data(step)
+            if len(win) < step:
+                self.idx += 1
+                if self.idx == len(self.loaders):
+                    self.idx = 0
+                # Save checkpoint when switching to a new file
+                self.save_checkpoint()
+                new_X, new_y, new_win, new_legal_masks = self.loaders[self.idx].get_data(step - len(win))
+                X.extend(new_X)
+                y.extend(new_y)
+                win.extend(new_win)
+                legal_masks.extend(new_legal_masks)
+            return X, y, win, legal_masks
 
 
 class TestLoader(DataLoader):

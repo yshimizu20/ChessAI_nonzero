@@ -31,19 +31,25 @@ print(f"Using device: {device}")
 use_scaler = device.type == "cuda"
 scaler = GradScaler() if use_scaler else None
 
-lr = 3e-5  # Lowered from 3e-4, then 1e-4
+lr = 3e-5
 batch_size = 30
 
 # Logit L2 regularization to prevent logit drift
 LOGIT_REG_SCALE = 0.01
 
+# Toggle: whether to mask illegal moves during training
+# When True, illegal moves are masked before loss computation (more expensive)
+# When False, skip masking for performance (target moves are legal by construction)
+MASK_ILLEGAL_MOVES_TRAINING = True
+
 # Step-based scheduling constants
 EVAL_EVERY_STEPS = 100
 SAVE_EVERY_STEPS = 2000
-LR_DECAY_EVERY_STEPS = 15000
+LR_DECAY_EVERY_STEPS = 5000
 WARMUP_STEPS = 1000
 
-cluster = DataLoaderCluster()
+# When MASK_ILLEGAL_MOVES_TRAINING=True, we need training_mode=False to generate legal masks
+cluster = DataLoaderCluster(training_mode=not MASK_ILLEGAL_MOVES_TRAINING)
 testing_iterator = TestLoader("data/validation/lichess_elite_2020-06.pgn")
 
 
@@ -140,6 +146,7 @@ def train(
     model_path=None,
     profile_mode=False,
     profile_steps=20,
+    debug_print=False,
 ):
     model = ChessModel()
     if model_path is not None:
@@ -148,7 +155,7 @@ def train(
 
     log_path = f"log_{start_step}.txt"
 
-    policy_criterion = nn.CrossEntropyLoss(label_smoothing=0.2)
+    policy_criterion = nn.CrossEntropyLoss()
     value_criterion = nn.MSELoss()
 
     optimizer = torch.optim.Adam(model.parameters(), lr=lr)
@@ -179,7 +186,13 @@ def train(
     loss_history = deque(maxlen=100)
 
     for step in range(start_step, end_step):
-        X, y, win = cluster.get_data(batch_size)
+        # Unpack data - legal_masks only returned when MASK_ILLEGAL_MOVES_TRAINING is enabled
+        if MASK_ILLEGAL_MOVES_TRAINING:
+            X, y, win, legal_masks = cluster.get_data(batch_size)
+            legal_masks = torch.stack(legal_masks).to(device)
+        else:
+            X, y, win = cluster.get_data(batch_size)
+            legal_masks = None
 
         X = torch.stack(X, dim=0).to(device)
         y = torch.stack(y).to(device)  # y is now list of 0-d tensors
@@ -195,11 +208,12 @@ def train(
             # Train on raw logits (apply_tanh=False) to avoid gradient saturation
             policy, value = model(X, apply_tanh=False)
 
-            # Note: We skip illegal move masking during training for performance.
-            # Target moves from PGN are legal by construction, so masking is unnecessary.
-            # Masking is still applied during evaluation to compute accurate metrics.
+            # Illegal move masking during training is controlled by MASK_ILLEGAL_MOVES_TRAINING.
+            # When enabled, illegal moves are masked to -inf before loss computation.
+            # This is expensive (requires legal mask generation) but may improve learning.
+            # Masking is always applied during evaluation for accurate metrics.
 
-            # Capture output statistics before computing loss
+            # Capture output statistics before computing loss (on raw unmasked logits)
             policy_min = policy.min().item()
             policy_max = policy.max().item()
             policy_mean = policy.mean().item()
@@ -209,6 +223,16 @@ def train(
             value_min = value.min().item()
             value_max = value.max().item()
             value_mean = value.mean().item()
+
+            # Calculate Logit L2 Penalty on RAW logits (before masking) to prevent logit drift
+            # Must be computed before masking since masked values are -inf
+            logit_reg = torch.mean(policy**2) * LOGIT_REG_SCALE
+
+            # Apply illegal move masking if enabled
+            # Mask is applied after stats but before loss so we monitor raw outputs
+            # but train only on legal move probabilities
+            if legal_masks is not None:
+                policy = policy.masked_fill(~legal_masks, float("-inf"))
 
             policy_loss = policy_criterion(policy, y)
             value_loss = value_criterion(value, win)
@@ -244,11 +268,7 @@ def train(
             # Store debug info for printing later
             debug_visualization = visualize_board_ascii(board, top3_moves, target_move_uci, most_confident_loss)
 
-            # Calculate Logit L2 Penalty to prevent logit drift
-            # Penalizes the magnitude of raw logits to anchor them near 0
-            logit_reg = torch.mean(policy**2) * LOGIT_REG_SCALE
-
-            del X, y, win, policy, value
+            del X, y, win, policy, value, legal_masks
 
             total_loss = policy_loss + value_loss + logit_reg
 
@@ -362,9 +382,10 @@ def train(
         print(f"Value preds (min/mean/max): {value_min:.2f}/{value_mean:.2f}/{value_max:.2f}")
 
         # Debug: Print highest confidence prediction visualization
-        print("\nDEBUG: Highest confidence prediction in batch:")
-        print(debug_visualization)
-        print()  # Blank line separator
+        if debug_print:
+            print("\nDEBUG: Highest confidence prediction in batch:")
+            print(debug_visualization)
+            print()  # Blank line separator
 
         with open(log_path, "a") as fp:
             fp.write(f"Step {step + 1} of {end_step}\n")
@@ -379,9 +400,10 @@ def train(
                 f"Policy logits (min/p10/med/p90/max): {policy_min:.2f}/{policy_p10:.2f}/{policy_median:.2f}/{policy_p90:.2f}/{policy_max:.2f}\n"
             )
             fp.write(f"Value preds (min/mean/max): {value_min:.2f}/{value_mean:.2f}/{value_max:.2f}\n")
-            fp.write(f"\nDEBUG: Highest confidence prediction in batch:\n")
-            fp.write(debug_visualization)
-            fp.write("\n\n")
+            if debug_print:
+                fp.write(f"\nDEBUG: Highest confidence prediction in batch:\n")
+                fp.write(debug_visualization)
+                fp.write("\n\n")
 
         if step % EVAL_EVERY_STEPS == 0:
             # evaluate
