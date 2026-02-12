@@ -1,14 +1,22 @@
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from torch.amp import autocast, GradScaler
 import cProfile
 import pstats
 import io
 from pstats import SortKey
 import sys
+from collections import deque
 
 from chess_engine.model.model import ChessModel
 from chess_engine.utils.dataloader import DataLoaderCluster, TestLoader
+from chess_engine.utils.debug_visualization import (
+    decode_uci_move,
+    decanon_move,
+    reconstruct_board_from_state,
+    visualize_board_ascii,
+)
 
 # Hyperparameters
 if torch.cuda.is_available():
@@ -23,15 +31,25 @@ print(f"Using device: {device}")
 use_scaler = device.type == "cuda"
 scaler = GradScaler() if use_scaler else None
 
-lr = 3e-4
+lr = 3e-5
 batch_size = 30
+
+# Logit L2 regularization to prevent logit drift
+LOGIT_REG_SCALE = 0.01
+
+# Toggle: whether to mask illegal moves during training
+# When True, illegal moves are masked before loss computation (more expensive)
+# When False, skip masking for performance (target moves are legal by construction)
+MASK_ILLEGAL_MOVES_TRAINING = True
 
 # Step-based scheduling constants
 EVAL_EVERY_STEPS = 100
 SAVE_EVERY_STEPS = 2000
-LR_DECAY_EVERY_STEPS = 15000
+LR_DECAY_EVERY_STEPS = 5000
+WARMUP_STEPS = 1000
 
-cluster = DataLoaderCluster()
+# When MASK_ILLEGAL_MOVES_TRAINING=True, we need training_mode=False to generate legal masks
+cluster = DataLoaderCluster(training_mode=not MASK_ILLEGAL_MOVES_TRAINING)
 testing_iterator = TestLoader("data/validation/lichess_elite_2020-06.pgn")
 
 
@@ -128,6 +146,7 @@ def train(
     model_path=None,
     profile_mode=False,
     profile_steps=20,
+    debug_print=False,
 ):
     model = ChessModel()
     if model_path is not None:
@@ -160,8 +179,20 @@ def train(
         end_step = start_step + profile_steps
         print(f"Profile mode enabled: running {profile_steps} steps")
 
+    # Track loss delta for divergence detection
+    prev_policy_loss = None
+
+    # Track 100-step moving average
+    loss_history = deque(maxlen=100)
+
     for step in range(start_step, end_step):
-        X, y, win = cluster.get_data(batch_size)
+        # Unpack data - legal_masks only returned when MASK_ILLEGAL_MOVES_TRAINING is enabled
+        if MASK_ILLEGAL_MOVES_TRAINING:
+            X, y, win, legal_masks = cluster.get_data(batch_size)
+            legal_masks = torch.stack(legal_masks).to(device)
+        else:
+            X, y, win = cluster.get_data(batch_size)
+            legal_masks = None
 
         X = torch.stack(X, dim=0).to(device)
         y = torch.stack(y).to(device)  # y is now list of 0-d tensors
@@ -171,20 +202,89 @@ def train(
         optimizer.zero_grad()
 
         # Enable mixed precision for forward pass and loss
-        with autocast(device_type=str(device).split(':')[0], dtype=torch.float16):
-            # Train on raw logits (apply_tanh=False) to avoid gradient saturation
-            policy, value = model(X, apply_tanh=False)
+        # Temporarily disable autocast to test float16 precision issues on MPS
+        # with autocast(device_type=str(device).split(':')[0], dtype=torch.float16):
+        if True:  # Keep indentation, run without autocast
+            # Train with tanh enabled (apply_tanh=True) to allow model to learn high confidence
+            # If we train on raw logits (apply_tanh=False) with MSELoss against [-1, 1] targets,
+            # the raw logits are forced to be in [-1, 1]. During inference, tanh(1.0) ~= 0.76,
+            # which caps the model's maximum confidence at 76%.
+            policy, value = model(X, apply_tanh=True)
 
-            # Note: We skip illegal move masking during training for performance.
-            # Target moves from PGN are legal by construction, so masking is unnecessary.
-            # Masking is still applied during evaluation to compute accurate metrics.
+            # Illegal move masking during training is controlled by MASK_ILLEGAL_MOVES_TRAINING.
+            # When enabled, illegal moves are masked to -inf before loss computation.
+            # This is expensive (requires legal mask generation) but may improve learning.
+            # Masking is always applied during evaluation for accurate metrics.
+
+            # Capture output statistics before computing loss (on raw unmasked logits)
+            policy_min = policy.min().item()
+            policy_max = policy.max().item()
+            policy_mean = policy.mean().item()
+            policy_p10 = torch.quantile(policy.float(), 0.1).item()
+            policy_median = torch.quantile(policy.float(), 0.50).item()
+            policy_p90 = torch.quantile(policy.float(), 0.90).item()
+            value_min = value.min().item()
+            value_max = value.max().item()
+            value_mean = value.mean().item()
+
+            # Calculate Logit L2 Penalty on RAW logits (before masking) to prevent logit drift
+            # Must be computed before masking since masked values are -inf
+            logit_reg = torch.mean(policy**2) * LOGIT_REG_SCALE
+
+            # Apply illegal move masking if enabled
+            # Mask is applied after stats but before loss so we monitor raw outputs
+            # but train only on legal move probabilities
+            if legal_masks is not None:
+                policy = policy.masked_fill(~legal_masks, float("-inf"))
 
             policy_loss = policy_criterion(policy, y)
             value_loss = value_criterion(value, win)
 
-            del X, y, win, policy, value
+            # Debug: Extract sample with highest confidence prediction BEFORE deleting tensors
+            # Find the sample with the maximum logit value (most confident prediction)
+            max_logits_per_sample = policy.max(dim=1).values
+            most_confident_idx = max_logits_per_sample.argmax().item()
 
-            total_loss = policy_loss + 0.75 * value_loss
+            # Calculate the loss for this specific sample for reporting purposes
+            most_confident_loss = F.cross_entropy(
+                policy[most_confident_idx].unsqueeze(0), y[most_confident_idx].unsqueeze(0), label_smoothing=0.2
+            ).item()
+
+            # Extract data for most confident sample (move to CPU to avoid device issues)
+            most_confident_state = X[most_confident_idx].cpu()  # Shape: (21, 8, 8)
+            most_confident_target = y[most_confident_idx].item()
+            most_confident_logits = policy[most_confident_idx].cpu()  # Shape: (1968,)
+
+            # Get top 3 predictions
+            top3_values, top3_indices = most_confident_logits.topk(3)
+            top3_moves = [(decode_uci_move(idx.item()), logit.item()) for idx, logit in zip(top3_indices, top3_values)]
+
+            # Reconstruct board and get moves
+            board, was_rotated = reconstruct_board_from_state(most_confident_state)
+            target_move_uci = decode_uci_move(most_confident_target)
+
+            # If state was rotated (Black's turn), de-canonicalize moves
+            if was_rotated:
+                top3_moves = [(decanon_move(m), l) for m, l in top3_moves]
+                target_move_uci = decanon_move(target_move_uci)
+
+            # Store debug info for printing later
+            debug_visualization = visualize_board_ascii(board, top3_moves, target_move_uci, most_confident_loss)
+
+            del X, y, win, policy, value, legal_masks
+
+            total_loss = policy_loss + value_loss + logit_reg
+
+        # Calculate loss delta for divergence detection
+        if prev_policy_loss is not None:
+            policy_loss_delta = policy_loss.item() - prev_policy_loss
+        else:
+            policy_loss_delta = 0.0
+        prev_policy_loss = policy_loss.item()
+
+        # Update moving average
+        loss_history.append(policy_loss.item())
+        moving_avg = sum(loss_history) / len(loss_history) if loss_history else 0.0
 
         # Safeguard against numerical instabilities (especially on MPS with float16)
         if device.type == "mps":
@@ -195,28 +295,118 @@ def train(
         if scaler:
             scaler.scale(total_loss).backward()
             scaler.unscale_(optimizer)
-            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+
+            # Compute per-head gradient norms before clipping
+            policy_head_params = (
+                list(model.conv_policy.parameters())
+                + list(model.bn_policy.parameters())
+                + list(model.fc_policy1.parameters())
+                + list(model.fc_policy2.parameters())
+            )
+            value_head_params = (
+                list(model.conv_value.parameters())
+                + list(model.bn_value.parameters())
+                + list(model.fc_value1.parameters())
+                + list(model.fc_value2.parameters())
+            )
+
+            # Compute norms without clipping (use inf as max_norm to just measure)
+            policy_grad_norm = torch.nn.utils.clip_grad_norm_(policy_head_params, max_norm=float('inf'))
+            value_grad_norm = torch.nn.utils.clip_grad_norm_(value_head_params, max_norm=float('inf'))
+
+            # Then clip total gradients as before
+            total_grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+
+            # Check if gradient norm is near clipping threshold
+            grad_warning = " WARNING: Near clip threshold!" if total_grad_norm >= 0.95 else ""
+
             scaler.step(optimizer)
             scaler.update()
         else:
             total_loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+
+            # Compute per-head gradient norms before clipping
+            policy_head_params = (
+                list(model.conv_policy.parameters())
+                + list(model.bn_policy.parameters())
+                + list(model.fc_policy1.parameters())
+                + list(model.fc_policy2.parameters())
+            )
+            value_head_params = (
+                list(model.conv_value.parameters())
+                + list(model.bn_value.parameters())
+                + list(model.fc_value1.parameters())
+                + list(model.fc_value2.parameters())
+            )
+
+            # Compute norms without clipping (use inf as max_norm to just measure)
+            policy_grad_norm = torch.nn.utils.clip_grad_norm_(policy_head_params, max_norm=float('inf'))
+            value_grad_norm = torch.nn.utils.clip_grad_norm_(value_head_params, max_norm=float('inf'))
+
+            # Then clip total gradients as before
+            total_grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+
+            # Check if gradient norm is near clipping threshold
+            grad_warning = " WARNING: Near clip threshold!" if total_grad_norm >= 0.95 else ""
+
             optimizer.step()
 
         scheduler.step()
+
+        # Apply LR warmup for first WARMUP_STEPS
+        if step < WARMUP_STEPS:
+            warmup_factor = (step + 1) / WARMUP_STEPS
+            for param_group in optimizer.param_groups:
+                param_group['lr'] = lr * warmup_factor
+
+        # Get current learning rate
+        current_lr = optimizer.param_groups[0]['lr']  # Get actual LR from optimizer
 
         # Get current file information for logging
         current_loader = cluster.loaders[cluster.idx]
         current_file = current_loader.filename
         current_game_count = current_loader.game_count
-        
+
+        # Format delta with sign
+        delta_str = f"{policy_loss_delta:+.4f}" if policy_loss_delta != 0.0 else "+0.0000"
+
+        # Structured diagnostic logging
         print(f"Step {step + 1} of {end_step}")
         print(f"File: {current_file}, Game ~{current_game_count}")
-        print(f"Policy Loss: {policy_loss}, Value Loss: {value_loss}")
+        print(
+            f"Policy Loss: {policy_loss.item():.4f} (delta: {delta_str}, MA: {moving_avg:.4f}), Value Loss: {value_loss.item():.4f}, Logit Reg: {logit_reg.item():.4f}, Total Loss: {total_loss.item():.4f}"
+        )
+        print(
+            f"Gradient Norm: {total_grad_norm:.4f} (Policy: {policy_grad_norm:.4f}, Value: {value_grad_norm:.4f}), Learning Rate: {current_lr:.2e}{grad_warning}"
+        )
+        print(
+            f"Policy logits (min/p10/med/p90/max): {policy_min:.2f}/{policy_p10:.2f}/{policy_median:.2f}/{policy_p90:.2f}/{policy_max:.2f}"
+        )
+        print(f"Value preds (min/mean/max): {value_min:.2f}/{value_mean:.2f}/{value_max:.2f}")
+
+        # Debug: Print highest confidence prediction visualization
+        if debug_print:
+            print("\nDEBUG: Highest confidence prediction in batch:")
+            print(debug_visualization)
+            print()  # Blank line separator
+
         with open(log_path, "a") as fp:
             fp.write(f"Step {step + 1} of {end_step}\n")
             fp.write(f"File: {current_file}, Game ~{current_game_count}\n")
-            fp.write(f"Policy Loss: {policy_loss}, Value Loss: {value_loss}\n")
+            fp.write(
+                f"Policy Loss: {policy_loss.item():.4f} (delta: {delta_str}, MA: {moving_avg:.4f}), Value Loss: {value_loss.item():.4f}, Logit Reg: {logit_reg.item():.4f}, Total Loss: {total_loss.item():.4f}\n"
+            )
+            fp.write(
+                f"Gradient Norm: {total_grad_norm:.4f} (Policy: {policy_grad_norm:.4f}, Value: {value_grad_norm:.4f}), Learning Rate: {current_lr:.2e}{grad_warning}\n"
+            )
+            fp.write(
+                f"Policy logits (min/p10/med/p90/max): {policy_min:.2f}/{policy_p10:.2f}/{policy_median:.2f}/{policy_p90:.2f}/{policy_max:.2f}\n"
+            )
+            fp.write(f"Value preds (min/mean/max): {value_min:.2f}/{value_mean:.2f}/{value_max:.2f}\n")
+            if debug_print:
+                fp.write(f"\nDEBUG: Highest confidence prediction in batch:\n")
+                fp.write(debug_visualization)
+                fp.write("\n\n")
 
         if step % EVAL_EVERY_STEPS == 0:
             # evaluate
@@ -229,36 +419,57 @@ def train(
 
             model.eval()
             with torch.no_grad():
-                with autocast(device_type=str(device).split(':')[0], dtype=torch.float16):
+                # Temporarily disable autocast to test float16 precision issues on MPS
+                # with autocast(device_type=str(device).split(':')[0], dtype=torch.float16):
+                if True:  # Keep indentation, run without autocast
                     policy_test, value_test = model(X_test)
-                    # Apply illegal move masking during evaluation too
+
+                    # Capture test output statistics (on unmasked logits, same as training)
+                    test_policy_min = policy_test.min().item()
+                    test_policy_max = policy_test.max().item()
+                    test_policy_mean = policy_test.mean().item()
+                    test_policy_p10 = torch.quantile(policy_test.float(), 0.10).item()
+                    test_policy_median = torch.quantile(policy_test.float(), 0.50).item()
+                    test_policy_p90 = torch.quantile(policy_test.float(), 0.90).item()
+                    test_value_min = value_test.min().item()
+                    test_value_max = value_test.max().item()
+                    test_value_mean = value_test.mean().item()
+
+                    # Apply illegal move masking (same as training when MASK_ILLEGAL_MOVES_TRAINING=True)
                     policy_test = policy_test.masked_fill(~legal_masks_test, float("-inf"))
+
+                    # Calculate loss on masked logits (matches training behavior)
                     test_policy_loss = policy_criterion(policy_test, y_test)
                     test_value_loss = value_criterion(value_test, win_test)
 
-                    # Calculate top-k accuracy metrics
+                    # Calculate top-k accuracy metrics on masked logits
                     top1_acc = (policy_test.argmax(dim=1) == y_test).float().mean()
                     top5_preds = policy_test.topk(5, dim=1).indices
                     top5_acc = (top5_preds == y_test.unsqueeze(1)).any(dim=1).float().mean()
 
-            print(f"Test Policy Loss: {test_policy_loss}, Test Value Loss: {test_value_loss}")
+            print(f"Test Policy Loss: {test_policy_loss:.4f}, Test Value Loss: {test_value_loss:.4f}")
+            print(
+                f"Test Policy logits (min/p10/med/p90/max): {test_policy_min:.2f}/{test_policy_p10:.2f}/{test_policy_median:.2f}/{test_policy_p90:.2f}/{test_policy_max:.2f}"
+            )
+            print(f"Test Value preds (min/mean/max): {test_value_min:.2f}/{test_value_mean:.2f}/{test_value_max:.2f}")
             print(f"Top-1 Acc: {top1_acc:.4f}, Top-5 Acc: {top5_acc:.4f}")
             with open(log_path, "a") as fp:
-                fp.write(f"Test Policy Loss: {test_policy_loss}, Test Value Loss: {test_value_loss}\n")
+                fp.write(f"Test Policy Loss: {test_policy_loss:.4f}, Test Value Loss: {test_value_loss:.4f}\n")
+                fp.write(
+                    f"Test Policy logits (min/p10/med/p90/max): {test_policy_min:.2f}/{test_policy_p10:.2f}/{test_policy_median:.2f}/{test_policy_p90:.2f}/{test_policy_max:.2f}\n"
+                )
+                fp.write(
+                    f"Test Value preds (min/mean/max): {test_value_min:.2f}/{test_value_mean:.2f}/{test_value_max:.2f}\n"
+                )
                 fp.write(f"Top-1 Acc: {top1_acc:.4f}, Top-5 Acc: {top5_acc:.4f}\n")
 
             del X_test, y_test, win_test, legal_masks_test, policy_test, value_test
 
         # save model
         if (step + 1) % SAVE_EVERY_STEPS == 0:
-            torch.save(model.state_dict(), f"saved_models/model_{step + 1}.pth")
+            torch.save(model.state_dict(), f"checkpoint/saved_models/model_{step + 1}.pth")
             # Save checkpoint with full training state
-            cluster.save_checkpoint(
-                optimizer=optimizer,
-                scheduler=scheduler,
-                scaler=scaler,
-                step=step + 1
-            )
+            cluster.save_checkpoint(optimizer=optimizer, scheduler=scheduler, scaler=scaler, step=step + 1)
 
 
 if __name__ == "__main__":

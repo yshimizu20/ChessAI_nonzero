@@ -54,7 +54,7 @@ def parse_pgn(pgn_string):
     return chess.pgn.read_game(io.StringIO(pgn_string))
 
 
-def calculate_expected_value(game_result, side_to_move, plies_to_end, gamma):
+def calculate_expected_value(game_result, side_to_move, plies_to_end, gamma, game_length):
     """
     Calculate expected value target for a position.
     
@@ -63,12 +63,19 @@ def calculate_expected_value(game_result, side_to_move, plies_to_end, gamma):
         side_to_move: chess.WHITE or chess.BLACK
         plies_to_end: number of plies remaining after this position
         gamma: discount factor
+        game_length: total number of positions in game (len_lst - 1)
     
     Returns:
         Expected value target
     """
     side = 1.0 if side_to_move == chess.WHITE else -1.0
-    return side * game_result * (gamma ** plies_to_end)
+    
+    if gamma == 1.0:
+        return side * game_result
+    
+    gamma_first = gamma ** game_length
+    gamma_current = gamma ** plies_to_end
+    return side * game_result * (gamma_current - gamma_first) / (1 - gamma_first)
 
 
 def get_game_result_value(result_string):

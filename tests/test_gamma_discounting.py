@@ -43,12 +43,13 @@ class TestGammaDiscounting:
         
         # Verify each position's value target
         board = game.board()
+        game_length = num_moves - 1  # Total positions generated (same as len_lst - 1)
         for idx in range(len(win)):
             side_to_move = board.turn
             plies_to_end = num_moves - 1 - idx
             
             # Calculate expected value
-            expected = calculate_expected_value(game_result, side_to_move, plies_to_end, gamma)
+            expected = calculate_expected_value(game_result, side_to_move, plies_to_end, gamma, game_length)
             actual = win[idx].item()
             
             assert abs(actual - expected) < 1e-6, \
@@ -214,3 +215,22 @@ class TestGammaDiscounting:
         # But other outputs should still be present
         assert len(X) > 0 and len(y) > 0 and len(win) > 0, \
             "Should still produce X, y, win in training mode"
+
+    def test_first_position_is_zero(self, real_pgn_games):
+        """Test that first position has value 0 with normalized discounting."""
+        if not real_pgn_games:
+            pytest.skip("Validation data not available")
+        
+        from chess_engine.utils.state import createData
+        
+        # Test on non-draw game
+        for pgn_string, result_str in real_pgn_games:
+            if result_str in ["1-0", "0-1"]:
+                fp = io.StringIO(pgn_string)
+                X, y, win, _ = createData(fp, n_data=1, gamma=0.99, training_mode=False)
+                
+                if len(win) > 0:
+                    assert abs(win[0].item()) < 1e-6, \
+                        f"First position should be 0, got {win[0].item():.6f}"
+                    break
+
