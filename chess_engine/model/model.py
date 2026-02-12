@@ -50,6 +50,7 @@ class ChessModel(nn.Module):
         self.relu_value = nn.ReLU()
         self.flatten_value = nn.Flatten()
         self.fc_value1 = nn.Linear(8 * 8 * 4, 32)
+        self.relu_value_fc = nn.ReLU()
         self.fc_value2 = nn.Linear(32, 1)
 
         if verbose:
@@ -89,7 +90,7 @@ class ChessModel(nn.Module):
         value_out = self.relu_value(value_out)
         value_out = self.flatten_value(value_out)
         value_out = self.fc_value1(value_out)
-        value_out = self.relu_value(value_out)
+        value_out = self.relu_value_fc(value_out)
         value_out = self.fc_value2(value_out)
         # Apply tanh only at inference to avoid gradient saturation during training
         if apply_tanh:

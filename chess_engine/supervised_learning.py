@@ -31,7 +31,7 @@ print(f"Using device: {device}")
 use_scaler = device.type == "cuda"
 scaler = GradScaler() if use_scaler else None
 
-lr = 3e-5
+lr = 1e-3
 batch_size = 30
 
 # Logit L2 regularization to prevent logit drift
@@ -47,6 +47,8 @@ EVAL_EVERY_STEPS = 100
 SAVE_EVERY_STEPS = 2000
 LR_DECAY_EVERY_STEPS = 5000
 WARMUP_STEPS = 1000
+
+PRINT_MAX_LOGITS = False
 
 # When MASK_ILLEGAL_MOVES_TRAINING=True, we need training_mode=False to generate legal masks
 cluster = DataLoaderCluster(training_mode=not MASK_ILLEGAL_MOVES_TRAINING)
@@ -158,8 +160,8 @@ def train(
     policy_criterion = nn.CrossEntropyLoss()
     value_criterion = nn.MSELoss()
 
-    optimizer = torch.optim.Adam(model.parameters(), lr=lr)
-    scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=LR_DECAY_EVERY_STEPS, gamma=0.98)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
+    scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=LR_DECAY_EVERY_STEPS, gamma=0.99)
 
     # Restore training state from checkpoint if it exists
     if cluster.training_checkpoint:
@@ -241,35 +243,39 @@ def train(
             value_loss = value_criterion(value, win)
 
             # Debug: Extract sample with highest confidence prediction BEFORE deleting tensors
-            # Find the sample with the maximum logit value (most confident prediction)
-            max_logits_per_sample = policy.max(dim=1).values
-            most_confident_idx = max_logits_per_sample.argmax().item()
+            # Only compute when PRINT_MAX_LOGITS is enabled (expensive: board reconstruction, etc.)
+            if PRINT_MAX_LOGITS:
+                # Find the sample with the maximum logit value (most confident prediction)
+                max_logits_per_sample = policy.max(dim=1).values
+                most_confident_idx = max_logits_per_sample.argmax().item()
 
-            # Calculate the loss for this specific sample for reporting purposes
-            most_confident_loss = F.cross_entropy(
-                policy[most_confident_idx].unsqueeze(0), y[most_confident_idx].unsqueeze(0), label_smoothing=0.2
-            ).item()
+                # Calculate the loss for this specific sample for reporting purposes
+                most_confident_loss = F.cross_entropy(
+                    policy[most_confident_idx].unsqueeze(0), y[most_confident_idx].unsqueeze(0)
+                ).item()
 
-            # Extract data for most confident sample (move to CPU to avoid device issues)
-            most_confident_state = X[most_confident_idx].cpu()  # Shape: (21, 8, 8)
-            most_confident_target = y[most_confident_idx].item()
-            most_confident_logits = policy[most_confident_idx].cpu()  # Shape: (1968,)
+                # Extract data for most confident sample (move to CPU to avoid device issues)
+                most_confident_state = X[most_confident_idx].cpu()  # Shape: (21, 8, 8)
+                most_confident_target = y[most_confident_idx].item()
+                most_confident_logits = policy[most_confident_idx].cpu()  # Shape: (1968,)
 
-            # Get top 3 predictions
-            top3_values, top3_indices = most_confident_logits.topk(3)
-            top3_moves = [(decode_uci_move(idx.item()), logit.item()) for idx, logit in zip(top3_indices, top3_values)]
+                # Get top 3 predictions
+                top3_values, top3_indices = most_confident_logits.topk(3)
+                top3_moves = [(decode_uci_move(idx.item()), logit.item()) for idx, logit in zip(top3_indices, top3_values)]
 
-            # Reconstruct board and get moves
-            board, was_rotated = reconstruct_board_from_state(most_confident_state)
-            target_move_uci = decode_uci_move(most_confident_target)
+                # Reconstruct board and get moves
+                board, was_rotated = reconstruct_board_from_state(most_confident_state)
+                target_move_uci = decode_uci_move(most_confident_target)
 
-            # If state was rotated (Black's turn), de-canonicalize moves
-            if was_rotated:
-                top3_moves = [(decanon_move(m), l) for m, l in top3_moves]
-                target_move_uci = decanon_move(target_move_uci)
+                # If state was rotated (Black's turn), de-canonicalize moves
+                if was_rotated:
+                    top3_moves = [(decanon_move(m), l) for m, l in top3_moves]
+                    target_move_uci = decanon_move(target_move_uci)
 
-            # Store debug info for printing later
-            debug_visualization = visualize_board_ascii(board, top3_moves, target_move_uci, most_confident_loss)
+                # Store debug info for printing later
+                debug_visualization = visualize_board_ascii(board, top3_moves, target_move_uci, most_confident_loss)
+            else:
+                debug_visualization = None
 
             del X, y, win, policy, value, legal_masks
 
