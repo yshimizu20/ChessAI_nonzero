@@ -205,8 +205,11 @@ def train(
         # Temporarily disable autocast to test float16 precision issues on MPS
         # with autocast(device_type=str(device).split(':')[0], dtype=torch.float16):
         if True:  # Keep indentation, run without autocast
-            # Train on raw logits (apply_tanh=False) to avoid gradient saturation
-            policy, value = model(X, apply_tanh=False)
+            # Train with tanh enabled (apply_tanh=True) to allow model to learn high confidence
+            # If we train on raw logits (apply_tanh=False) with MSELoss against [-1, 1] targets,
+            # the raw logits are forced to be in [-1, 1]. During inference, tanh(1.0) ~= 0.76,
+            # which caps the model's maximum confidence at 76%.
+            policy, value = model(X, apply_tanh=True)
 
             # Illegal move masking during training is controlled by MASK_ILLEGAL_MOVES_TRAINING.
             # When enabled, illegal moves are masked to -inf before loss computation.
