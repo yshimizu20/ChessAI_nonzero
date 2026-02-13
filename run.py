@@ -17,7 +17,7 @@ if __name__ == "__main__":
         # Extract step number from model checkpoint filename (model_{step}.pth)
         start_step = int(latest_model.split("_")[-1].split(".")[0])
 
-    end_step = start_step + 20000
+    end_step = start_step + 1000
 
     # Check for debug flag
     debug_mode = "--debug" in sys.argv

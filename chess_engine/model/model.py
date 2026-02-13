@@ -9,7 +9,7 @@ from chess_engine.utils.state import STATE_CHANNELS
 
 
 class ChessModel(nn.Module):
-    def __init__(self, num_blocks=2, num_channels=16, verbose=True):
+    def __init__(self, num_blocks=4, num_channels=64, verbose=True):
         """
         Initialize ChessModel with configurable architecture.
 
@@ -22,7 +22,7 @@ class ChessModel(nn.Module):
         is always represented from their perspective (as if playing from the
         bottom of the board). This eliminates color asymmetry in the training data.
 
-        Default configuration: ~300K parameters for faster training
+        Default configuration: ~611K parameters (4 blocks, 64 channels)
         """
         super(ChessModel, self).__init__()
         self.num_blocks = num_blocks
@@ -41,17 +41,17 @@ class ChessModel(nn.Module):
         self.bn_policy = nn.BatchNorm2d(2)
         self.relu_policy = nn.ReLU()
         self.flatten_policy = nn.Flatten()
-        self.fc_policy1 = nn.Linear(8 * 8 * 2, 32)
+        self.fc_policy1 = nn.Linear(8 * 8 * 2, 128)
         self.relu_policy_fc = nn.ReLU()
-        self.fc_policy2 = nn.Linear(32, 1968)
+        self.fc_policy2 = nn.Linear(128, 1968)
 
         self.conv_value = nn.Conv2d(num_channels, 4, 1)
         self.bn_value = nn.BatchNorm2d(4)
         self.relu_value = nn.ReLU()
         self.flatten_value = nn.Flatten()
-        self.fc_value1 = nn.Linear(8 * 8 * 4, 32)
+        self.fc_value1 = nn.Linear(8 * 8 * 4, 128)
         self.relu_value_fc = nn.ReLU()
-        self.fc_value2 = nn.Linear(32, 1)
+        self.fc_value2 = nn.Linear(128, 1)
 
         if verbose:
             self.print_model_summary()
@@ -144,11 +144,15 @@ class ChessModel(nn.Module):
             + count_parameters(self.fc_policy1)
             + count_parameters(self.fc_policy2)
         )
+        p_conv_out = self.conv_policy.out_channels
+        p_fc1_in = self.fc_policy1.in_features
+        p_fc1_out = self.fc_policy1.out_features
+        p_fc2_out = self.fc_policy2.out_features
         print(f"Policy Head:")
-        print(f"  Conv2d({self.num_channels}, 2, 1x1):".ljust(45) + f"{count_parameters(self.conv_policy):>10,}")
-        print(f"  BatchNorm2d(2):".ljust(45) + f"{count_parameters(self.bn_policy):>10,}")
-        print(f"  Linear(128, 32):".ljust(45) + f"{count_parameters(self.fc_policy1):>10,}")
-        print(f"  Linear(32, 1968):".ljust(45) + f"{count_parameters(self.fc_policy2):>10,}")
+        print(f"  Conv2d({self.num_channels}, {p_conv_out}, 1x1):".ljust(45) + f"{count_parameters(self.conv_policy):>10,}")
+        print(f"  BatchNorm2d({p_conv_out}):".ljust(45) + f"{count_parameters(self.bn_policy):>10,}")
+        print(f"  Linear({p_fc1_in}, {p_fc1_out}):".ljust(45) + f"{count_parameters(self.fc_policy1):>10,}")
+        print(f"  Linear({p_fc1_out}, {p_fc2_out}):".ljust(45) + f"{count_parameters(self.fc_policy2):>10,}")
         print(f"  {'Subtotal:'.ljust(45)}{policy_params:>10,}")
         print()
 
@@ -159,11 +163,15 @@ class ChessModel(nn.Module):
             + count_parameters(self.fc_value1)
             + count_parameters(self.fc_value2)
         )
+        v_conv_out = self.conv_value.out_channels
+        v_fc1_in = self.fc_value1.in_features
+        v_fc1_out = self.fc_value1.out_features
+        v_fc2_out = self.fc_value2.out_features
         print(f"Value Head:")
-        print(f"  Conv2d({self.num_channels}, 4, 1x1):".ljust(45) + f"{count_parameters(self.conv_value):>10,}")
-        print(f"  BatchNorm2d(4):".ljust(45) + f"{count_parameters(self.bn_value):>10,}")
-        print(f"  Linear(256, 32):".ljust(45) + f"{count_parameters(self.fc_value1):>10,}")
-        print(f"  Linear(32, 1):".ljust(45) + f"{count_parameters(self.fc_value2):>10,}")
+        print(f"  Conv2d({self.num_channels}, {v_conv_out}, 1x1):".ljust(45) + f"{count_parameters(self.conv_value):>10,}")
+        print(f"  BatchNorm2d({v_conv_out}):".ljust(45) + f"{count_parameters(self.bn_value):>10,}")
+        print(f"  Linear({v_fc1_in}, {v_fc1_out}):".ljust(45) + f"{count_parameters(self.fc_value1):>10,}")
+        print(f"  Linear({v_fc1_out}, {v_fc2_out}):".ljust(45) + f"{count_parameters(self.fc_value2):>10,}")
         print(f"  {'Subtotal:'.ljust(45)}{value_params:>10,}")
 
         # Total
