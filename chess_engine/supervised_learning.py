@@ -34,8 +34,8 @@ scaler = GradScaler() if use_scaler else None
 lr = 1e-3
 batch_size = 30
 
-# Logit L2 regularization to prevent logit drift
-LOGIT_REG_SCALE = 0.01
+# # Logit L2 regularization to prevent logit drift
+# LOGIT_REG_SCALE = 0.05
 
 # Toggle: whether to mask illegal moves during training
 # When True, illegal moves are masked before loss computation (more expensive)
@@ -50,9 +50,59 @@ WARMUP_STEPS = 1000
 
 PRINT_MAX_LOGITS = False
 
+LABEL_SMOOTHING = 0.1
+
 # When MASK_ILLEGAL_MOVES_TRAINING=True, we need training_mode=False to generate legal masks
 cluster = DataLoaderCluster(training_mode=not MASK_ILLEGAL_MOVES_TRAINING)
 testing_iterator = TestLoader("data/validation/lichess_elite_2020-06.pgn")
+
+
+def masked_label_smoothing_loss(logits, targets, legal_masks=None, smoothing=LABEL_SMOOTHING):
+    """
+    Cross-entropy loss with label smoothing restricted to legal moves only.
+
+    Standard label smoothing spreads probability across ALL classes, which conflicts
+    with illegal move masking (assigns weight to -inf logits). This version only
+    smooths across legal moves, so illegal moves get zero target probability.
+
+    Args:
+        logits: Raw policy logits, shape (batch, num_classes). Illegal moves
+                should already be masked to -inf if legal_masks is provided.
+        targets: Class indices, shape (batch,)
+        legal_masks: Boolean mask, shape (batch, num_classes). True = legal move.
+                     If None, falls back to standard label smoothing over all classes.
+        smoothing: Label smoothing factor (0.0 = no smoothing)
+
+    Returns:
+        Scalar loss (mean over batch)
+    """
+    if legal_masks is None or smoothing == 0.0:
+        # No masking or no smoothing: use standard cross-entropy
+        return F.cross_entropy(logits, targets, label_smoothing=smoothing)
+
+    num_legal = legal_masks.sum(dim=1, keepdim=True).float()  # (batch, 1)
+
+    # Build soft target distribution: uniform smoothing over legal moves only
+    smooth_targets = torch.zeros_like(logits)  # (batch, num_classes)
+    smooth_targets[legal_masks] = 1.0
+    smooth_targets = smooth_targets / num_legal * smoothing  # each legal move gets smoothing/num_legal
+
+    # Put the remaining (1 - smoothing) weight on the true target,
+    # on top of the smoothing weight it already has
+    smooth_targets.scatter_add_(
+        1, targets.unsqueeze(1), torch.full_like(targets.unsqueeze(1), 1.0 - smoothing, dtype=logits.dtype)
+    )
+
+    # Compute log_softmax (handles -inf correctly: softmax(-inf) = 0, log(0) = -inf)
+    log_probs = F.log_softmax(logits, dim=1)
+
+    # Zero out -inf entries in log_probs to avoid 0 * -inf = NaN
+    log_probs = log_probs.masked_fill(~legal_masks, 0.0)
+
+    # Cross-entropy: -sum(target * log_prob) per sample, then mean over batch
+    policy_loss = -(smooth_targets * log_probs).sum(dim=1).mean()
+
+    return policy_loss
 
 
 def print_profile_stats(profiler, output_file="profile_results.txt"):
@@ -214,7 +264,7 @@ def train(
             policy, value = model(X, apply_tanh=True)
 
             # Illegal move masking during training is controlled by MASK_ILLEGAL_MOVES_TRAINING.
-            # When enabled, illegal moves are masked to -inf before loss computation.
+            # When enabled, illegal moves are masked to -1e9 before loss computation.
             # This is expensive (requires legal mask generation) but may improve learning.
             # Masking is always applied during evaluation for accurate metrics.
 
@@ -231,7 +281,7 @@ def train(
 
             # Calculate Logit L2 Penalty on RAW logits (before masking) to prevent logit drift
             # Must be computed before masking since masked values are -inf
-            logit_reg = torch.mean(policy**2) * LOGIT_REG_SCALE
+            # logit_reg = torch.mean(policy**2) * LOGIT_REG_SCALE
 
             # Apply illegal move masking if enabled
             # Mask is applied after stats but before loss so we monitor raw outputs
@@ -239,7 +289,8 @@ def train(
             if legal_masks is not None:
                 policy = policy.masked_fill(~legal_masks, float("-inf"))
 
-            policy_loss = policy_criterion(policy, y)
+            # Label smoothing restricted to legal moves only (avoids smoothing onto -inf illegal logits)
+            policy_loss = masked_label_smoothing_loss(policy, y, legal_masks)
             value_loss = value_criterion(value, win)
 
             # Debug: Extract sample with highest confidence prediction BEFORE deleting tensors
@@ -250,8 +301,9 @@ def train(
                 most_confident_idx = max_logits_per_sample.argmax().item()
 
                 # Calculate the loss for this specific sample for reporting purposes
-                most_confident_loss = F.cross_entropy(
-                    policy[most_confident_idx].unsqueeze(0), y[most_confident_idx].unsqueeze(0)
+                sample_mask = legal_masks[most_confident_idx].unsqueeze(0) if legal_masks is not None else None
+                most_confident_loss = masked_label_smoothing_loss(
+                    policy[most_confident_idx].unsqueeze(0), y[most_confident_idx].unsqueeze(0), sample_mask
                 ).item()
 
                 # Extract data for most confident sample (move to CPU to avoid device issues)
@@ -261,7 +313,9 @@ def train(
 
                 # Get top 3 predictions
                 top3_values, top3_indices = most_confident_logits.topk(3)
-                top3_moves = [(decode_uci_move(idx.item()), logit.item()) for idx, logit in zip(top3_indices, top3_values)]
+                top3_moves = [
+                    (decode_uci_move(idx.item()), logit.item()) for idx, logit in zip(top3_indices, top3_values)
+                ]
 
                 # Reconstruct board and get moves
                 board, was_rotated = reconstruct_board_from_state(most_confident_state)
@@ -279,7 +333,7 @@ def train(
 
             del X, y, win, policy, value, legal_masks
 
-            total_loss = policy_loss + value_loss + logit_reg
+            total_loss = policy_loss + value_loss  # + logit_reg
 
         # Calculate loss delta for divergence detection
         if prev_policy_loss is not None:
@@ -379,8 +433,11 @@ def train(
         # Structured diagnostic logging
         print(f"Step {step + 1} of {end_step}")
         print(f"File: {current_file}, Game ~{current_game_count}")
+        # print(
+        #     f"Policy Loss: {policy_loss.item():.4f} (delta: {delta_str}, MA: {moving_avg:.4f}), Value Loss: {value_loss.item():.4f}, Logit Reg: {logit_reg.item():.4f}, Total Loss: {total_loss.item():.4f}"
+        # )
         print(
-            f"Policy Loss: {policy_loss.item():.4f} (delta: {delta_str}, MA: {moving_avg:.4f}), Value Loss: {value_loss.item():.4f}, Logit Reg: {logit_reg.item():.4f}, Total Loss: {total_loss.item():.4f}"
+            f"Policy Loss: {policy_loss.item():.4f} (delta: {delta_str}, MA: {moving_avg:.4f}), Value Loss: {value_loss.item():.4f}, Total Loss: {total_loss.item():.4f}"
         )
         print(
             f"Gradient Norm: {total_grad_norm:.4f} (Policy: {policy_grad_norm:.4f}, Value: {value_grad_norm:.4f}), Learning Rate: {current_lr:.2e}{grad_warning}"
@@ -399,8 +456,11 @@ def train(
         with open(log_path, "a") as fp:
             fp.write(f"Step {step + 1} of {end_step}\n")
             fp.write(f"File: {current_file}, Game ~{current_game_count}\n")
+            # fp.write(
+            #     f"Policy Loss: {policy_loss.item():.4f} (delta: {delta_str}, MA: {moving_avg:.4f}), Value Loss: {value_loss.item():.4f}, Logit Reg: {logit_reg.item():.4f}, Total Loss: {total_loss.item():.4f}\n"
+            # )
             fp.write(
-                f"Policy Loss: {policy_loss.item():.4f} (delta: {delta_str}, MA: {moving_avg:.4f}), Value Loss: {value_loss.item():.4f}, Logit Reg: {logit_reg.item():.4f}, Total Loss: {total_loss.item():.4f}\n"
+                f"Policy Loss: {policy_loss.item():.4f} (delta: {delta_str}, MA: {moving_avg:.4f}), Value Loss: {value_loss.item():.4f}, Total Loss: {total_loss.item():.4f}\n"
             )
             fp.write(
                 f"Gradient Norm: {total_grad_norm:.4f} (Policy: {policy_grad_norm:.4f}, Value: {value_grad_norm:.4f}), Learning Rate: {current_lr:.2e}{grad_warning}\n"
@@ -445,7 +505,7 @@ def train(
                     policy_test = policy_test.masked_fill(~legal_masks_test, float("-inf"))
 
                     # Calculate loss on masked logits (matches training behavior)
-                    test_policy_loss = policy_criterion(policy_test, y_test)
+                    test_policy_loss = masked_label_smoothing_loss(policy_test, y_test, legal_masks_test)
                     test_value_loss = value_criterion(value_test, win_test)
 
                     # Calculate top-k accuracy metrics on masked logits
