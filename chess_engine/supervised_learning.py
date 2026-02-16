@@ -90,7 +90,8 @@ def masked_label_smoothing_loss(logits, targets, legal_masks=None, smoothing=LAB
     # Put the remaining (1 - smoothing) weight on the true target,
     # on top of the smoothing weight it already has
     smooth_targets.scatter_add_(
-        1, targets.unsqueeze(1), torch.full_like(targets.unsqueeze(1), 1.0 - smoothing, dtype=logits.dtype)
+        1, targets.unsqueeze(1),
+        torch.full_like(targets.unsqueeze(1), 1.0 - smoothing, dtype=logits.dtype)
     )
 
     # Compute log_softmax (handles -inf correctly: softmax(-inf) = 0, log(0) = -inf)
