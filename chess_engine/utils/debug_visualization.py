@@ -12,15 +12,38 @@ import torch
 import chess
 import numpy as np
 
-from chess_engine.utils.utils import uci_table
+from chess_engine.utils.utils import uci_table, decode_73_plane_move
 from chess_engine.utils.state import rot  # Reuse existing function
 
 
 def decode_uci_move(move_idx):
-    """Convert move index (0-1967) to UCI string using uci_table."""
+    """
+    Convert move index (0-1967) to UCI string using uci_table.
+
+    Note: This function is deprecated for the new 8×8×73 policy head format.
+    Use decode_policy_move() instead for the new format.
+    """
     if 0 <= move_idx < len(uci_table):
         return uci_table[move_idx]
     return f"INVALID_IDX_{move_idx}"
+
+
+def decode_policy_move(from_square, plane_index):
+    """
+    Convert (from_square, plane_index) to UCI string for 8×8×73 policy format.
+
+    Args:
+        from_square: 0-63 (square index)
+        plane_index: 0-72 (which of the 73 move types)
+
+    Returns:
+        UCI move string (e.g., "e2e4")
+    """
+    try:
+        move = decode_73_plane_move(from_square, plane_index)
+        return str(move)
+    except ValueError as e:
+        return f"INVALID_{from_square}_{plane_index}"
 
 
 def decanon_move(move_uci):

@@ -210,16 +210,24 @@ def create_legal_mask(board):
         board: A chess.Board object representing the current position
 
     Returns:
-        A tensor of shape (1968,) with True for legal moves, False otherwise
+        A tensor of shape (8, 8, 73) with True for legal moves, False otherwise.
+        Dimensions: [rank, file, plane] where (rank, file) is the from-square
+        and plane is the move type (0-72).
     """
-    mask = torch.zeros(1968, dtype=torch.bool)
+    from chess_engine.utils.utils import get_73_plane_move_encoding
+
+    mask = torch.zeros(8, 8, 73, dtype=torch.bool)
     rotate = board.turn == chess.BLACK
 
     for move in board.legal_moves:
         canonical_move = canonicalize_move(move, rotate)
-        move_str = str(canonical_move)
-        if move_str in uci_dict:
-            mask[uci_dict[move_str]] = True
+        try:
+            from_square, plane_idx = get_73_plane_move_encoding(canonical_move)
+            rank, file = from_square // 8, from_square % 8
+            mask[rank, file, plane_idx] = True
+        except ValueError:
+            # Skip moves that can't be encoded (shouldn't happen for legal moves)
+            continue
 
     return mask
 
@@ -300,9 +308,12 @@ def createData(fp, n_data=200, gamma=0.99, training_mode=True):
             # Canonicalize the move for encoding
             canonical_move = canonicalize_move(move, rotate)
             move_str = str(canonical_move)
+
+            # Convert move to 73-plane encoding: (from_square, plane_index)
             try:
-                target_idx = uci_dict[move_str]
-            except KeyError:
+                from chess_engine.utils.utils import get_73_plane_move_encoding
+                from_square, plane_idx = get_73_plane_move_encoding(canonical_move)
+            except (ValueError, KeyError) as e:
                 moves_not_in_dict[move_str] += 1
                 game_had_keyerror = True
                 # Stop processing - we'll drop the entire game below
@@ -310,12 +321,14 @@ def createData(fp, n_data=200, gamma=0.99, training_mode=True):
 
             # Ensure the played move is marked legal (only when not in training mode)
             if not training_mode:
-                if not legal_mask[target_idx]:
+                rank, file = from_square // 8, from_square % 8
+                if not legal_mask[rank, file, plane_idx]:
                     game_had_keyerror = True
                     moves_not_in_dict[move_str] += 1  # Track this specific failure mode
                     break
 
-            y.append(torch.tensor(target_idx, dtype=torch.long))  # Index, not one-hot
+            # Store label as (from_square, plane_index) pair
+            y.append(torch.tensor([from_square, plane_idx], dtype=torch.long))
             if not training_mode:
                 legal_masks.append(legal_mask)
 
