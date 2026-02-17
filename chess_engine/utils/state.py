@@ -206,6 +206,8 @@ def create_legal_mask(board):
     Moves are canonicalized so that Black-to-move positions are treated as if
     Black is playing from the bottom of the board (like White).
 
+    Optimized implementation using precomputed lookup table and vectorized operations.
+
     Args:
         board: A chess.Board object representing the current position
 
@@ -214,20 +216,40 @@ def create_legal_mask(board):
         Dimensions: [rank, file, plane] where (rank, file) is the from-square
         and plane is the move type (0-72).
     """
-    from chess_engine.utils.utils import get_73_plane_move_encoding
+    from chess_engine.utils.utils import _MOVE_ENCODING_TABLE
 
-    mask = torch.zeros(8, 8, 73, dtype=torch.bool)
     rotate = board.turn == chess.BLACK
 
+    # Collect all (rank, file, plane) coordinates for legal moves
+    ranks = []
+    files = []
+    planes = []
+
     for move in board.legal_moves:
-        canonical_move = canonicalize_move(move, rotate)
-        try:
-            from_square, plane_idx = get_73_plane_move_encoding(canonical_move)
-            rank, file = from_square // 8, from_square % 8
-            mask[rank, file, plane_idx] = True
-        except ValueError:
-            # Skip moves that can't be encoded (shouldn't happen for legal moves)
+        # Inline rotation: if Black's turn, apply 180° rotation (63 - sq)
+        from_sq = 63 - move.from_square if rotate else move.from_square
+        to_sq = 63 - move.to_square if rotate else move.to_square
+
+        # Lookup encoding from precomputed table
+        key = (from_sq, to_sq, move.promotion)
+        encoding = _MOVE_ENCODING_TABLE.get(key)
+
+        if encoding is None:
+            # Should never happen for legal moves in the 73-plane space
             continue
+
+        from_square, plane_idx = encoding
+        rank = from_square // 8
+        file = from_square % 8
+
+        ranks.append(rank)
+        files.append(file)
+        planes.append(plane_idx)
+
+    # Create mask and set all legal moves in one vectorized operation
+    mask = torch.zeros(8, 8, 73, dtype=torch.bool)
+    if ranks:
+        mask[ranks, files, planes] = True
 
     return mask
 

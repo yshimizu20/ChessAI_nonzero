@@ -1,3 +1,5 @@
+import chess
+
 def create_uci_labels():
     """
     Creates the labels for the universal chess interface into an array and returns them
@@ -56,8 +58,6 @@ uci_dict = {label: i for i, label in enumerate(uci_table)}
 # ============================================================================
 # 73-Plane Move Encoding (AlphaZero Format)
 # ============================================================================
-
-import chess
 
 
 def get_73_plane_move_encoding(move):
@@ -302,3 +302,49 @@ def decode_73_plane_move(from_square, plane_index):
         return chess.Move(from_square, to_square, promotion=chess.QUEEN)
 
     return chess.Move(from_square, to_square)
+
+
+# ============================================================================
+# Precomputed lookup table for fast move encoding
+# ============================================================================
+
+# Maps (from_square, to_square, promotion) -> (from_square, plane_index)
+# Built once at module import time to eliminate repeated encoding computation
+_MOVE_ENCODING_TABLE = {}
+
+def _build_move_encoding_table():
+    """
+    Precompute the 73-plane encoding for all valid chess moves.
+
+    This generates ~4,096 entries for (from_sq, to_sq) pairs, plus entries
+    for underpromotions. Lookup is O(1) vs O(log n) branching in the original
+    get_73_plane_move_encoding() function.
+
+    Called automatically at module import time.
+    """
+
+    for from_sq in range(64):
+        for to_sq in range(64):
+            if from_sq == to_sq:
+                continue
+
+            # Regular moves (no promotion)
+            move = chess.Move(from_sq, to_sq)
+            try:
+                encoding = get_73_plane_move_encoding(move)
+                _MOVE_ENCODING_TABLE[(from_sq, to_sq, None)] = encoding
+            except ValueError:
+                # Invalid move geometry (not on the 73-plane encoding space)
+                pass
+
+            # Promotion moves
+            for promo in [chess.KNIGHT, chess.BISHOP, chess.ROOK, chess.QUEEN]:
+                move = chess.Move(from_sq, to_sq, promotion=promo)
+                try:
+                    encoding = get_73_plane_move_encoding(move)
+                    _MOVE_ENCODING_TABLE[(from_sq, to_sq, promo)] = encoding
+                except ValueError:
+                    pass
+
+# Build the table at module import time
+_build_move_encoding_table()
