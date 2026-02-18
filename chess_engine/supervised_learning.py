@@ -1,3 +1,5 @@
+import os
+import json
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -220,6 +222,41 @@ def profile_training(start_step=0, profile_steps=20, model_path=None, output_fil
     print_profile_stats(profiler, output_file)
 
 
+def _save_error_checkpoint(model, optimizer, scheduler, scaler, cluster, step):
+    """
+    Save a full training snapshot to error_checkpoint/ when a numerical error occurs.
+    Mirrors the structure of checkpoint/ exactly so training can be resumed from here.
+    Directory is created if it does not exist.
+    """
+    error_dir = "error_checkpoint"
+    error_models_dir = os.path.join(error_dir, "saved_models")
+    os.makedirs(error_models_dir, exist_ok=True)
+
+    # Model weights — step matches the step number printed in the training log
+    torch.save(model.state_dict(), os.path.join(error_models_dir, f"model_{step}.pth"))
+
+    # Optimizer / scheduler / scaler — same filenames as checkpoint/
+    torch.save(optimizer.state_dict(), os.path.join(error_dir, "optimizer.pth"))
+    torch.save(scheduler.state_dict(), os.path.join(error_dir, "scheduler.pth"))
+    if scaler is not None:
+        torch.save(scaler.state_dict(), os.path.join(error_dir, "scaler.pth"))
+
+    # PGN position metadata — same structure as checkpoint/pgn_checkpoint.log
+    loader = cluster.loaders[cluster.idx]
+    checkpoint_metadata = {
+        'pgn_idx': cluster.idx,
+        'pgn_file': loader.filename,
+        'pgn_position': loader.get_position(),
+        'game_count': loader.game_count,
+        'step': step,
+        'learning_rate': scheduler.get_last_lr()[0],
+    }
+    with open(os.path.join(error_dir, "pgn_checkpoint.log"), 'w') as f:
+        json.dump(checkpoint_metadata, f, indent=2)
+
+    print(f"Error checkpoint saved to {error_dir}/ at step {step}")
+
+
 def train(
     start_step=0,
     end_step=1000,
@@ -391,10 +428,13 @@ def train(
         loss_history.append(policy_loss.item())
         moving_avg = sum(loss_history) / len(loss_history) if loss_history else 0.0
 
-        # Safeguard against numerical instabilities (especially on MPS with float16)
-        if device.type == "mps":
-            assert not torch.isnan(total_loss), "NaN detected in loss (MPS float16 issue)"
-            assert not torch.isinf(total_loss), "Inf detected in loss (MPS float16 issue)"
+        # Safeguard against numerical instabilities (device-independent, float32)
+        if torch.isnan(total_loss) or torch.isinf(total_loss):
+            _save_error_checkpoint(model, optimizer, scheduler, scaler, cluster, step)
+            raise RuntimeError(
+                f"NaN or Inf detected in total_loss at step {step + 1} "
+                f"(policy_loss={policy_loss.item()}, value_loss={value_loss.item()})"
+            )
 
         # Backward pass with optional GradScaler for CUDA
         if scaler:

@@ -74,8 +74,10 @@ class DataLoaderCluster:
             if f"lichess_elite_{yr}-{mo:02d}.pgn" in os.listdir("data/training")
         ]
         # Create checkpoint directory if it doesn't exist
-        os.makedirs("checkpoint", exist_ok=True)
-        self.checkpoint_file = "checkpoint/pgn_checkpoint.log"
+        # CHESS_CHECKPOINT_DIR env var allows run.py to redirect to error_checkpoint/
+        checkpoint_dir = os.environ.get("CHESS_CHECKPOINT_DIR", "checkpoint")
+        os.makedirs(checkpoint_dir, exist_ok=True)
+        self.checkpoint_file = os.path.join(checkpoint_dir, "pgn_checkpoint.log")
         self.idx, self.training_checkpoint = self._load_checkpoint()
 
     def _load_checkpoint(self):
@@ -92,12 +94,14 @@ class DataLoaderCluster:
                     checkpoint = json.load(f)
                 
                 # Load separate .pth files for training state if they exist
-                if os.path.exists('checkpoint/optimizer.pth'):
-                    checkpoint['optimizer_state_dict'] = torch.load('checkpoint/optimizer.pth', weights_only=False)
-                if os.path.exists('checkpoint/scheduler.pth'):
-                    checkpoint['scheduler_state_dict'] = torch.load('checkpoint/scheduler.pth', weights_only=False)
-                if os.path.exists('checkpoint/scaler.pth'):
-                    checkpoint['scaler_state_dict'] = torch.load('checkpoint/scaler.pth', weights_only=False)
+                # Derive directory from self.checkpoint_file to respect CHESS_CHECKPOINT_DIR
+                ckpt_dir = os.path.dirname(self.checkpoint_file)
+                if os.path.exists(os.path.join(ckpt_dir, 'optimizer.pth')):
+                    checkpoint['optimizer_state_dict'] = torch.load(os.path.join(ckpt_dir, 'optimizer.pth'), weights_only=False)
+                if os.path.exists(os.path.join(ckpt_dir, 'scheduler.pth')):
+                    checkpoint['scheduler_state_dict'] = torch.load(os.path.join(ckpt_dir, 'scheduler.pth'), weights_only=False)
+                if os.path.exists(os.path.join(ckpt_dir, 'scaler.pth')):
+                    checkpoint['scaler_state_dict'] = torch.load(os.path.join(ckpt_dir, 'scaler.pth'), weights_only=False)
                     
             except (json.JSONDecodeError, UnicodeDecodeError):
                 # Fall back to torch.load for old binary format
