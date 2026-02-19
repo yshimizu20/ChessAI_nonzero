@@ -37,13 +37,11 @@ class ChessModel(nn.Module):
 
         self.res_layers = nn.ModuleList([self.residual_layer() for _ in range(num_blocks)])
 
-        self.conv_policy = nn.Conv2d(num_channels, 2, 1)
-        self.bn_policy = nn.BatchNorm2d(2)
-        self.relu_policy = nn.ReLU()
-        self.flatten_policy = nn.Flatten()
-        self.fc_policy1 = nn.Linear(8 * 8 * 2, 128)
-        self.relu_policy_fc = nn.ReLU()
-        self.fc_policy2 = nn.Linear(128, 1968)
+        # Policy head: 8×8×73 convolutional output (AlphaZero format)
+        # Each of 64 squares outputs a distribution over 73 possible move types
+        self.conv_policy = nn.Conv2d(num_channels, 73, kernel_size=3, padding=1)
+        self.bn_policy = nn.BatchNorm2d(73)
+        # No ReLU, flatten, or FC layers - output is spatial (batch, 73, 8, 8)
 
         self.conv_value = nn.Conv2d(num_channels, 4, 1)
         self.bn_value = nn.BatchNorm2d(4)
@@ -78,12 +76,8 @@ class ChessModel(nn.Module):
 
         policy_out = self.conv_policy(x)
         policy_out = self.bn_policy(policy_out)
-        policy_out = self.relu_policy(policy_out)
-        policy_out = self.flatten_policy(policy_out)
-        policy_out = self.fc_policy1(policy_out)
-        policy_out = self.relu_policy_fc(policy_out)
-        policy_out = self.fc_policy2(policy_out)
-        # memo: Return raw logits - CrossEntropyLoss applies log_softmax internally
+        # Return raw logits in shape (batch, 73, 8, 8)
+        # CrossEntropyLoss will be applied per from-square in the loss function
 
         value_out = self.conv_value(x)
         value_out = self.bn_value(value_out)
@@ -137,22 +131,16 @@ class ChessModel(nn.Module):
         print(f"  {'Residual Blocks Total:'.ljust(45)}{total_res_params:>10,}")
         print()
 
-        # Policy head
+        # Policy head (8×8×73 convolutional output)
         policy_params = (
             count_parameters(self.conv_policy)
             + count_parameters(self.bn_policy)
-            + count_parameters(self.fc_policy1)
-            + count_parameters(self.fc_policy2)
         )
         p_conv_out = self.conv_policy.out_channels
-        p_fc1_in = self.fc_policy1.in_features
-        p_fc1_out = self.fc_policy1.out_features
-        p_fc2_out = self.fc_policy2.out_features
-        print(f"Policy Head:")
-        print(f"  Conv2d({self.num_channels}, {p_conv_out}, 1x1):".ljust(45) + f"{count_parameters(self.conv_policy):>10,}")
+        p_kernel = self.conv_policy.kernel_size[0]
+        print(f"Policy Head (8×8×73 format):")
+        print(f"  Conv2d({self.num_channels}, {p_conv_out}, {p_kernel}x{p_kernel}):".ljust(45) + f"{count_parameters(self.conv_policy):>10,}")
         print(f"  BatchNorm2d({p_conv_out}):".ljust(45) + f"{count_parameters(self.bn_policy):>10,}")
-        print(f"  Linear({p_fc1_in}, {p_fc1_out}):".ljust(45) + f"{count_parameters(self.fc_policy1):>10,}")
-        print(f"  Linear({p_fc1_out}, {p_fc2_out}):".ljust(45) + f"{count_parameters(self.fc_policy2):>10,}")
         print(f"  {'Subtotal:'.ljust(45)}{policy_params:>10,}")
         print()
 

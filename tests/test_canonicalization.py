@@ -16,7 +16,7 @@ from chess_engine.utils.state import (
     create_legal_mask,
     STATE_CHANNELS,
 )
-from chess_engine.utils.utils import uci_dict
+from chess_engine.utils.utils import uci_dict, get_73_plane_move_encoding
 
 
 class TestRotationHelper:
@@ -145,48 +145,46 @@ class TestLegalMask:
         """Verify that a legal White move is in the mask."""
         board = chess.Board()  # Starting position, White to move
         mask = create_legal_mask(board)
-        
+
         # e2e4 should be legal
-        move_str = "e2e4"
-        if move_str in uci_dict:
-            idx = uci_dict[move_str]
-            assert mask[idx], f"Legal move {move_str} should be in mask"
+        move = chess.Move.from_uci("e2e4")
+        from_sq, plane = get_73_plane_move_encoding(move)
+        rank, file = from_sq // 8, from_sq % 8
+        assert mask[rank, file, plane], "Legal move e2e4 should be in mask"
 
     def test_move_in_mask_black(self):
         """Verify that a legal Black move is canonicalized and in the mask."""
         board = chess.Board("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1")
         mask = create_legal_mask(board)
-        
-        # e7e5 is legal for Black
-        # After canonicalization, this becomes e2e4 in the mask
-        canonical_move_str = "e2e4"  # e7->e5 rotated is e2->e4
-        if canonical_move_str in uci_dict:
-            idx = uci_dict[canonical_move_str]
-            assert mask[idx], f"Canonical move {canonical_move_str} should be in mask"
+
+        # e7e5 is legal for Black; after 180° canonicalization it becomes e2e4
+        canonical_move = chess.Move.from_uci("e2e4")
+        from_sq, plane = get_73_plane_move_encoding(canonical_move)
+        rank, file = from_sq // 8, from_sq % 8
+        assert mask[rank, file, plane], "Canonical move e2e4 should be in mask"
 
     def test_all_legal_moves_in_mask(self):
         """Verify that all legal moves are present in the mask."""
         board = chess.Board()
         mask = create_legal_mask(board)
         rotate = board.turn == chess.BLACK
-        
+
         for move in board.legal_moves:
             canonical = canonicalize_move(move, rotate)
-            move_str = str(canonical)
-            if move_str in uci_dict:
-                idx = uci_dict[move_str]
-                assert mask[idx], f"Legal move {move_str} should be in mask"
+            from_sq, plane = get_73_plane_move_encoding(canonical)
+            rank, file = from_sq // 8, from_sq % 8
+            assert mask[rank, file, plane], f"Legal move {move} should be in mask"
 
     def test_illegal_moves_not_in_mask(self):
         """Verify that illegal moves are not in the mask."""
         board = chess.Board()
         mask = create_legal_mask(board)
-        
+
         # e2e5 is not legal from starting position (pawn can't move 3 squares)
-        illegal_move_str = "e2e5"
-        if illegal_move_str in uci_dict:
-            idx = uci_dict[illegal_move_str]
-            assert not mask[idx], f"Illegal move {illegal_move_str} should not be in mask"
+        move = chess.Move.from_uci("e2e5")
+        from_sq, plane = get_73_plane_move_encoding(move)
+        rank, file = from_sq // 8, from_sq % 8
+        assert not mask[rank, file, plane], "Illegal move e2e5 should not be in mask"
 
 
 class TestStateChannels:

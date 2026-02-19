@@ -1,3 +1,5 @@
+import os
+import json
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -34,6 +36,9 @@ scaler = GradScaler() if use_scaler else None
 lr = 1e-3
 batch_size = 30
 
+max_positions = 100
+max_elements = max_positions * 73 * 8 * 8  # 467,200
+
 # # Logit L2 regularization to prevent logit drift
 # LOGIT_REG_SCALE = 0.05
 
@@ -59,51 +64,75 @@ testing_iterator = TestLoader("data/validation/lichess_elite_2020-06.pgn")
 
 def masked_label_smoothing_loss(logits, targets, legal_masks=None, smoothing=LABEL_SMOOTHING):
     """
-    Cross-entropy loss with label smoothing restricted to legal moves only.
+    Cross-entropy loss with label smoothing over the full 8×8×73 policy output.
 
-    Standard label smoothing spreads probability across ALL classes, which conflicts
-    with illegal move masking (assigns weight to -inf logits). This version only
-    smooths across legal moves, so illegal moves get zero target probability.
+    Flattens the spatial policy to (batch, 4672) and treats it as a single
+    distribution over all possible (square, plane) combinations. This ensures
+    gradients flow for both "which square to move from" and "which move type",
+    matching the behavior of the original flat-1968 loss.
 
     Args:
-        logits: Raw policy logits, shape (batch, num_classes). Illegal moves
-                should already be masked to -inf if legal_masks is provided.
-        targets: Class indices, shape (batch,)
-        legal_masks: Boolean mask, shape (batch, num_classes). True = legal move.
-                     If None, falls back to standard label smoothing over all classes.
+        logits: Raw policy logits, shape (batch, 73, 8, 8)
+        targets: Move labels, shape (batch, 2) where each row is [from_square, plane_index]
+                 - from_square: 0-63 (square index)
+                 - plane_index: 0-72 (which of the 73 move types)
+        legal_masks: Boolean mask, shape (batch, 8, 8, 73). True = legal move.
+                     If None, no masking is applied.
         smoothing: Label smoothing factor (0.0 = no smoothing)
 
     Returns:
         Scalar loss (mean over batch)
     """
-    if legal_masks is None or smoothing == 0.0:
-        # No masking or no smoothing: use standard cross-entropy
-        return F.cross_entropy(logits, targets, label_smoothing=smoothing)
+    batch_size = logits.size(0)
+    device = logits.device
 
-    num_legal = legal_masks.sum(dim=1, keepdim=True).float()  # (batch, 1)
+    # Permute to (batch, 8, 8, 73) then flatten to (batch, 4672)
+    # Layout after permute: (batch, rank, file, plane)
+    # Layout after reshape: [rank0_file0_plane0, ..., rank0_file0_plane72, rank0_file1_plane0, ...]
+    logits_flat = logits.permute(0, 2, 3, 1).reshape(batch_size, -1)  # (batch, 4672)
 
-    # Build soft target distribution: uniform smoothing over legal moves only
-    smooth_targets = torch.zeros_like(logits)  # (batch, num_classes)
-    smooth_targets[legal_masks] = 1.0
-    smooth_targets = smooth_targets / num_legal * smoothing  # each legal move gets smoothing/num_legal
+    # Extract from_square and plane_index from targets
+    from_squares = targets[:, 0]  # (batch,)
+    plane_indices = targets[:, 1]  # (batch,)
 
-    # Put the remaining (1 - smoothing) weight on the true target,
-    # on top of the smoothing weight it already has
-    smooth_targets.scatter_add_(
-        1, targets.unsqueeze(1),
-        torch.full_like(targets.unsqueeze(1), 1.0 - smoothing, dtype=logits.dtype)
-    )
+    # Compute flat target index: from_square * 73 + plane_index
+    # This matches the reshape layout above: square s occupies indices [s*73, s*73+73)
+    flat_targets = from_squares * 73 + plane_indices  # (batch,)
 
-    # Compute log_softmax (handles -inf correctly: softmax(-inf) = 0, log(0) = -inf)
-    log_probs = F.log_softmax(logits, dim=1)
+    if legal_masks is not None:
+        # Flatten legal mask to (batch, 4672) - same layout as logits_flat
+        legal_masks_flat = legal_masks.reshape(batch_size, -1)  # (batch, 4672)
 
-    # Zero out -inf entries in log_probs to avoid 0 * -inf = NaN
-    log_probs = log_probs.masked_fill(~legal_masks, 0.0)
+        # Mask illegal moves to -inf
+        logits_flat = logits_flat.masked_fill(~legal_masks_flat, float('-inf'))
 
-    # Cross-entropy: -sum(target * log_prob) per sample, then mean over batch
-    policy_loss = -(smooth_targets * log_probs).sum(dim=1).mean()
+        if smoothing > 0.0:
+            # Count legal moves per sample (across entire board)
+            num_legal = legal_masks_flat.sum(dim=1, keepdim=True).float()  # (batch, 1)
 
-    return policy_loss
+            # Build soft target distribution: uniform smoothing over ALL legal moves on the board
+            smooth_targets = torch.zeros_like(logits_flat)  # (batch, 4672)
+            smooth_targets[legal_masks_flat] = 1.0
+            smooth_targets = smooth_targets / num_legal * smoothing
+
+            # Add (1 - smoothing) weight to the true target
+            smooth_targets.scatter_add_(
+                1, flat_targets.unsqueeze(1),
+                torch.full_like(flat_targets.unsqueeze(1), 1.0 - smoothing, dtype=logits_flat.dtype)
+            )
+
+            # Compute log_softmax over all 4672 options
+            log_probs = F.log_softmax(logits_flat, dim=1)
+
+            # Zero out -inf entries to avoid NaN
+            log_probs = log_probs.masked_fill(~legal_masks_flat, 0.0)
+
+            # Cross-entropy with soft targets
+            policy_loss = -(smooth_targets * log_probs).sum(dim=1).mean()
+            return policy_loss
+
+    # No masking or no smoothing: use standard cross-entropy
+    return F.cross_entropy(logits_flat, flat_targets, label_smoothing=smoothing)
 
 
 def print_profile_stats(profiler, output_file="profile_results.txt"):
@@ -191,6 +220,41 @@ def profile_training(start_step=0, profile_steps=20, model_path=None, output_fil
 
     # Display and save results
     print_profile_stats(profiler, output_file)
+
+
+def _save_error_checkpoint(model, optimizer, scheduler, scaler, cluster, step):
+    """
+    Save a full training snapshot to error_checkpoint/ when a numerical error occurs.
+    Mirrors the structure of checkpoint/ exactly so training can be resumed from here.
+    Directory is created if it does not exist.
+    """
+    error_dir = "error_checkpoint"
+    error_models_dir = os.path.join(error_dir, "saved_models")
+    os.makedirs(error_models_dir, exist_ok=True)
+
+    # Model weights — step matches the step number printed in the training log
+    torch.save(model.state_dict(), os.path.join(error_models_dir, f"model_{step}.pth"))
+
+    # Optimizer / scheduler / scaler — same filenames as checkpoint/
+    torch.save(optimizer.state_dict(), os.path.join(error_dir, "optimizer.pth"))
+    torch.save(scheduler.state_dict(), os.path.join(error_dir, "scheduler.pth"))
+    if scaler is not None:
+        torch.save(scaler.state_dict(), os.path.join(error_dir, "scaler.pth"))
+
+    # PGN position metadata — same structure as checkpoint/pgn_checkpoint.log
+    loader = cluster.loaders[cluster.idx]
+    checkpoint_metadata = {
+        'pgn_idx': cluster.idx,
+        'pgn_file': loader.filename,
+        'pgn_position': loader.get_position(),
+        'game_count': loader.game_count,
+        'step': step,
+        'learning_rate': scheduler.get_last_lr()[0],
+    }
+    with open(os.path.join(error_dir, "pgn_checkpoint.log"), 'w') as f:
+        json.dump(checkpoint_metadata, f, indent=2)
+
+    print(f"Error checkpoint saved to {error_dir}/ at step {step}")
 
 
 def train(
@@ -287,8 +351,8 @@ def train(
             # Apply illegal move masking if enabled
             # Mask is applied after stats but before loss so we monitor raw outputs
             # but train only on legal move probabilities
-            if legal_masks is not None:
-                policy = policy.masked_fill(~legal_masks, float("-inf"))
+            # Note: masking is now handled inside the loss function for the 8×8×73 format
+            # (masking is applied per from-square after indexing)
 
             # Label smoothing restricted to legal moves only (avoids smoothing onto -inf illegal logits)
             policy_loss = masked_label_smoothing_loss(policy, y, legal_masks)
@@ -298,7 +362,9 @@ def train(
             # Only compute when PRINT_MAX_LOGITS is enabled (expensive: board reconstruction, etc.)
             if PRINT_MAX_LOGITS:
                 # Find the sample with the maximum logit value (most confident prediction)
-                max_logits_per_sample = policy.max(dim=1).values
+                # Policy shape: (batch, 73, 8, 8) - flatten to find global max
+                policy_flat = policy.view(policy.size(0), -1)  # (batch, 73*8*8)
+                max_logits_per_sample = policy_flat.max(dim=1).values
                 most_confident_idx = max_logits_per_sample.argmax().item()
 
                 # Calculate the loss for this specific sample for reporting purposes
@@ -309,18 +375,33 @@ def train(
 
                 # Extract data for most confident sample (move to CPU to avoid device issues)
                 most_confident_state = X[most_confident_idx].cpu()  # Shape: (21, 8, 8)
-                most_confident_target = y[most_confident_idx].item()
-                most_confident_logits = policy[most_confident_idx].cpu()  # Shape: (1968,)
+                most_confident_target = y[most_confident_idx].cpu()  # Shape: (2,) - [from_square, plane_idx]
+                most_confident_logits = policy[most_confident_idx].cpu()  # Shape: (73, 8, 8)
 
-                # Get top 3 predictions
-                top3_values, top3_indices = most_confident_logits.topk(3)
-                top3_moves = [
-                    (decode_uci_move(idx.item()), logit.item()) for idx, logit in zip(top3_indices, top3_values)
-                ]
+                # Flatten policy for this sample: (73, 8, 8) → (4672,)
+                logits_flat = most_confident_logits.permute(1, 2, 0).reshape(-1)
+
+                # Get top 3 predictions across the full board
+                top3_values, top3_flat_indices = logits_flat.topk(3)
+
+                from chess_engine.utils.utils import decode_73_plane_move
+                top3_moves = []
+                for flat_idx, logit in zip(top3_flat_indices, top3_values):
+                    sq = flat_idx.item() // 73
+                    plane = flat_idx.item() % 73
+                    try:
+                        move_str = str(decode_73_plane_move(sq, plane))
+                    except ValueError:
+                        move_str = f"INVALID_{sq}_{plane}"
+                    top3_moves.append((move_str, logit.item()))
 
                 # Reconstruct board and get moves
                 board, was_rotated = reconstruct_board_from_state(most_confident_state)
-                target_move_uci = decode_uci_move(most_confident_target)
+
+                # Decode target move from (from_square, plane_idx)
+                target_from_sq = most_confident_target[0].item()
+                target_plane = most_confident_target[1].item()
+                target_move_uci = str(decode_73_plane_move(target_from_sq, target_plane))
 
                 # If state was rotated (Black's turn), de-canonicalize moves
                 if was_rotated:
@@ -347,10 +428,13 @@ def train(
         loss_history.append(policy_loss.item())
         moving_avg = sum(loss_history) / len(loss_history) if loss_history else 0.0
 
-        # Safeguard against numerical instabilities (especially on MPS with float16)
-        if device.type == "mps":
-            assert not torch.isnan(total_loss), "NaN detected in loss (MPS float16 issue)"
-            assert not torch.isinf(total_loss), "Inf detected in loss (MPS float16 issue)"
+        # Safeguard against numerical instabilities (device-independent, float32)
+        if torch.isnan(total_loss) or torch.isinf(total_loss):
+            _save_error_checkpoint(model, optimizer, scheduler, scaler, cluster, step)
+            raise RuntimeError(
+                f"NaN or Inf detected in total_loss at step {step + 1} "
+                f"(policy_loss={policy_loss.item()}, value_loss={value_loss.item()})"
+            )
 
         # Backward pass with optional GradScaler for CUDA
         if scaler:
@@ -361,8 +445,7 @@ def train(
             policy_head_params = (
                 list(model.conv_policy.parameters())
                 + list(model.bn_policy.parameters())
-                + list(model.fc_policy1.parameters())
-                + list(model.fc_policy2.parameters())
+                # No FC layers in 8×8×73 policy head
             )
             value_head_params = (
                 list(model.conv_value.parameters())
@@ -390,8 +473,7 @@ def train(
             policy_head_params = (
                 list(model.conv_policy.parameters())
                 + list(model.bn_policy.parameters())
-                + list(model.fc_policy1.parameters())
-                + list(model.fc_policy2.parameters())
+                # No FC layers in 8×8×73 policy head
             )
             value_head_params = (
                 list(model.conv_value.parameters())
@@ -448,12 +530,6 @@ def train(
         )
         print(f"Value preds (min/mean/max): {value_min:.2f}/{value_mean:.2f}/{value_max:.2f}")
 
-        # Debug: Print highest confidence prediction visualization
-        if debug_print:
-            print("\nDEBUG: Highest confidence prediction in batch:")
-            print(debug_visualization)
-            print()  # Blank line separator
-
         with open(log_path, "a") as fp:
             fp.write(f"Step {step + 1} of {end_step}\n")
             fp.write(f"File: {current_file}, Game ~{current_game_count}\n")
@@ -470,10 +546,6 @@ def train(
                 f"Policy logits (min/p10/med/p90/max): {policy_min:.2f}/{policy_p10:.2f}/{policy_median:.2f}/{policy_p90:.2f}/{policy_max:.2f}\n"
             )
             fp.write(f"Value preds (min/mean/max): {value_min:.2f}/{value_mean:.2f}/{value_max:.2f}\n")
-            if debug_print:
-                fp.write(f"\nDEBUG: Highest confidence prediction in batch:\n")
-                fp.write(debug_visualization)
-                fp.write("\n\n")
 
         if step % EVAL_EVERY_STEPS == 0:
             # evaluate
@@ -494,25 +566,44 @@ def train(
                     # Capture test output statistics (on unmasked logits, same as training)
                     test_policy_min = policy_test.min().item()
                     test_policy_max = policy_test.max().item()
-                    test_policy_mean = policy_test.mean().item()
-                    test_policy_p10 = torch.quantile(policy_test.float(), 0.10).item()
-                    test_policy_median = torch.quantile(policy_test.float(), 0.50).item()
-                    test_policy_p90 = torch.quantile(policy_test.float(), 0.90).item()
+
+                    # Flatten 4D policy tensor and sample for quantile computation (tensor may be too large)
+                    policy_flat = policy_test.reshape(-1)
+                    if policy_flat.numel() > max_elements:
+                        policy_sample = policy_flat[:max_elements]
+                    else:
+                        policy_sample = policy_flat
+                    test_policy_p10 = torch.quantile(policy_sample.float(), 0.10).item()
+                    test_policy_median = torch.quantile(policy_sample.float(), 0.50).item()
+                    test_policy_p90 = torch.quantile(policy_sample.float(), 0.90).item()
                     test_value_min = value_test.min().item()
                     test_value_max = value_test.max().item()
                     test_value_mean = value_test.mean().item()
 
-                    # Apply illegal move masking (same as training when MASK_ILLEGAL_MOVES_TRAINING=True)
-                    policy_test = policy_test.masked_fill(~legal_masks_test, float("-inf"))
-
-                    # Calculate loss on masked logits (matches training behavior)
+                    # Calculate loss (masking handled inside loss function for 8×8×73 format)
                     test_policy_loss = masked_label_smoothing_loss(policy_test, y_test, legal_masks_test)
                     test_value_loss = value_criterion(value_test, win_test)
 
-                    # Calculate top-k accuracy metrics on masked logits
-                    top1_acc = (policy_test.argmax(dim=1) == y_test).float().mean()
-                    top5_preds = policy_test.topk(5, dim=1).indices
-                    top5_acc = (top5_preds == y_test.unsqueeze(1)).any(dim=1).float().mean()
+                    # Calculate top-k accuracy metrics over the full board
+                    # Extract from-squares and plane indices from targets
+                    test_batch_size = policy_test.size(0)
+                    from_squares_test = y_test[:, 0]
+                    plane_indices_test = y_test[:, 1]
+
+                    # Flatten policy to (batch, 4672) for full-board accuracy
+                    policy_flat = policy_test.permute(0, 2, 3, 1).reshape(test_batch_size, -1)
+                    legal_masks_flat = legal_masks_test.reshape(test_batch_size, -1)
+                    policy_flat = policy_flat.masked_fill(~legal_masks_flat, float('-inf'))
+
+                    # Compute flat target indices
+                    flat_targets_test = from_squares_test * 73 + plane_indices_test
+
+                    # Top-1 accuracy: does argmax match the target move across the entire board?
+                    top1_acc = (policy_flat.argmax(dim=1) == flat_targets_test).float().mean()
+
+                    # Top-5 accuracy: is target move in top 5 predictions across the entire board?
+                    top5_preds = policy_flat.topk(5, dim=1).indices  # (batch, 5)
+                    top5_acc = (top5_preds == flat_targets_test.unsqueeze(1)).any(dim=1).float().mean()
 
             print(f"Test Policy Loss: {test_policy_loss:.4f}, Test Value Loss: {test_value_loss:.4f}")
             print(

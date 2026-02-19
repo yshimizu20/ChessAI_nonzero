@@ -8,6 +8,7 @@ from chess_engine.model.model import ChessModel
 from chess_engine.utils.state import createStateObj
 from chess_engine.utils.dataloader import DataLoader, TestLoader
 from chess_engine.utils.utils import uci_dict, uci_table
+from chess_engine.supervised_learning import masked_label_smoothing_loss
 
 # Hyperparameters
 if torch.cuda.is_available():
@@ -43,7 +44,6 @@ def train(
     num_epochs = end_epoch - start_epoch
     log_path = f"log_{start_epoch}.txt"
 
-    policy_criterion = nn.CrossEntropyLoss()
     value_criterion = nn.MSELoss()
 
     optimizer = torch.optim.Adam(model.parameters(), lr=lr)
@@ -63,7 +63,7 @@ def train(
                 continue
 
         X = torch.stack(X, dim=0).to(device)
-        y = torch.tensor(y, dtype=torch.long).to(device)  # y is list of indices
+        y = torch.tensor(y, dtype=torch.long).to(device)  # y is list of (from_square, plane) tuples
         win = torch.stack(win).unsqueeze(1).to(device)
 
         model.train()
@@ -75,7 +75,7 @@ def train(
 
         # train both networks
         optimizer.zero_grad()
-        policy_loss = policy_criterion(policy, y)
+        policy_loss = masked_label_smoothing_loss(policy, y, legal_masks=None, smoothing=0.0)
         value_loss = value_criterion(value, win)
 
         alpha = 0.5
@@ -134,43 +134,54 @@ def self_play(model):
             states.append(state)
 
             legal_moves = list(board.legal_moves)
-            legal_mask = torch.zeros(1968, dtype=torch.bool)
-            for move in legal_moves:
-                move_str = str(move)
-                if move_str in uci_dict:
-                    legal_mask[uci_dict[move_str]] = True
 
+            # Get policy predictions (8×8×73 format)
             model.eval()
             with torch.no_grad():
                 with autocast(device_type=str(device).split(':')[0], dtype=torch.float16):
-                    policy, _ = model(state.unsqueeze(0).to(device))
-            
-            # Apply legal move masking
-            policy = policy.masked_fill(~legal_mask.to(device), float('-inf'))
-            
-            # Select top 10 legal moves
-            top_indices = torch.topk(policy, min(10, legal_mask.sum().item()))[1]
+                    policy, _ = model(state.unsqueeze(0).to(device))  # (1, 73, 8, 8)
+
+            # Permute to (8, 8, 73) and squeeze batch dimension
+            policy = policy.permute(0, 2, 3, 1).squeeze(0)  # (8, 8, 73)
+
+            # Score all legal moves
+            from chess_engine.utils.utils import get_73_plane_move_encoding
+            from chess_engine.utils.state import canonicalize_move
+
+            move_scores = []
+            for move in legal_moves:
+                canonical_move = canonicalize_move(move, board.turn == chess.BLACK)
+                try:
+                    from_sq, plane = get_73_plane_move_encoding(canonical_move)
+                    rank, file = from_sq // 8, from_sq % 8
+                    score = policy[rank, file, plane].item()
+                    move_scores.append((move, score, from_sq, plane))
+                except ValueError:
+                    # Skip moves that can't be encoded (shouldn't happen)
+                    continue
+
+            # Sort by score and select top 10
+            move_scores.sort(key=lambda x: x[1], reverse=True)
+            top_moves = move_scores[:min(10, len(move_scores))]
 
             # Select best move based on value network
             best_move = None
-            best_move_idx = None
-            best_value = float('-inf')
+            best_move_label = None
+            best_value = float('inf')
             model.eval()
             with torch.no_grad():
                 with autocast(device_type=str(device).split(':')[0], dtype=torch.float16):
-                    for idx in top_indices[0]:
-                        move_uci = uci_table[idx.item()]
-                        move = chess.Move.from_uci(move_uci)
+                    for move, score, from_sq, plane in top_moves:
                         board.push(move)
                         state_next = createStateObj(board).unsqueeze(0).to(device)
                         _, value = model(state_next)
-                        if value.item() > best_value:
+                        if value.item() < best_value:
                             best_move = move
-                            best_move_idx = idx.item()
+                            best_move_label = (from_sq, plane)
                             best_value = value.item()
                         board.pop()
 
-            moves.append(best_move_idx)  # Store index, not chess.Move object
+            moves.append(best_move_label)  # Store (from_square, plane) tuple
             board.push(best_move)
 
         # get winner
