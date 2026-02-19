@@ -9,7 +9,7 @@ from chess_engine.utils.state import STATE_CHANNELS
 
 
 class ChessModel(nn.Module):
-    def __init__(self, num_blocks=4, num_channels=64, verbose=True):
+    def __init__(self, num_blocks=6, num_channels=128, verbose=True):
         """
         Initialize ChessModel with configurable architecture.
 
@@ -22,7 +22,7 @@ class ChessModel(nn.Module):
         is always represented from their perspective (as if playing from the
         bottom of the board). This eliminates color asymmetry in the training data.
 
-        Default configuration: ~611K parameters (4 blocks, 64 channels)
+        Default configuration: ~1.92M parameters (6 blocks, 128 channels)
         """
         super(ChessModel, self).__init__()
         self.num_blocks = num_blocks
