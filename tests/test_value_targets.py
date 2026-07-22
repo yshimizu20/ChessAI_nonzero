@@ -71,6 +71,61 @@ class TestValueTargets:
                 assert all(v > 0 for v in black_values), \
                     f"Black-to-move in black win should all be positive: {black_values[:5]}"
 
+    def test_default_uses_raw_outcome(self, real_pgn_games):
+        """Default (gamma=1.0) uses raw AlphaZero outcome z = side * result.
+
+        Every position of a decisive game gets |target| == 1 from the
+        side-to-move perspective (no length-dependent ramp), and every
+        position of a drawn game gets 0.
+        """
+        if not real_pgn_games:
+            pytest.skip("Validation data not available")
+
+        from chess_engine.utils.state import createData
+
+        # Decisive game: called WITHOUT a gamma arg, so it uses the default.
+        decisive = next(
+            ((pgn, res) for pgn, res in real_pgn_games if res in ["1-0", "0-1"]),
+            None,
+        )
+        if decisive is None:
+            pytest.skip("No decisive games found")
+        pgn_string, result_str = decisive
+
+        game = parse_pgn(pgn_string)
+        moves = list(game.mainline_moves())
+
+        fp = io.StringIO(pgn_string)
+        X, y, win, _ = createData(fp, n_data=1, training_mode=True)  # default gamma
+
+        assert len(win) > 0, "Decisive game should produce positions"
+
+        # Every position is exactly +-1 with the correct side-to-move sign.
+        board = game.board()
+        for idx in range(len(win)):
+            value = win[idx].item()
+            assert abs(value) == pytest.approx(1.0), \
+                f"Raw-outcome target should be +-1, got {value:.6f} at pos {idx}"
+            if result_str == "1-0":
+                expected_sign = 1.0 if board.turn == chess.WHITE else -1.0
+            else:  # "0-1"
+                expected_sign = -1.0 if board.turn == chess.WHITE else 1.0
+            assert value == pytest.approx(expected_sign), \
+                f"Sign wrong at pos {idx}: expected {expected_sign}, got {value}"
+            board.push(moves[idx])
+
+        # Drawn game: all targets are 0.
+        draw = next(
+            ((pgn, res) for pgn, res in real_pgn_games if res == "1/2-1/2"),
+            None,
+        )
+        if draw is not None:
+            fp = io.StringIO(draw[0])
+            _, _, win_draw, _ = createData(fp, n_data=1, training_mode=True)
+            for v in win_draw:
+                assert v.item() == pytest.approx(0.0), \
+                    f"Drawn game should have all-zero targets, got {v.item():.6f}"
+
     def test_magnitude_progression_in_game(self, real_pgn_games):
         """Test that absolute values increase as game progresses."""
         if not real_pgn_games:
@@ -172,7 +227,7 @@ class TestValueTargets:
         game1 = parse_pgn(real_pgn_games[0][0])
         game2 = parse_pgn(real_pgn_games[1][0])
         
-        expected_min = len(list(game1.mainline_moves())) + len(list(game2.mainline_moves())) - 2
+        expected_min = len(list(game1.mainline_moves())) + len(list(game2.mainline_moves()))
         
         assert len(win) >= expected_min, \
             f"Should have at least {expected_min} positions from 2 games, got {len(win)}"
@@ -186,6 +241,48 @@ class TestValueTargets:
         assert tag["1-0"] == 1.0, "White win should be 1.0"
         assert tag["0-1"] == -1.0, "Black win should be -1.0"
         assert tag["1/2-1/2"] == 0.0, "Draw should be 0.0"
+
+    def test_mating_move_is_policy_target_with_pm1_value(self):
+        """T8: the final (mating) move is emitted as a policy target and its
+        value target is +-1 from the side-to-move perspective.
+
+        Before T8 the loop iterated lst[:-1], so the mating move was dropped
+        and no position reached |value| == 1.
+        """
+        from chess_engine.utils.state import createData, canonicalize_move
+        from chess_engine.utils.utils import get_73_plane_move_encoding
+
+        # Fool's mate: Black delivers mate on move 2 (result 0-1).
+        pgn = """[Event "Test"]
+[Result "0-1"]
+
+1. f3 e5 2. g4 Qh4# 0-1
+"""
+        game = parse_pgn(pgn)
+        moves = list(game.mainline_moves())
+        assert game.end().board().is_checkmate(), "PGN must end in checkmate"
+
+        fp = io.StringIO(pgn)
+        X, y, win, _ = createData(fp, n_data=1, training_mode=True)  # default gamma=1.0
+
+        # Every move is emitted, including the mating move (dropped pre-T8).
+        assert len(y) == len(moves), \
+            f"Expected {len(moves)} policy targets (incl. mate), got {len(y)}"
+
+        # Mating position: Black to move in a Black win -> value +1.
+        assert win[-1].item() == pytest.approx(1.0), \
+            f"Mating move value should be +1, got {win[-1].item():.6f}"
+
+        # The last policy target encodes exactly the mating move (canonicalized).
+        board = game.board()
+        for m in moves[:-1]:
+            board.push(m)
+        rotate = board.turn == chess.BLACK
+        from_square, plane_idx = get_73_plane_move_encoding(
+            canonicalize_move(moves[-1], rotate)
+        )
+        assert y[-1].tolist() == [from_square, plane_idx], \
+            f"Last policy target {y[-1].tolist()} != mating move [{from_square}, {plane_idx}]"
 
     def test_invalid_result_header_skipped(self):
         """Test that games with invalid result headers are skipped."""

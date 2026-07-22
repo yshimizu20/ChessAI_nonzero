@@ -254,16 +254,21 @@ def create_legal_mask(board):
     return mask
 
 
-def createData(fp, n_data=200, gamma=0.99, training_mode=True):
+def createData(fp, n_data=200, gamma=1.0, training_mode=True):
     """
     Create training data from PGN games.
 
     Args:
         fp: File pointer to the PGN file
         n_data: Number of games to process
-        gamma: Discount factor for value targets (0.99-0.999 recommended).
-               Values are normalized so first position = 0 and last position = ±1.
-               Positions closer to the game's end receive higher magnitude values.
+        gamma: Value-target discount factor. Default 1.0 uses the raw final
+               outcome z = side_to_move * result (+1 win / 0 draw / -1 loss),
+               the AlphaZero convention: every position of a decisive game gets
+               ±1 from the side-to-move perspective, independent of game length.
+               gamma < 1 is an optional discount that ramps magnitude toward the
+               game's end (first position = 0, last = ±1); this makes identical
+               positions receive different targets depending on total game length
+               and is generally not recommended for outcome learning.
         training_mode: If True, skip legal mask generation for faster training.
                       If False, generate legal masks for evaluation.
 
@@ -301,14 +306,14 @@ def createData(fp, n_data=200, gamma=0.99, training_mode=True):
 
         # Calculate normalization factor for gamma discounting
         # This ensures first position = 0 and last position = ±1
-        game_length = len_lst - 1  # Total number of positions we'll generate
+        game_length = len_lst - 1  # First-position gamma exponent (max plies_to_end)
         gamma_first = gamma ** game_length
 
         # Track starting index to allow dropping entire game on error
         game_start_idx = len(X)
         game_had_keyerror = False
 
-        for idx, move in enumerate(lst[:-1]):
+        for idx, move in enumerate(lst):
             # Determine if we need to rotate (canonicalize) for Black
             rotate = board.turn == chess.BLACK
 
@@ -364,8 +369,9 @@ def createData(fp, n_data=200, gamma=0.99, training_mode=True):
             side = 1.0 if side_to_move == chess.WHITE else -1.0
             
             # Normalize: (current - first) / (last - first) ensures 0 to 1 scaling
-            if gamma == 1.0:
-                # Special case: no discounting, use uniform value
+            if gamma == 1.0 or game_length == 0:
+                # Raw outcome: no discounting, or a single-position game
+                # (game_length == 0 would make the denominator below zero)
                 value_target = side * w
             else:
                 value_target = side * w * (gamma_current - gamma_first) / (1 - gamma_first)

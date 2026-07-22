@@ -38,12 +38,12 @@ class TestGammaDiscounting:
         gamma = 0.99
         X, y, win, legal_masks = createData(fp, n_data=1, gamma=gamma, training_mode=False)
         
-        # Should have num_moves - 1 positions (excluding last move)
-        assert len(win) == num_moves - 1, f"Expected {num_moves - 1} positions, got {len(win)}"
+        # Should have num_moves positions (every move, including the last)
+        assert len(win) == num_moves, f"Expected {num_moves} positions, got {len(win)}"
         
         # Verify each position's value target
         board = game.board()
-        game_length = num_moves - 1  # Total positions generated (same as len_lst - 1)
+        game_length = num_moves - 1  # First-position/max-plies exponent (same as len_lst - 1)
         for idx in range(len(win)):
             side_to_move = board.turn
             plies_to_end = num_moves - 1 - idx
