@@ -69,7 +69,7 @@ class DataLoaderCluster:
         self.training_mode = training_mode
         self.loaders = [
             DataLoader(f"data/training/lichess_elite_{yr}-{mo:02d}.pgn", training_mode=training_mode)
-            for yr in range(2020, 2024)
+            for yr in range(2020, 2026)
             for mo in range(1, 13)
             if f"lichess_elite_{yr}-{mo:02d}.pgn" in os.listdir("data/training")
         ]
