@@ -86,6 +86,16 @@ def masked_label_smoothing_loss(logits, targets, legal_masks=None, smoothing=LAB
     batch_size = logits.size(0)
     device = logits.device
 
+    # Workaround for a PyTorch 2.5.1 MPS bug: the permute below makes `logits`
+    # non-contiguous, so in the backward pass the gradient reaching the final
+    # policy Conv2d(C, 73, 1) is non-contiguous and MPS conv-backward calls
+    # .view() on it -> "view size is not compatible ..." crash. Forcing the
+    # gradient contiguous here fixes it. Only needed on MPS; CPU/CUDA handle the
+    # non-contiguous grad fine. (Exposed by T14 removing the trailing BatchNorm,
+    # whose backward previously re-contiguified this gradient.)
+    if logits.requires_grad and logits.device.type == "mps":
+        logits.register_hook(lambda grad: grad.contiguous())
+
     # Permute to (batch, 8, 8, 73) then flatten to (batch, 4672)
     # Layout after permute: (batch, rank, file, plane)
     # Layout after reshape: [rank0_file0_plane0, ..., rank0_file0_plane72, rank0_file1_plane0, ...]
