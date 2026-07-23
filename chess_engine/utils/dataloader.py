@@ -13,16 +13,22 @@ class DataLoader:
         self.training_mode = training_mode
         self.fp = open(self.filename, "r")
         self.game_count = 0  # Track number of games processed from this file
+        self.reached_eof = False  # Set by _create_data when the last read hit EOF
 
     def _create_data(self, step=200):
-        X, y, win, legal_masks = createData(self.fp, step, training_mode=self.training_mode)
-        
-        # Increment game_count - createData tries to process 'step' games
-        # Even if some are skipped, this gives us a rough progress indicator
-        if len(win) > 0:
-            self.game_count += step
-        
-        if len(win) < step:
+        X, y, win, legal_masks, games_read, eof = createData(
+            self.fp, step, training_mode=self.training_mode, return_stats=True
+        )
+
+        # Exact count of games consumed from the file (includes games dropped for
+        # invalid result / encoding errors, since they were still read).
+        self.game_count += games_read
+
+        # Wrap only on genuine EOF (read_game returned None), never on a short
+        # position count: a burst of dropped games returns few positions mid-file
+        # and must not be mistaken for end-of-file (which would skip the rest).
+        self.reached_eof = eof
+        if eof:
             self.fp.close()
             self.fp = open(self.filename, "r")
             self.game_count = 0  # Reset count when wrapping to start of file
@@ -181,32 +187,36 @@ class DataLoaderCluster:
     def get_data(self, step=200):
         if self.training_mode:
             # Fast path: no legal masks
-            X, y, win = self.loaders[self.idx].get_data(step)
-            if len(win) < step:
-                self.idx += 1
-                if self.idx == len(self.loaders):
-                    self.idx = 0
+            loader = self.loaders[self.idx]
+            X, y, win = loader.get_data(step)
+            if loader.reached_eof:
+                # File exhausted: advance to the next file for the next read.
+                # (loader has already reopened its own file to the top.)
+                self.idx = (self.idx + 1) % len(self.loaders)
                 # Save checkpoint when switching to a new file
                 self.save_checkpoint()
-                new_X, new_y, new_win = self.loaders[self.idx].get_data(step - len(win))
-                X.extend(new_X)
-                y.extend(new_y)
-                win.extend(new_win)
+                # Only top up when the tail read was empty (e.g. an empty file),
+                # so the trainer never receives an empty batch.
+                if len(win) == 0:
+                    new_X, new_y, new_win = self.loaders[self.idx].get_data(step)
+                    X.extend(new_X)
+                    y.extend(new_y)
+                    win.extend(new_win)
             return X, y, win
         else:
             # Slow path: generate legal masks for illegal move masking
-            X, y, win, legal_masks = self.loaders[self.idx].get_data(step)
-            if len(win) < step:
-                self.idx += 1
-                if self.idx == len(self.loaders):
-                    self.idx = 0
+            loader = self.loaders[self.idx]
+            X, y, win, legal_masks = loader.get_data(step)
+            if loader.reached_eof:
+                self.idx = (self.idx + 1) % len(self.loaders)
                 # Save checkpoint when switching to a new file
                 self.save_checkpoint()
-                new_X, new_y, new_win, new_legal_masks = self.loaders[self.idx].get_data(step - len(win))
-                X.extend(new_X)
-                y.extend(new_y)
-                win.extend(new_win)
-                legal_masks.extend(new_legal_masks)
+                if len(win) == 0:
+                    new_X, new_y, new_win, new_legal_masks = self.loaders[self.idx].get_data(step)
+                    X.extend(new_X)
+                    y.extend(new_y)
+                    win.extend(new_win)
+                    legal_masks.extend(new_legal_masks)
             return X, y, win, legal_masks
 
 

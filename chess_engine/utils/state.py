@@ -254,7 +254,7 @@ def create_legal_mask(board):
     return mask
 
 
-def createData(fp, n_data=200, gamma=1.0, training_mode=True):
+def createData(fp, n_data=200, gamma=1.0, training_mode=True, return_stats=False):
     """
     Create training data from PGN games.
 
@@ -271,12 +271,17 @@ def createData(fp, n_data=200, gamma=1.0, training_mode=True):
                and is generally not recommended for outcome learning.
         training_mode: If True, skip legal mask generation for faster training.
                       If False, generate legal masks for evaluation.
+        return_stats: If True, additionally return (games_read, eof) so callers
+                      can detect end-of-file exactly instead of guessing from the
+                      returned position count.
 
     Returns:
         X: List of state tensors (21 x 8 x 8)
         y: List of move class indices (scalars as LongTensor)
         win: List of value targets
         legal_masks: List of boolean masks (only when training_mode=False), empty list otherwise
+        games_read: (return_stats only) number of games actually consumed from fp
+        eof: (return_stats only) True iff read_game() returned None (true EOF)
     """
     X, y, win, legal_masks = [], [], [], []
 
@@ -286,11 +291,16 @@ def createData(fp, n_data=200, gamma=1.0, training_mode=True):
     positions_dropped_keyerror = 0
     games_with_keyerror = 0
     moves_not_in_dict = defaultdict(int)  # Track which moves cause KeyErrors
+    games_read = 0  # Games actually consumed from fp (read_game returned a game)
+    eof = False     # True iff read_game() returned None (genuine end-of-file)
 
     for i in range(n_data):
         game = chess.pgn.read_game(fp)
         if game is None:
+            eof = True
             break
+
+        games_read += 1
 
         try:
             w = tag[game.headers["Result"]]
@@ -409,6 +419,10 @@ def createData(fp, n_data=200, gamma=1.0, training_mode=True):
             logger.warning(f"Top moves not in uci_dict: {dict(top_missing)}")
 
     if len(X) == 0:
+        if return_stats:
+            return [], [], [], [], games_read, eof
         return [], [], [], []
 
+    if return_stats:
+        return X, y, win, legal_masks, games_read, eof
     return X, y, win, legal_masks
