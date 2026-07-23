@@ -445,6 +445,7 @@ def train(
             policy_head_params = (
                 list(model.conv_policy.parameters())
                 + list(model.bn_policy.parameters())
+                + list(model.conv_policy_out.parameters())
                 # No FC layers in 8×8×73 policy head
             )
             value_head_params = (
@@ -473,6 +474,7 @@ def train(
             policy_head_params = (
                 list(model.conv_policy.parameters())
                 + list(model.bn_policy.parameters())
+                + list(model.conv_policy_out.parameters())
                 # No FC layers in 8×8×73 policy head
             )
             value_head_params = (

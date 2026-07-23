@@ -38,10 +38,17 @@ class ChessModel(nn.Module):
         self.res_layers = nn.ModuleList([self.residual_layer() for _ in range(num_blocks)])
 
         # Policy head: 8×8×73 convolutional output (AlphaZero format)
-        # Each of 64 squares outputs a distribution over 73 possible move types
-        self.conv_policy = nn.Conv2d(num_channels, 73, kernel_size=3, padding=1)
-        self.bn_policy = nn.BatchNorm2d(73)
-        # No ReLU, flatten, or FC layers - output is spatial (batch, 73, 8, 8)
+        # Each of 64 squares outputs a distribution over 73 possible move types.
+        # AlphaZero-style head: hidden conv (with BN+ReLU on features) followed
+        # by a 1x1 projection to logits. BatchNorm is intentionally NOT applied
+        # after the final conv — normalization belongs on hidden features, not
+        # on the output logits (batch-dependent stats + train/eval skew would
+        # otherwise distort the move distribution).
+        self.conv_policy = nn.Conv2d(num_channels, num_channels, kernel_size=3, padding=1)
+        self.bn_policy = nn.BatchNorm2d(num_channels)
+        self.relu_policy = nn.ReLU()
+        self.conv_policy_out = nn.Conv2d(num_channels, 73, kernel_size=1)
+        # Final conv output is spatial raw logits (batch, 73, 8, 8)
 
         self.conv_value = nn.Conv2d(num_channels, 4, 1)
         self.bn_value = nn.BatchNorm2d(4)
@@ -76,7 +83,9 @@ class ChessModel(nn.Module):
 
         policy_out = self.conv_policy(x)
         policy_out = self.bn_policy(policy_out)
-        # Return raw logits in shape (batch, 73, 8, 8)
+        policy_out = self.relu_policy(policy_out)
+        policy_out = self.conv_policy_out(policy_out)
+        # Return raw logits in shape (batch, 73, 8, 8) — no BN on the output
         # CrossEntropyLoss will be applied per from-square in the loss function
 
         value_out = self.conv_value(x)
@@ -131,16 +140,19 @@ class ChessModel(nn.Module):
         print(f"  {'Residual Blocks Total:'.ljust(45)}{total_res_params:>10,}")
         print()
 
-        # Policy head (8×8×73 convolutional output)
+        # Policy head (AlphaZero-style: hidden conv + 1x1 projection to 8×8×73)
         policy_params = (
             count_parameters(self.conv_policy)
             + count_parameters(self.bn_policy)
+            + count_parameters(self.conv_policy_out)
         )
-        p_conv_out = self.conv_policy.out_channels
+        p_hidden = self.conv_policy.out_channels
         p_kernel = self.conv_policy.kernel_size[0]
+        p_out = self.conv_policy_out.out_channels
         print(f"Policy Head (8×8×73 format):")
-        print(f"  Conv2d({self.num_channels}, {p_conv_out}, {p_kernel}x{p_kernel}):".ljust(45) + f"{count_parameters(self.conv_policy):>10,}")
-        print(f"  BatchNorm2d({p_conv_out}):".ljust(45) + f"{count_parameters(self.bn_policy):>10,}")
+        print(f"  Conv2d({self.num_channels}, {p_hidden}, {p_kernel}x{p_kernel}):".ljust(45) + f"{count_parameters(self.conv_policy):>10,}")
+        print(f"  BatchNorm2d({p_hidden}):".ljust(45) + f"{count_parameters(self.bn_policy):>10,}")
+        print(f"  Conv2d({p_hidden}, {p_out}, 1x1):".ljust(45) + f"{count_parameters(self.conv_policy_out):>10,}")
         print(f"  {'Subtotal:'.ljust(45)}{policy_params:>10,}")
         print()
 
