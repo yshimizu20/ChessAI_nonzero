@@ -1,0 +1,239 @@
+"""Play games with a trained ChessModel: model vs model, or human vs model.
+
+Terminal board + PGN export. This is a qualitative play / inspection tool. Each
+side picks moves with one of three engines (--engine, or per-side
+--white-engine / --black-engine): raw policy argmax (default, no search),
+topk-value (1-ply value lookahead), or mcts (AlphaZero-style PUCT search over
+the policy + value heads).
+
+Checkpoints are given by run number (e.g. 100000) or a full .pth path.
+
+Examples:
+    # watch two checkpoints play, save the game
+    python play.py --white 100000 --black 50000 --out game.pgn
+
+    # play against the model as Black
+    python play.py --white 100000 --black human
+
+    # MCTS (White) vs raw policy (Black), same checkpoint
+    python play.py --white 100000 --black 100000 \
+        --white-engine mcts --black-engine policy --sims 200
+
+The written PGN can be pasted into lichess.org/paste for a graphical board.
+"""
+
+import argparse
+import os
+
+import chess
+import chess.pgn
+import torch
+
+from chess_engine.model.model import ChessModel
+from chess_engine.inference import select_policy_move, select_policy_topk_value_move
+from chess_engine.search import select_mcts_move
+
+
+def pick_device():
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    if torch.backends.mps.is_available():
+        return torch.device("mps")
+    return torch.device("cpu")
+
+
+CHECKPOINT_DIR = "checkpoint/saved_models"
+
+
+def resolve_checkpoint(spec):
+    """Accept a bare run number (e.g. '100000') or a full .pth path."""
+    if spec.isdigit():
+        return os.path.join(CHECKPOINT_DIR, f"model_{spec}.pth")
+    return spec
+
+
+def load_model(spec, device):
+    path = resolve_checkpoint(spec)
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"Checkpoint not found: {path}")
+    model = ChessModel(verbose=False)
+    model.load_state_dict(torch.load(path, map_location=device, weights_only=True))
+    model.to(device)
+    model.eval()
+    return model
+
+
+def make_model_player(model, device, engine, temperature, mcts_opts):
+    def get_move(board):
+        if engine == "mcts":
+            return select_mcts_move(
+                model, board, device,
+                num_simulations=mcts_opts["sims"],
+                c_puct=mcts_opts["c_puct"],
+                temperature=temperature,
+                prior_temp=mcts_opts["prior_temp"],
+                dirichlet_eps=mcts_opts["dirichlet_eps"],
+                dirichlet_alpha=mcts_opts["dirichlet_alpha"],
+                generator=mcts_opts["generator"],
+            )
+        if engine == "topk-value":
+            return select_policy_topk_value_move(model, board, device)
+        return select_policy_move(
+            model, board, device, temperature=temperature,
+            generator=mcts_opts["generator"],
+        )
+
+    return get_move
+
+
+def make_human_player():
+    def get_move(board):
+        while True:
+            raw = input("Your move (uci/san, or 'quit'/'resign'): ").strip()
+            if raw in ("quit", "resign"):
+                return raw
+            move = None
+            try:
+                candidate = chess.Move.from_uci(raw)
+                if candidate in board.legal_moves:
+                    move = candidate
+            except ValueError:
+                pass
+            if move is None:
+                try:
+                    move = board.parse_san(raw)
+                except ValueError:
+                    move = None
+            if move is not None and move in board.legal_moves:
+                return move
+            print("  illegal / unparseable move, try again")
+
+    return get_move
+
+
+def render_board(board):
+    """Compact Unicode board: piece glyphs, '·' for empty, rank/file labels."""
+    lines = []
+    for rank in range(7, -1, -1):
+        cells = []
+        for file in range(8):
+            piece = board.piece_at(chess.square(file, rank))
+            cells.append(piece.unicode_symbol() if piece else "·")
+        lines.append(f"{rank + 1}  " + " ".join(cells))
+    lines.append("   " + " ".join("abcdefgh"))
+    return "\n".join(lines)
+
+
+def play_game(white, black, max_plies=400):
+    """Run one game. white/black are callables board -> chess.Move (or the
+    string 'quit'/'resign'). Prints the board after every ply. Returns a
+    chess.pgn.Game with the Result header set.
+    """
+    board = chess.Board()
+    game = chess.pgn.Game()
+    node = game
+    players = {chess.WHITE: white, chess.BLACK: black}
+
+    print(render_board(board), "\n")
+
+    resigned_by = None
+    plies = 0
+    while not board.is_game_over() and plies < max_plies:
+        mover_color = board.turn
+        move = players[mover_color](board)
+        if isinstance(move, str):  # 'quit' / 'resign'
+            resigned_by = mover_color
+            break
+
+        san = board.san(move)
+        node = node.add_variation(move)
+        board.push(move)
+        plies += 1
+
+        label = "White" if mover_color == chess.WHITE else "Black"
+        print(f"{plies}. {label}: {san}")
+        print(render_board(board), "\n")
+
+    if resigned_by is not None:
+        result = "0-1" if resigned_by == chess.WHITE else "1-0"
+    elif board.is_game_over():
+        result = board.result()  # claim_draw defaults to False
+    else:
+        result = "*"  # hit the ply cap -> unfinished
+
+    game.headers["Result"] = result
+    print(f"Result: {result}")
+    return game
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    engines = ["policy", "topk-value", "mcts"]
+    parser.add_argument("--white", required=True, help="run number, checkpoint path, or 'human'")
+    parser.add_argument("--black", required=True, help="run number, checkpoint path, or 'human'")
+    parser.add_argument("--engine", default="policy", choices=engines,
+                        help="default move selection for both sides (default: policy argmax)")
+    parser.add_argument("--white-engine", default=None, choices=engines,
+                        help="override the engine for White (defaults to --engine)")
+    parser.add_argument("--black-engine", default=None, choices=engines,
+                        help="override the engine for Black (defaults to --engine)")
+    parser.add_argument("--temperature", type=float, default=0.0,
+                        help="sampling temperature (0 = deterministic; ignored by topk-value)")
+    parser.add_argument("--sims", type=int, default=100, help="mcts: simulations per move")
+    parser.add_argument("--c-puct", type=float, default=1.5, help="mcts: exploration constant")
+    parser.add_argument("--prior-temp", type=float, default=1.0,
+                        help="mcts: policy-prior temperature (>1 flattens, <1 sharpens)")
+    parser.add_argument("--dirichlet-eps", type=float, default=0.0,
+                        help="mcts: root Dirichlet noise weight (0 = off)")
+    parser.add_argument("--dirichlet-alpha", type=float, default=0.3,
+                        help="mcts: root Dirichlet noise alpha")
+    parser.add_argument("--seed", type=int, default=None,
+                        help="seed for reproducible sampling / root noise")
+    parser.add_argument("--max-plies", type=int, default=400, help="ply cap before result is '*'")
+    parser.add_argument("--out", default=None, help="write the PGN to this file")
+    args = parser.parse_args()
+
+    device = pick_device()
+    print(f"Using device: {device}\n")
+
+    generator = None
+    if args.seed is not None:
+        generator = torch.Generator()
+        generator.manual_seed(args.seed)
+
+    mcts_opts = {
+        "sims": args.sims,
+        "c_puct": args.c_puct,
+        "prior_temp": args.prior_temp,
+        "dirichlet_eps": args.dirichlet_eps,
+        "dirichlet_alpha": args.dirichlet_alpha,
+        "generator": generator,
+    }
+
+    def build(spec, engine):
+        if spec == "human":
+            return make_human_player(), "Human"
+        player = make_model_player(load_model(spec, device), device, engine,
+                                   args.temperature, mcts_opts)
+        return player, f"{spec} [{engine}]"
+
+    white, white_name = build(args.white, args.white_engine or args.engine)
+    black, black_name = build(args.black, args.black_engine or args.engine)
+
+    game = play_game(white, black, max_plies=args.max_plies)
+    game.headers["Event"] = "ChessAI play.py"
+    game.headers["White"] = white_name
+    game.headers["Black"] = black_name
+
+    pgn = str(game)
+    if args.out:
+        with open(args.out, "w") as fp:
+            fp.write(pgn + "\n")
+        print(f"\nSaved PGN -> {args.out}  (paste into lichess.org/paste)")
+    else:
+        print("\n" + pgn)
+        print("\n(paste into lichess.org/paste for a graphical board)")
+
+
+if __name__ == "__main__":
+    main()
