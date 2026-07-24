@@ -45,11 +45,11 @@ max_elements = max_positions * 73 * 8 * 8  # 467,200
 # Toggle: whether to mask illegal moves during training
 # When True, illegal moves are masked before loss computation (more expensive)
 # When False, skip masking for performance (target moves are legal by construction)
-MASK_ILLEGAL_MOVES_TRAINING = True
+MASK_ILLEGAL_MOVES_TRAINING = False
 
 # Step-based scheduling constants
 EVAL_EVERY_STEPS = 100
-SAVE_EVERY_STEPS = 2000
+SAVE_EVERY_STEPS = 5000
 LR_DECAY_EVERY_STEPS = 5000
 WARMUP_STEPS = 1000
 
