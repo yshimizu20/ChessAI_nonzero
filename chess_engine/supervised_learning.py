@@ -1,5 +1,6 @@
 import os
 import json
+import math
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -36,8 +37,8 @@ scaler = GradScaler() if use_scaler else None
 lr = 1e-3
 batch_size = 30
 
-max_positions = 100
-max_elements = max_positions * 73 * 8 * 8  # 467,200
+max_positions = 25
+max_elements = max_positions * 73 * 8 * 8  # 116,800
 
 # # Logit L2 regularization to prevent logit drift
 # LOGIT_REG_SCALE = 0.05
@@ -67,6 +68,36 @@ testing_iterator = TestLoader("data/validation/lichess_elite_2020-06.pgn")
 # weights land in checkpoint/ while the optimizer state goes to error_checkpoint/,
 # and a later plain run pairs new weights with a stale optimizer.
 saved_models_dir = os.path.join(os.path.dirname(cluster.checkpoint_file) or ".", "saved_models")
+
+
+def quantile_subsample(flat):
+    """
+    Return ~max_elements values spread across `flat`, for torch.quantile.
+
+    quantile() sorts its input and rejects tensors above 2**24 elements, so the
+    percentiles run on a subsample. A prefix slice would have sampled only the
+    first max_positions positions, and positions arrive in game order, so that
+    was consecutive plies of a single game rather than the batch. Striding
+    instead spans the whole tensor at the same cost (the slice is a view).
+
+    The stride is kept coprime with 4672 (73 planes x 64 squares, one position's
+    worth of logits) so successive positions contribute different (plane, square)
+    slots; a stride sharing a factor with 4672 would sample the same slots from
+    every position and miss the rest entirely.
+
+    Args:
+        flat: 1-D float tensor of logits
+
+    Returns:
+        flat itself when it is already small enough, else a strided subsample
+    """
+    if flat.numel() <= max_elements:
+        return flat
+
+    stride = max(1, flat.numel() // max_elements)
+    while math.gcd(stride, 73 * 64) != 1:
+        stride += 1
+    return flat[::stride].contiguous()
 
 
 def masked_label_smoothing_loss(logits, targets, legal_masks=None, smoothing=LABEL_SMOOTHING):
@@ -354,9 +385,17 @@ def train(
             policy_min = policy.min().item()
             policy_max = policy.max().item()
             policy_mean = policy.mean().item()
-            policy_p10 = torch.quantile(policy.float(), 0.1).item()
-            policy_median = torch.quantile(policy.float(), 0.50).item()
-            policy_p90 = torch.quantile(policy.float(), 0.90).item()
+            # Subsample before quantile, same as the test path below. quantile()
+            # sorts its input, so running it on the full (batch, 73, 8, 8) tensor
+            # cost 79 ms of a 174 ms step (measured, batch=2460) -- more than the
+            # forward+backward pass, for three numbers that only reach the log.
+            # 116,800 samples pin the percentiles to ~2 decimals. Also keeps us
+            # under quantile()'s 2**24-element input limit, which a larger batch
+            # would otherwise cross.
+            policy_flat = quantile_subsample(policy.detach().float().reshape(-1))
+            policy_p10 = torch.quantile(policy_flat, 0.1).item()
+            policy_median = torch.quantile(policy_flat, 0.50).item()
+            policy_p90 = torch.quantile(policy_flat, 0.90).item()
             value_min = value.min().item()
             value_max = value.max().item()
             value_mean = value.mean().item()
@@ -587,11 +626,7 @@ def train(
                     test_policy_max = policy_test.max().item()
 
                     # Flatten 4D policy tensor and sample for quantile computation (tensor may be too large)
-                    policy_flat = policy_test.reshape(-1)
-                    if policy_flat.numel() > max_elements:
-                        policy_sample = policy_flat[:max_elements]
-                    else:
-                        policy_sample = policy_flat
+                    policy_sample = quantile_subsample(policy_test.reshape(-1))
                     test_policy_p10 = torch.quantile(policy_sample.float(), 0.10).item()
                     test_policy_median = torch.quantile(policy_sample.float(), 0.50).item()
                     test_policy_p90 = torch.quantile(policy_sample.float(), 0.90).item()
