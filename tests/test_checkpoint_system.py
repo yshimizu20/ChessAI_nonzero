@@ -125,3 +125,104 @@ finally:
     if os.path.exists(test_checkpoint_file):
         os.remove(test_checkpoint_file)
         print(f"\nCleaned up test file: {test_checkpoint_file}")
+
+
+# --- H6: every checkpoint artifact must land in one resolved directory --------
+#
+# These are real pytest assertions, unlike the print-only smoke checks above.
+# DataLoaderCluster.__init__ globs data/training, which does not exist on CI, so
+# the cluster is built without __init__ exactly as tests/test_dataloader_eof.py
+# does.
+
+from pathlib import Path
+
+import pytest
+
+from chess_engine.utils.dataloader import DataLoader
+
+
+def _cluster_writing_to(directory, pgn_path):
+    cluster = DataLoaderCluster.__new__(DataLoaderCluster)
+    cluster.training_mode = True
+    cluster.loaders = [DataLoader(str(pgn_path), training_mode=True)]
+    cluster.idx = 0
+    cluster._buf = ([], [], [], [])
+    cluster._empty_refills = 0
+    cluster.checkpoint_file = os.path.join(str(directory), "pgn_checkpoint.log")
+    return cluster
+
+
+def test_save_checkpoint_writes_every_artifact_to_the_resolved_dir(tmp_path, monkeypatch):
+    """
+    H6: optimizer/scheduler/scaler state must follow pgn_checkpoint.log's directory.
+
+    Previously these were hardcoded to 'checkpoint/', so an --err-checkpoint run
+    read its state from error_checkpoint/ but wrote it back to checkpoint/,
+    silently overwriting the main run's optimizer.
+
+    chdir into tmp_path first. The regression this guards against writes to a
+    cwd-relative 'checkpoint/optimizer.pth', so running from the repo root would
+    make the test destroy the real training checkpoint before failing. The decoy
+    directory below also gives the leak assertion something to detect on a fresh
+    clone, where the real checkpoint/ (gitignored) does not exist at all.
+    """
+    monkeypatch.chdir(tmp_path)
+    decoy = tmp_path / "checkpoint"
+    decoy.mkdir()
+
+    pgn = tmp_path / "tiny.pgn"
+    pgn.write_text('[Result "1-0"]\n\n1. e4 1-0\n\n')
+    target = tmp_path / "error_checkpoint"
+    target.mkdir()
+
+    model = torch.nn.Linear(4, 4)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+    scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=10)
+
+    cluster = _cluster_writing_to(target, pgn)
+    cluster.save_checkpoint(optimizer=optimizer, scheduler=scheduler, step=42)
+    cluster.loaders[0].fp.close()
+
+    landed = set(os.listdir(target))
+    assert {"pgn_checkpoint.log", "optimizer.pth", "scheduler.pth"} <= landed, landed
+
+    # Nothing may leak into the default directory.
+    leaked = sorted(os.listdir(decoy))
+    assert leaked == [], f"leaked into checkpoint/: {leaked}"
+
+
+def test_save_checkpoint_creates_a_missing_target_dir(tmp_path):
+    """The resolved directory is created rather than assumed to exist."""
+    pgn = tmp_path / "tiny.pgn"
+    pgn.write_text('[Result "1-0"]\n\n1. e4 1-0\n\n')
+    target = tmp_path / "not_created_yet"          # deliberately absent
+
+    cluster = _cluster_writing_to(target, pgn)
+    cluster.save_checkpoint(step=1)
+    cluster.loaders[0].fp.close()
+
+    assert (target / "pgn_checkpoint.log").exists()
+
+
+def test_model_save_path_is_not_hardcoded():
+    """
+    H6, train-loop half: the periodic model save must use the resolved directory.
+
+    Asserted against the source because importing supervised_learning builds a
+    DataLoaderCluster and a TestLoader, both of which need data/ that CI lacks.
+    """
+    src = (Path(__file__).parent.parent / "chess_engine" / "supervised_learning.py").read_text()
+
+    assert 'f"checkpoint/saved_models/model_' not in src, \
+        "periodic model save is hardcoded to checkpoint/ again"
+    assert "saved_models_dir" in src, "resolved model-save directory is missing"
+    assert "os.path.join(saved_models_dir" in src, \
+        "model save does not join the resolved directory"
+
+    # The assertions above only pin the variable name and the join, so assigning
+    # saved_models_dir = "checkpoint/saved_models" would reintroduce the bug and
+    # still pass. Pin the derivation itself, and the absence of the literal.
+    assert "os.path.dirname(cluster.checkpoint_file)" in src, \
+        "saved_models_dir is no longer derived from the cluster's checkpoint file"
+    for literal in ('"checkpoint/saved_models"', "'checkpoint/saved_models'"):
+        assert literal not in src, f"model-save directory hardcoded as {literal}"

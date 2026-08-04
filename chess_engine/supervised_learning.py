@@ -61,6 +61,13 @@ LABEL_SMOOTHING = 0.1
 cluster = DataLoaderCluster(training_mode=not MASK_ILLEGAL_MOVES_TRAINING)
 testing_iterator = TestLoader("data/validation/lichess_elite_2020-06.pgn")
 
+# Where periodic model saves go. Derived from the cluster's checkpoint file so an
+# --err-checkpoint run keeps weights, optimizer state and the PGN cursor in one
+# directory; run.py reads the weights back from the same place. Without this the
+# weights land in checkpoint/ while the optimizer state goes to error_checkpoint/,
+# and a later plain run pairs new weights with a stale optimizer.
+saved_models_dir = os.path.join(os.path.dirname(cluster.checkpoint_file) or ".", "saved_models")
+
 
 def masked_label_smoothing_loss(logits, targets, legal_masks=None, smoothing=LABEL_SMOOTHING):
     """
@@ -637,7 +644,8 @@ def train(
 
         # save model
         if (step + 1) % SAVE_EVERY_STEPS == 0:
-            torch.save(model.state_dict(), f"checkpoint/saved_models/model_{step + 1}.pth")
+            os.makedirs(saved_models_dir, exist_ok=True)
+            torch.save(model.state_dict(), os.path.join(saved_models_dir, f"model_{step + 1}.pth"))
             # Save checkpoint with full training state
             cluster.save_checkpoint(optimizer=optimizer, scheduler=scheduler, scaler=scaler, step=step + 1)
 

@@ -8,7 +8,7 @@ Verified issue backlog for ChessAI_nonzero, written so multiple agents can work 
 2. **Lanes are the unit of parallelism.** Issues in the same lane touch the same files: one agent per lane at a time. Issues in different lanes are safe to run concurrently.
 3. **One branch per issue** (or per lane if the agent takes a whole lane). Branch name: `fix/<issue-id>-short-slug`.
 4. **Retrain-coupled issues (marked RT)** invalidate existing checkpoints. They should be merged to a shared `retrain` integration branch and a single retrain run started only when all claimed RT issues have landed. Do not retrain per-issue.
-5. **Done means verified.** Each issue lists acceptance criteria. Check them, then set `Status` to `DONE` with a one-line note (commit hash + how verified).
+5. **Done means verified.** Each issue lists acceptance criteria. Check them, then record completion the way the four finished issues below already do: drop the row from the status board and replace the issue section with a one-line parenthetical in its lane, naming what landed and how it was verified. (This describes existing practice; earlier wording said to set `Status` to `DONE`, which no completed issue actually used.) A partially landed issue stays `OPEN` with a note scoping the remainder, so rule 1 still permits an agent to pick up the rest.
 6. Existing tests must stay green: `pytest -v` (CI runs py3.9/3.10/3.11). New behavior needs new tests where a test is listed in the acceptance criteria.
 
 ## Status board
@@ -19,7 +19,6 @@ Verified issue backlog for ChessAI_nonzero, written so multiple agents can work 
 | T11 | Add halfmove/repetition state planes    | Med      | B    | RT  | OPEN   |       |
 | T4  | Scale up model capacity                 | High     | C    | RT  | OPEN   |       |
 | T5  | Shuffle buffer + true position batches  | High     | D    | RT  | OPEN   |       |
-| H6  | Checkpoint dir split-brain (err resume) | High     | D    |     | OPEN   |       |
 | T9  | Real LR decay schedule                  | Med      | E    | RT  | OPEN   |       |
 | H13 | Eval metrics: CE-comparable loss, better set | Low | E    |     | OPEN   |       |
 | H10 | Fix or quarantine self_play.py          | Med      | F    |     | OPEN   |       |
@@ -87,12 +86,9 @@ Verified NON-issues (do not "fix" these): tanh+MSE value training (standard Alph
 - **Fix:** decouple ingestion from batching. Maintain a position-level shuffle buffer (e.g. 50k-100k positions): refill by reading games, `random.shuffle`, then emit fixed-size position batches (e.g. 1024) per optimizer step. Keep byte-position checkpointing semantics (buffer contents may be lost on resume; that is acceptable, note it in the checkpoint log).
 - **Acceptance:** unit test: two consecutive emitted batches contain positions from many distinct games (not one contiguous game block); training step count semantics documented (positions/step now fixed); 200-step smoke run trains stably.
 
-(H12, fix EOF/wrap detection heuristic, was completed and verified 2026-07-22: `createData` gained `return_stats=True` returning `(games_read, eof)` with the default 4-tuple path unchanged (backward compatible, all existing callers untouched); `DataLoader`/`DataLoaderCluster` now wrap and advance files on true EOF (`read_game()==None`) with exact `game_count`, never on short position counts from dropped games; `tests/test_dataloader_eof.py` 5/5, full suite 90 green.)
+(H6, checkpoint dir split-brain on error resume, was completed and verified 2026-07-24: every artifact now resolves through one directory — `save_checkpoint` derives `ckpt_dir` from `self.checkpoint_file` for `optimizer/scheduler/scaler.pth` and for `os.makedirs`, and the periodic model save uses `saved_models_dir` derived the same way (`supervised_learning.py:83`, applied at the periodic save in the train loop); with `CHESS_CHECKPOINT_DIR` unset both resolve to `checkpoint/` exactly as before, and `run.py` reads weights back from the same place it wrote them. Acceptance added to `tests/test_checkpoint_system.py` as three real assertions — artifacts land together, a missing target dir is created, and the model-save path is not hardcoded — verified to fail against the pre-fix hardcoding; full suite 100 green.)
 
-### H6. Checkpoint dir split-brain on error resume
-- **Problem:** With `run.py --err-checkpoint` (env `CHESS_CHECKPOINT_DIR=error_checkpoint`), subsequent periodic saves scatter: model weights to `checkpoint/saved_models/` (`supervised_learning.py:626-630`), optimizer/scheduler/scaler to hardcoded `checkpoint/` (`dataloader.py:169-175`), but PGN metadata to `error_checkpoint/` (via `self.checkpoint_file`). Next normal resume mixes new weights with a stale PGN cursor.
-- **Fix:** route ALL save paths through one resolved checkpoint dir (the env var with `checkpoint` default): `save_checkpoint` paths, `os.makedirs`, and the model-save path in the train loop (coordinate with Lane E if active, this line sits in the train loop).
-- **Acceptance:** extend `tests/test_checkpoint_system.py`: with `CHESS_CHECKPOINT_DIR` set to a tmp dir, every artifact (model, optimizer, scheduler, pgn log) lands in that dir.
+(H12, fix EOF/wrap detection heuristic, was completed and verified 2026-07-22: `createData` gained `return_stats=True` returning `(games_read, eof)` with the default 4-tuple path unchanged (backward compatible, all existing callers untouched); `DataLoader`/`DataLoaderCluster` now wrap and advance files on true EOF (`read_game()==None`) with exact `game_count`, never on short position counts from dropped games; `tests/test_dataloader_eof.py` 5/5, full suite 90 green.)
 
 ---
 

@@ -146,9 +146,12 @@ class DataLoaderCluster:
     def save_checkpoint(self, optimizer=None, scheduler=None, scaler=None, step=None):
         """Save the current PGN file index, position, game count, and training state to checkpoint file."""
         try:
-            # Ensure checkpoint directory exists
-            os.makedirs("checkpoint", exist_ok=True)
-            
+            # Ensure checkpoint directory exists. Derived from checkpoint_file so a
+            # CHESS_CHECKPOINT_DIR run writes its .pth files next to its own
+            # pgn_checkpoint.log, the same directory _load_checkpoint reads them from.
+            ckpt_dir = os.path.dirname(self.checkpoint_file) or "."
+            os.makedirs(ckpt_dir, exist_ok=True)
+
             loader = self.loaders[self.idx]
             filename = loader.filename
             position = loader.get_position()
@@ -174,11 +177,11 @@ class DataLoaderCluster:
             
             # Save training state dictionaries as separate binary .pth files
             if optimizer is not None:
-                torch.save(optimizer.state_dict(), 'checkpoint/optimizer.pth')
+                torch.save(optimizer.state_dict(), os.path.join(ckpt_dir, 'optimizer.pth'))
             if scheduler is not None:
-                torch.save(scheduler.state_dict(), 'checkpoint/scheduler.pth')
+                torch.save(scheduler.state_dict(), os.path.join(ckpt_dir, 'scheduler.pth'))
             if scaler is not None:
-                torch.save(scaler.state_dict(), 'checkpoint/scaler.pth')
+                torch.save(scaler.state_dict(), os.path.join(ckpt_dir, 'scaler.pth'))
             
             print(f"Checkpoint saved: PGN file index {self.idx} ({filename}), position {position}, game ~{game_count}")
         except Exception as e:
