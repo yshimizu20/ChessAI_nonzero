@@ -22,7 +22,7 @@ class ChessModel(nn.Module):
         is always represented from their perspective (as if playing from the
         bottom of the board). This eliminates color asymmetry in the training data.
 
-        Default configuration: ~611K parameters (4 blocks, 64 channels)
+        Default configuration: ~384K parameters (4 blocks, 64 channels)
         """
         super(ChessModel, self).__init__()
         self.num_blocks = num_blocks
