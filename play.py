@@ -32,6 +32,7 @@ import torch
 from chess_engine.model.model import ChessModel
 from chess_engine.inference import select_policy_move, select_policy_topk_value_move
 from chess_engine.search import select_mcts_move
+from chess_engine.utils import run_config
 
 
 def pick_device():
@@ -42,7 +43,9 @@ def pick_device():
     return torch.device("cpu")
 
 
-CHECKPOINT_DIR = "checkpoint/saved_models"
+# Bare run numbers resolve against one run's saved models. Defaults to the
+# 'default' run; set CHESS_RUN=10m to point the same run numbers at that run.
+CHECKPOINT_DIR = run_config.saved_models_dir()
 
 
 def resolve_checkpoint(spec):

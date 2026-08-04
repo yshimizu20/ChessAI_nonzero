@@ -254,13 +254,67 @@ def create_legal_mask(board):
     return mask
 
 
-def createData(fp, n_data=200, gamma=1.0, training_mode=True, return_stats=False):
+def time_control_base_seconds(time_control):
+    """
+    Base clock in seconds from a PGN TimeControl header, or None if unparseable.
+
+    Lichess emits "base+increment" ("300+3"), or "-" for correspondence and
+    unlimited games. Only the base is read: the increment's contribution depends
+    on how long the game runs, so including it would make the same nominal time
+    control fall on either side of a threshold.
+
+    PGN also permits multi-stage controls ("40/7200:3600"), which return None
+    here and are therefore rejected by the filter. Lichess does not emit them
+    (0 of 335,231 games in 2022-06 failed to parse), so this costs nothing on
+    this corpus; a corpus that used them would need real parsing.
+    """
+    if not time_control:
+        return None
+    base = time_control.split("+", 1)[0].strip()
+    try:
+        return int(base)
+    except ValueError:
+        return None
+
+
+# Lichess assigns a game's category from its estimated duration, base + 40 *
+# increment: blitz below 480s, rapid below 1500s, classical at or above it. So
+# "rapid or slower" is a 480s estimated floor, which is why the fallback below
+# cannot stand in for a base-clock floor above that number.
+RAPID_MIN_ESTIMATED_SECONDS = 480
+
+
+def event_is_rapid_or_slower(event):
+    """
+    True if a PGN Event name marks a rapid or classical game.
+
+    Fallback for games with no TimeControl header. The 2023-02 to 2024-01 files
+    of this corpus come from a different export that omits it entirely (0 of
+    267,507 games in 2023-02 carry one) and records no clock comments either, so
+    the base clock is unrecoverable and the category name is all that is left.
+
+    Read from Event rather than EventType because that export omits EventType on
+    classical games specifically (438 of 267,507 in 2023-02, all of them
+    classical), while Event is present on every game: "Rated Rapid game",
+    "Rated Blitz tournament <id>".
+
+    Matched on whole tokens, not substrings, so a tournament id that happens to
+    contain "rapid" cannot promote a blitz game.
+    """
+    if not event:
+        return False
+    return not {"rapid", "classical"}.isdisjoint(event.lower().split())
+
+
+def createData(fp, n_data=200, gamma=1.0, training_mode=True, return_stats=False,
+               min_positions=None, min_tc_seconds=None):
     """
     Create training data from PGN games.
 
     Args:
         fp: File pointer to the PGN file
-        n_data: Number of games to process
+        n_data: Maximum number of games to process. When min_positions is set this
+                is only a safety cap; reading normally stops earlier.
         gamma: Value-target discount factor. Default 1.0 uses the raw final
                outcome z = side_to_move * result (+1 win / 0 draw / -1 loss),
                the AlphaZero convention: every position of a decisive game gets
@@ -274,6 +328,25 @@ def createData(fp, n_data=200, gamma=1.0, training_mode=True, return_stats=False
         return_stats: If True, additionally return (games_read, eof) so callers
                       can detect end-of-file exactly instead of guessing from the
                       returned position count.
+        min_positions: Stop as soon as at least this many positions exist, instead
+                       of always consuming n_data games. A floor, not a ceiling:
+                       games are indivisible here (a game that fails to encode is
+                       dropped whole), so the result overshoots by up to the last
+                       game's length, and hitting eof or the n_data cap can still
+                       return fewer. None reads n_data games as before. Stopping
+                       early is NOT end-of-file: eof still means read_game()
+                       returned None.
+        min_tc_seconds: Skip games whose TimeControl base clock is below this
+                        many seconds. None (default) keeps every game. Skipped
+                        games are still consumed from fp and still counted in
+                        games_read, so the file cursor and game_count stay
+                        truthful about how far through the file we are.
+                        Games with no TimeControl header at all fall back to the
+                        Event category (see event_is_rapid_or_slower), which is a
+                        480s estimated floor rather than a base-clock floor, so
+                        it keeps a slightly different population: no 5+0 games,
+                        and a few low-base high-increment ones (0.8% of keepers,
+                        e.g. 0+12). Files that do carry TimeControl are unaffected.
 
     Returns:
         X: List of state tensors (21 x 8 x 8)
@@ -292,9 +365,48 @@ def createData(fp, n_data=200, gamma=1.0, training_mode=True, return_stats=False
     games_with_keyerror = 0
     moves_not_in_dict = defaultdict(int)  # Track which moves cause KeyErrors
     games_read = 0  # Games actually consumed from fp (read_game returned a game)
+    games_filtered_time_control = 0  # Consumed but skipped by min_tc_seconds
+    games_kept_by_event = 0  # Kept via the Event fallback (no TimeControl header)
     eof = False     # True iff read_game() returned None (genuine end-of-file)
 
     for i in range(n_data):
+        if min_tc_seconds is not None:
+            # Probe the headers before parsing the moves. read_headers consumes
+            # the whole game and leaves fp exactly where read_game would (checked
+            # over 500 games), so a rejected game costs only the header scan and
+            # we seek back to re-read the ones we keep. At the 5-minute floor
+            # ~91% of games are rejected, which measured 10.3x faster than
+            # parsing every game and discarding it afterwards (3000 games:
+            # 2.16s -> 0.21s).
+            game_offset = fp.tell()
+            headers = chess.pgn.read_headers(fp)
+            if headers is None:
+                eof = True
+                break
+            tc_header = headers.get("TimeControl")
+            if tc_header is None:
+                # No clock recorded at all: fall back to the category name. Only
+                # valid up to the rapid boundary -- above it, "rapid" does not
+                # prove the game met the floor, so nothing can be kept.
+                keep = (
+                    min_tc_seconds <= RAPID_MIN_ESTIMATED_SECONDS
+                    and event_is_rapid_or_slower(headers.get("Event"))
+                )
+                games_kept_by_event += keep
+            else:
+                base_seconds = time_control_base_seconds(tc_header)
+                # An unparseable header ("-", i.e. correspondence/unlimited) is
+                # rejected rather than kept: those games are a different regime
+                # from the over-the-board clocks this filter is selecting for.
+                # Distinct from a missing header, which is a whole export lacking
+                # the field rather than one game declaring an unusual control.
+                keep = base_seconds is not None and base_seconds >= min_tc_seconds
+            if not keep:
+                games_read += 1
+                games_filtered_time_control += 1
+                continue
+            fp.seek(game_offset)
+
         game = chess.pgn.read_game(fp)
         if game is None:
             eof = True
@@ -399,12 +511,26 @@ def createData(fp, n_data=200, gamma=1.0, training_mode=True, return_stats=False
                 del legal_masks[game_start_idx:]
             games_with_keyerror += 1
 
+        # Enough positions for the caller: stop without consuming further games.
+        # Checked after the drop handling above so a game that was just discarded
+        # cannot count toward the total.
+        if min_positions is not None and len(X) >= min_positions:
+            break
+
     # Log statistics
     total_positions = len(X) + positions_dropped_keyerror
     if total_games_processed > 0 or games_with_invalid_result > 0:
         logger.info(
             f"Data loading stats: processed {total_games_processed} games, "
             f"skipped {games_with_invalid_result} games with invalid result"
+        )
+
+    if games_filtered_time_control > 0:
+        logger.info(
+            f"Time-control filter (>= {min_tc_seconds}s base): skipped "
+            f"{games_filtered_time_control} of {games_read} games read"
+            + (f", kept {games_kept_by_event} via Event category (no TimeControl "
+               f"header)" if games_kept_by_event else "")
         )
 
     if positions_dropped_keyerror > 0:

@@ -91,7 +91,7 @@ The policy target space. `get_73_plane_move_encoding(move) -> (from_square 0-63,
 
 - **Device:** CUDA → MPS → CPU auto-select. `GradScaler` (mixed precision) only on CUDA.
 - **Optimizer:** `AdamW(lr=1e-3, weight_decay=1e-4)`. **Scheduler:** `StepLR(step_size=5000, gamma=0.99)`. Manual **LR warmup** over first `WARMUP_STEPS=1000`.
-- **Batch size:** 30 (`batch_size`). Data pulled from `DataLoaderCluster.get_data`.
+- **Batch size:** 1280 **positions** (`batch_size`), pulled from `DataLoaderCluster.get_data`, which buffers the overshoot so every batch has the same shape. Was 30 *games* (~2,000-2,900 positions, a different shape almost every step), which made the MPS caching allocator reserve unboundedly. Positions are still emitted in file order — no shuffle (see T5 in `ISSUES.md`).
 - **Losses:**
   - Policy: `masked_label_smoothing_loss` — flattens `(B,73,8,8)` → `(B,4672)`, cross-entropy on flat target `from_square*73 + plane`, label smoothing `0.1` spread over **legal moves only**, illegal moves masked to `-inf`.
   - Value: `MSELoss` vs `win`. Trained with `apply_tanh=True`.

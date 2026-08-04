@@ -13,7 +13,8 @@ import sys
 from collections import deque
 
 from chess_engine.model.model import ChessModel
-from chess_engine.utils.dataloader import DataLoaderCluster, TestLoader
+from chess_engine.utils import run_config
+from chess_engine.utils.dataloader import RUN_NAME, DataLoaderCluster, TestLoader
 from chess_engine.utils.debug_visualization import (
     decode_uci_move,
     decanon_move,
@@ -35,7 +36,20 @@ use_scaler = device.type == "cuda"
 scaler = GradScaler() if use_scaler else None
 
 lr = 1e-3
-batch_size = 30
+
+# Positions per optimizer step. This value used to reach DataLoaderCluster as a
+# *game* count, which made the batch a different size almost every step and forced
+# the MPS caching allocator to reserve new blocks instead of reusing them. 2560 is
+# roughly the mean of the old variable batch (measured 2552 over 120 steps, range
+# 2008-2925), so dynamics carry over from existing checkpoints; lowering it is a
+# separate training decision.
+#
+# Halved from 2560 to trade gradient precision for optimizer updates: GPU
+# throughput is flat at ~27-30k positions/sec regardless of batch, so a smaller
+# batch buys proportionally more updates per hour at the same positions/hour.
+# Provisional -- revert to 2560 if the loss curve degrades. NOTE: lr below has
+# not been rescaled for the smaller batch.
+batch_size = 1280
 
 max_positions = 25
 max_elements = max_positions * 73 * 8 * 8  # 116,800
@@ -59,6 +73,10 @@ PRINT_MAX_LOGITS = False
 LABEL_SMOOTHING = 0.1
 
 # When MASK_ILLEGAL_MOVES_TRAINING=True, we need training_mode=False to generate legal masks
+# RUN_NAME is imported, not re-resolved: dataloader froze it at its own import,
+# and the cluster below is built from that same frozen value. Re-reading CHESS_RUN
+# here would let a process that changed the variable between the two imports write
+# its logs and error dumps to one run while the cluster feeds it another run's data.
 cluster = DataLoaderCluster(training_mode=not MASK_ILLEGAL_MOVES_TRAINING)
 testing_iterator = TestLoader("data/validation/lichess_elite_2020-06.pgn")
 
@@ -239,7 +257,7 @@ def print_profile_stats(profiler, output_file="profile_results.txt"):
     print("=" * 80 + "\n")
 
 
-def profile_training(start_step=0, profile_steps=20, model_path=None, output_file="profile_results.txt"):
+def profile_training(start_step=0, profile_steps=20, model_path=None, output_file=None):
     """
     Run training with cProfile enabled for performance analysis.
 
@@ -247,8 +265,12 @@ def profile_training(start_step=0, profile_steps=20, model_path=None, output_fil
         start_step: Starting step number
         profile_steps: Number of steps to profile
         model_path: Path to pre-trained model (optional)
-        output_file: Where to save profiling results
+        output_file: Where to save profiling results. Defaults to this run's
+                     directory, so profiling both runs does not overwrite one result.
     """
+    if output_file is None:
+        output_file = run_config.log_path("profile_results.txt", RUN_NAME)
+
     print(f"Starting profiling for {profile_steps} steps...")
     print("This will help identify performance bottlenecks.\n")
 
@@ -272,11 +294,11 @@ def profile_training(start_step=0, profile_steps=20, model_path=None, output_fil
 
 def _save_error_checkpoint(model, optimizer, scheduler, scaler, cluster, step):
     """
-    Save a full training snapshot to error_checkpoint/ when a numerical error occurs.
-    Mirrors the structure of checkpoint/ exactly so training can be resumed from here.
-    Directory is created if it does not exist.
+    Save a full training snapshot to this run's error_checkpoint/ when a numerical
+    error occurs. Mirrors the structure of the run's checkpoint/ exactly so training
+    can be resumed from here. Directory is created if it does not exist.
     """
-    error_dir = "error_checkpoint"
+    error_dir = run_config.error_checkpoint_dir(RUN_NAME)
     error_models_dir = os.path.join(error_dir, "saved_models")
     os.makedirs(error_models_dir, exist_ok=True)
 
@@ -318,7 +340,9 @@ def train(
         model.load_state_dict(torch.load(model_path, weights_only=True))
     model.to(device)
 
-    log_path = f"log_{start_step}.txt"
+    # Per-run log. Two runs forked from the same checkpoint share a start_step,
+    # so at the repo root they would interleave into one unparseable file.
+    log_path = run_config.log_path(f"log_{start_step}.txt", RUN_NAME)
 
     policy_criterion = nn.CrossEntropyLoss()
     value_criterion = nn.MSELoss()
@@ -385,6 +409,7 @@ def train(
             policy_min = policy.min().item()
             policy_max = policy.max().item()
             policy_mean = policy.mean().item()
+
             # Subsample before quantile, same as the test path below. quantile()
             # sorts its input, so running it on the full (batch, 73, 8, 8) tensor
             # cost 79 ms of a 174 ms step (measured, batch=2460) -- more than the

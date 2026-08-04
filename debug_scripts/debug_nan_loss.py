@@ -25,9 +25,10 @@ from chess_engine.model.model import ChessModel
 from chess_engine.utils.state import createData
 from chess_engine.supervised_learning import masked_label_smoothing_loss
 from chess_engine.utils.debug_visualization import reconstruct_board_from_state
+from chess_engine.utils import run_config
 
 DEBUG_PGN = "debug.pgn"
-MODEL_DIR = "checkpoint/saved_models"
+MODEL_DIR = run_config.saved_models_dir()
 device = torch.device("cpu")  # CPU: avoids MPS float16 masking the NaN
 
 

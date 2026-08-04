@@ -7,6 +7,35 @@ import chess.pgn
 import io
 
 
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers",
+        "real_run_logs: test asserts on run_config.log_path itself; do not redirect it",
+    )
+
+
+@pytest.fixture(autouse=True)
+def isolate_run_logs(request, tmp_path, monkeypatch):
+    """Keep every test's log writes out of the repo's runs/ directory.
+
+    Tests that drive a DataLoaderCluster over temporary PGNs hit EOF, which
+    appends a corpus-progress marker to the active run's log. Unredirected, the
+    real run's runs/default/log_training.txt collects a line of pytest tmpdir
+    noise per test per run, interleaved with its genuine markers.
+    """
+    if "real_run_logs" in request.keywords:
+        return
+
+    from chess_engine.utils import run_config
+
+    def _tmp_log_path(filename, name=None):
+        directory = tmp_path / "runs" / (name or "default")
+        directory.mkdir(parents=True, exist_ok=True)
+        return str(directory / filename)
+
+    monkeypatch.setattr(run_config, "log_path", _tmp_log_path)
+
+
 @pytest.fixture(params=[0.99, 0.95, 1.0])
 def gamma_values(request):
     """Parameterized fixture with different gamma values for testing."""
