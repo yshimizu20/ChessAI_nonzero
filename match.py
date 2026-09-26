@@ -14,6 +14,12 @@ Examples:
 
     # tiny model -> CPU is faster than MPS; parallelize only for many games
     python match.py --model-a 100000 --model-b 50000 --games 500 --workers 8
+
+    # same trunk both sides, A's leaves scored by a separate value net, and
+    # each side searching at its own c_puct
+    python match.py --model-a 100000 --model-b 100000 \
+        --value-model-a runs/10m/value_net/model_225000_vnet_fb2.pth \
+        --engine mcts --c-puct-a 0.5 --c-puct-b 1.5 --games 500
 """
 
 import argparse
@@ -45,8 +51,13 @@ def random_opening(seed, n_plies):
     return moves
 
 
-def select_move(model, board, device, engine, temperature, mcts_opts):
-    """Dispatch a move to the chosen engine (mirrors play.py)."""
+def select_move(model, board, device, engine, temperature, mcts_opts,
+                value_model=None):
+    """Dispatch a move to the chosen engine (mirrors play.py).
+
+    `value_model` (mcts only) scores leaves from a separate network, so priors
+    and values can come from different checkpoints with different trunks.
+    """
     if engine == "mcts":
         return select_mcts_move(
             model, board, device,
@@ -54,6 +65,7 @@ def select_move(model, board, device, engine, temperature, mcts_opts):
             temperature=temperature, prior_temp=mcts_opts["prior_temp"],
             dirichlet_eps=mcts_opts["dirichlet_eps"],
             dirichlet_alpha=mcts_opts["dirichlet_alpha"],
+            value_model=value_model,
         )
     if engine == "topk-value":
         return select_policy_topk_value_move(model, board, device)
@@ -61,8 +73,12 @@ def select_move(model, board, device, engine, temperature, mcts_opts):
 
 
 def play_game(model_white, model_black, device, opening, max_plies,
-              white_engine, black_engine, temperature, mcts_opts):
+              white_engine, black_engine, temperature, mcts_opts,
+              value_white=None, value_black=None, mcts_opts_black=None):
     """Play one game from an opening line. Returns (result_str, total_plies).
+
+    `mcts_opts` applies to White; `mcts_opts_black` (default: the same dict)
+    applies to Black, so the two sides can search with different settings.
 
     The engine follows the model: each side uses whichever engine its model was
     assigned, regardless of color.
@@ -71,12 +87,16 @@ def play_game(model_white, model_black, device, opening, max_plies,
     for move in opening:
         board.push(move)
 
+    if mcts_opts_black is None:
+        mcts_opts_black = mcts_opts
     plies = len(opening)
     while not board.is_game_over() and plies < max_plies:
         if board.turn == chess.WHITE:
-            move = select_move(model_white, board, device, white_engine, temperature, mcts_opts)
+            move = select_move(model_white, board, device, white_engine,
+                               temperature, mcts_opts, value_white)
         else:
-            move = select_move(model_black, board, device, black_engine, temperature, mcts_opts)
+            move = select_move(model_black, board, device, black_engine,
+                               temperature, mcts_opts_black, value_black)
         board.push(move)
         plies += 1
 
@@ -100,19 +120,23 @@ _CFG = {}
 
 
 def _init_worker(path_a, path_b, device_str, max_plies, engine_a, engine_b,
-                 temperature, open_plies, mcts_opts):
+                 temperature, open_plies, mcts_opts, value_path_a=None,
+                 value_path_b=None, mcts_opts_b=None):
     torch.set_num_threads(1)
     device = torch.device(device_str)
     _CFG.update(
         device=device,
         model_a=load_model(path_a, device),
         model_b=load_model(path_b, device),
+        value_a=load_model(value_path_a, device) if value_path_a else None,
+        value_b=load_model(value_path_b, device) if value_path_b else None,
         max_plies=max_plies,
         engine_a=engine_a,
         engine_b=engine_b,
         temperature=temperature,
         open_plies=open_plies,
-        mcts_opts=mcts_opts,
+        mcts_opts_a=mcts_opts,
+        mcts_opts_b=mcts_opts if mcts_opts_b is None else mcts_opts_b,
     )
 
 
@@ -120,14 +144,19 @@ def _play_job(job):
     game_idx, a_is_white, pair_seed = job
     opening = random_opening(pair_seed, _CFG["open_plies"])
     if a_is_white:
-        white, white_engine = _CFG["model_a"], _CFG["engine_a"]
-        black, black_engine = _CFG["model_b"], _CFG["engine_b"]
+        white, white_engine, value_white = _CFG["model_a"], _CFG["engine_a"], _CFG["value_a"]
+        black, black_engine, value_black = _CFG["model_b"], _CFG["engine_b"], _CFG["value_b"]
+        opts_white, opts_black = _CFG["mcts_opts_a"], _CFG["mcts_opts_b"]
     else:
-        white, white_engine = _CFG["model_b"], _CFG["engine_b"]
-        black, black_engine = _CFG["model_a"], _CFG["engine_a"]
+        white, white_engine, value_white = _CFG["model_b"], _CFG["engine_b"], _CFG["value_b"]
+        black, black_engine, value_black = _CFG["model_a"], _CFG["engine_a"], _CFG["value_a"]
+        # search options follow the MODEL across the colour swap, like the
+        # model/engine/value triples above -- never the colour
+        opts_white, opts_black = _CFG["mcts_opts_b"], _CFG["mcts_opts_a"]
     result, plies = play_game(
         white, black, _CFG["device"], opening, _CFG["max_plies"],
-        white_engine, black_engine, _CFG["temperature"], _CFG["mcts_opts"],
+        white_engine, black_engine, _CFG["temperature"], opts_white,
+        value_white, value_black, opts_black,
     )
     return game_idx, a_is_white, result, plies
 
@@ -154,6 +183,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--model-a", required=True, help="run number or checkpoint path (Model A)")
     parser.add_argument("--model-b", required=True, help="run number or checkpoint path (Model B)")
+    parser.add_argument("--value-model-a", default=None,
+                        help="mcts: score Model A's leaves with this separate "
+                             "value net (priors still come from --model-a)")
+    parser.add_argument("--value-model-b", default=None,
+                        help="mcts: score Model B's leaves with this separate "
+                             "value net (priors still come from --model-b)")
     parser.add_argument("--games", type=int, default=20)
     parser.add_argument("--engine", default="policy", choices=ENGINES,
                         help="default engine for both models")
@@ -165,6 +200,12 @@ def main():
                         help="sampling temperature (0 = argmax; ignored by topk-value)")
     parser.add_argument("--sims", type=int, default=100, help="mcts: simulations per move")
     parser.add_argument("--c-puct", type=float, default=1.5, help="mcts: exploration constant")
+    parser.add_argument("--c-puct-a", type=float, default=None,
+                        help="mcts: exploration constant for Model A "
+                             "(defaults to --c-puct)")
+    parser.add_argument("--c-puct-b", type=float, default=None,
+                        help="mcts: exploration constant for Model B "
+                             "(defaults to --c-puct)")
     parser.add_argument("--prior-temp", type=float, default=1.0, help="mcts: policy-prior temperature")
     parser.add_argument("--dirichlet-eps", type=float, default=0.0, help="mcts: root noise weight (0 = off)")
     parser.add_argument("--dirichlet-alpha", type=float, default=0.3, help="mcts: root noise alpha")
@@ -179,29 +220,42 @@ def main():
 
     engine_a = args.engine_a or args.engine
     engine_b = args.engine_b or args.engine
-    mcts_opts = {
-        "sims": args.sims,
-        "c_puct": args.c_puct,
-        "prior_temp": args.prior_temp,
-        "dirichlet_eps": args.dirichlet_eps,
-        "dirichlet_alpha": args.dirichlet_alpha,
-    }
+    c_puct_a = args.c_puct if args.c_puct_a is None else args.c_puct_a
+    c_puct_b = args.c_puct if args.c_puct_b is None else args.c_puct_b
+
+    def _opts(c_puct):
+        return {
+            "sims": args.sims,
+            "c_puct": c_puct,
+            "prior_temp": args.prior_temp,
+            "dirichlet_eps": args.dirichlet_eps,
+            "dirichlet_alpha": args.dirichlet_alpha,
+        }
+
+    mcts_opts_a = _opts(c_puct_a)
+    mcts_opts_b = _opts(c_puct_b)
 
     jobs = build_jobs(args.games, args.seed)
-    print(f"Model A: {args.model_a}  (engine={engine_a})")
-    print(f"Model B: {args.model_b}  (engine={engine_b})")
+    va = f"  value={args.value_model_a}" if args.value_model_a else ""
+    vb = f"  value={args.value_model_b}" if args.value_model_b else ""
+    ca = f"  c_puct={c_puct_a}" if c_puct_a != c_puct_b else ""
+    cb = f"  c_puct={c_puct_b}" if c_puct_a != c_puct_b else ""
+    print(f"Model A: {args.model_a}  (engine={engine_a}){va}{ca}")
+    print(f"Model B: {args.model_b}  (engine={engine_b}){vb}{cb}")
     print(f"{args.games} games | device={args.device} | workers={args.workers}\n")
 
     t0 = time.time()
     if args.workers > 1:
         init_args = (args.model_a, args.model_b, args.device, args.max_plies,
-                     engine_a, engine_b, args.temperature, args.open_plies, mcts_opts)
+                     engine_a, engine_b, args.temperature, args.open_plies, mcts_opts_a,
+                     args.value_model_a, args.value_model_b, mcts_opts_b)
         with ProcessPoolExecutor(max_workers=args.workers,
                                  initializer=_init_worker, initargs=init_args) as ex:
             results = list(ex.map(_play_job, jobs))
     else:
         _init_worker(args.model_a, args.model_b, args.device, args.max_plies,
-                     engine_a, engine_b, args.temperature, args.open_plies, mcts_opts)
+                     engine_a, engine_b, args.temperature, args.open_plies, mcts_opts_a,
+                     args.value_model_a, args.value_model_b, mcts_opts_b)
         results = [_play_job(job) for job in jobs]
     dt = time.time() - t0
 

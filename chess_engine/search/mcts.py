@@ -30,7 +30,7 @@ import chess
 import numpy as np
 import torch
 
-from chess_engine.inference import policy_value_eval
+from chess_engine.inference import _forward_policy_value, policy_value_eval
 
 
 class _Node:
@@ -86,18 +86,27 @@ def _select(node, c_puct):
     return best_move
 
 
-def _expand(node, model, board, device, prior_temp):
-    """Populate node.children from the policy head; return leaf value."""
+def _expand(node, model, board, device, prior_temp, value_model=None):
+    """Populate node.children from the policy head; return leaf value.
+
+    With `value_model` the leaf value comes from a SECOND network instead of
+    `model`'s value head (AlphaGo 2016's split: separate policy and value
+    nets). That costs a second forward pass per expansion, which is why it is
+    opt-in; only the value is taken from it, so the legal-move logit work is
+    not repeated.
+    """
     priors, value = policy_value_eval(model, board, device, prior_temp=prior_temp)
     if not priors:  # legal but unencodable moves; guards a None from _select
         raise ValueError("No encodable legal moves in this position")
+    if value_model is not None:
+        _, value = _forward_policy_value(value_model, board, device)
     for move, prior in priors.items():
         node.children[move] = _Edge(prior)
     node.expanded = True
     return value
 
 
-def _simulate(tree, model, board, device, c_puct, prior_temp):
+def _simulate(tree, model, board, device, c_puct, prior_temp, value_model=None):
     """One simulation from `board` (a private copy). Returns the leaf value
     from the perspective of `board`'s side to move."""
     if board.is_game_over():
@@ -105,11 +114,12 @@ def _simulate(tree, model, board, device, c_puct, prior_temp):
 
     node = tree.setdefault(board.fen(), _Node())
     if not node.expanded:
-        return _expand(node, model, board, device, prior_temp)
+        return _expand(node, model, board, device, prior_temp, value_model)
 
     move = _select(node, c_puct)
     board.push(move)
-    leaf_v = -_simulate(tree, model, board, device, c_puct, prior_temp)
+    leaf_v = -_simulate(tree, model, board, device, c_puct, prior_temp,
+                        value_model)
 
     edge = node.children[move]
     edge.n += 1
@@ -120,7 +130,7 @@ def _simulate(tree, model, board, device, c_puct, prior_temp):
 
 def run_search(model, board, device, num_simulations=100, c_puct=1.5,
                prior_temp=1.0, dirichlet_eps=0.0, dirichlet_alpha=0.3,
-               generator=None):
+               generator=None, value_model=None):
     """Run MCTS from `board` without mutating it.
 
     Returns (tree, root_key) where tree[root_key] is the expanded root _Node;
@@ -129,6 +139,11 @@ def run_search(model, board, device, num_simulations=100, c_puct=1.5,
     Dirichlet root noise (off by default) mixes into the root priors only, for
     exploration/variety: p <- (1-eps)*p + eps*noise. When `generator` is given
     the noise seed is derived from it so runs are reproducible.
+
+    `value_model` (optional) scores leaves instead of `model`'s value head, so
+    priors and values can come from different networks. None keeps the
+    single-network behaviour exactly: the root call below already discards its
+    value, so nothing else in the search changes.
     """
     if num_simulations < 1:
         raise ValueError("num_simulations must be >= 1")
@@ -155,7 +170,8 @@ def run_search(model, board, device, num_simulations=100, c_puct=1.5,
     root.expanded = True
 
     for _ in range(num_simulations):
-        _simulate(tree, model, board.copy(), device, c_puct, prior_temp)
+        _simulate(tree, model, board.copy(), device, c_puct, prior_temp,
+                  value_model)
 
     return tree, root_key
 
@@ -177,7 +193,7 @@ def root_visit_policy(tree, root_key):
 
 def select_mcts_move(model, board, device, num_simulations=100, c_puct=1.5,
                      temperature=0.0, prior_temp=1.0, dirichlet_eps=0.0,
-                     dirichlet_alpha=0.3, generator=None):
+                     dirichlet_alpha=0.3, generator=None, value_model=None):
     """Pick a move by running MCTS and reading the root visit counts.
 
     temperature == 0: argmax visit count (deterministic; ties broken by UCI).
@@ -189,6 +205,7 @@ def select_mcts_move(model, board, device, num_simulations=100, c_puct=1.5,
         model, board, device, num_simulations=num_simulations, c_puct=c_puct,
         prior_temp=prior_temp, dirichlet_eps=dirichlet_eps,
         dirichlet_alpha=dirichlet_alpha, generator=generator,
+        value_model=value_model,
     )
     children = tree[root_key].children
     moves = list(children.keys())
