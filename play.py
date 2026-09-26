@@ -29,7 +29,7 @@ import chess
 import chess.pgn
 import torch
 
-from chess_engine.model.model import ChessModel
+from chess_engine.model.model import ChessModel, value_head_shape
 from chess_engine.inference import select_policy_move, select_policy_topk_value_move
 from chess_engine.search import select_mcts_move
 from chess_engine.utils import run_config
@@ -59,8 +59,13 @@ def load_model(spec, device):
     path = resolve_checkpoint(spec)
     if not os.path.exists(path):
         raise FileNotFoundError(f"Checkpoint not found: {path}")
-    model = ChessModel(verbose=False)
-    model.load_state_dict(torch.load(path, map_location=device, weights_only=True))
+    state_dict = torch.load(path, map_location=device, weights_only=True)
+    # Value-head geometry varies across checkpoints (see model.value_head_shape),
+    # so read it from the weights rather than assuming the constructor defaults.
+    value_channels, value_hidden = value_head_shape(state_dict)
+    model = ChessModel(verbose=False, value_channels=value_channels,
+                       value_hidden=value_hidden)
+    model.load_state_dict(state_dict)
     model.to(device)
     model.eval()
     return model

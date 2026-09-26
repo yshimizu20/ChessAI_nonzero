@@ -8,8 +8,19 @@ import torch.nn.functional as F
 from chess_engine.utils.state import STATE_CHANNELS
 
 
+def value_head_shape(state_dict):
+    """(value_channels, value_hidden) implied by a checkpoint's value head.
+
+    Lets a loader rebuild the right head geometry for a checkpoint instead of
+    assuming the constructor defaults, so wider-head checkpoints load too.
+    """
+    return (int(state_dict["conv_value.weight"].shape[0]),
+            int(state_dict["fc_value1.weight"].shape[0]))
+
+
 class ChessModel(nn.Module):
-    def __init__(self, num_blocks=4, num_channels=64, verbose=True):
+    def __init__(self, num_blocks=4, num_channels=64, verbose=True,
+                 value_channels=4, value_hidden=128):
         """
         Initialize ChessModel with configurable architecture.
 
@@ -17,6 +28,11 @@ class ChessModel(nn.Module):
             num_blocks (int): Number of residual blocks
             num_channels (int): Number of channels in conv layers
             verbose (bool): Print model configuration and parameter counts
+            value_channels (int): 1x1 conv width in the value head. The default
+                4 squeezes the trunk's 64 planes into 256 features; raising it
+                is the knob for testing whether that squeeze, rather than the
+                trunk's features, is what limits value accuracy.
+            value_hidden (int): Width of the value head's first FC layer.
 
         The model receives canonicalized board states where the side-to-move
         is always represented from their perspective (as if playing from the
@@ -27,6 +43,8 @@ class ChessModel(nn.Module):
         super(ChessModel, self).__init__()
         self.num_blocks = num_blocks
         self.num_channels = num_channels
+        self.value_channels = value_channels
+        self.value_hidden = value_hidden
 
         # Input channels match the state representation (21 planes)
         # Planes encode pieces and state from side-to-move's perspective
@@ -50,13 +68,13 @@ class ChessModel(nn.Module):
         self.conv_policy_out = nn.Conv2d(num_channels, 73, kernel_size=1)
         # Final conv output is spatial raw logits (batch, 73, 8, 8)
 
-        self.conv_value = nn.Conv2d(num_channels, 4, 1)
-        self.bn_value = nn.BatchNorm2d(4)
+        self.conv_value = nn.Conv2d(num_channels, value_channels, 1)
+        self.bn_value = nn.BatchNorm2d(value_channels)
         self.relu_value = nn.ReLU()
         self.flatten_value = nn.Flatten()
-        self.fc_value1 = nn.Linear(8 * 8 * 4, 128)
+        self.fc_value1 = nn.Linear(8 * 8 * value_channels, value_hidden)
         self.relu_value_fc = nn.ReLU()
-        self.fc_value2 = nn.Linear(128, 1)
+        self.fc_value2 = nn.Linear(value_hidden, 1)
 
         if verbose:
             self.print_model_summary()
