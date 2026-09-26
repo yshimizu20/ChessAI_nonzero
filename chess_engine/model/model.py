@@ -18,33 +18,40 @@ def value_head_shape(state_dict):
             int(state_dict["fc_value1.weight"].shape[0]))
 
 
-class ChessModel(nn.Module):
-    def __init__(self, num_blocks=4, num_channels=64, verbose=True,
-                 value_channels=4, value_hidden=128):
-        """
-        Initialize ChessModel with configurable architecture.
+# Value-head submodules of ChessModel. A state_dict with no key under any of
+# these prefixes is a policy-only checkpoint (trunk + policy head).
+VALUE_HEAD_MODULES = ("conv_value", "bn_value", "fc_value1", "fc_value2")
 
-        Args:
-            num_blocks (int): Number of residual blocks
-            num_channels (int): Number of channels in conv layers
-            verbose (bool): Print model configuration and parameter counts
-            value_channels (int): 1x1 conv width in the value head. The default
-                4 squeezes the trunk's 64 planes into 256 features; raising it
-                is the knob for testing whether that squeeze, rather than the
-                trunk's features, is what limits value accuracy.
-            value_hidden (int): Width of the value head's first FC layer.
 
-        The model receives canonicalized board states where the side-to-move
-        is always represented from their perspective (as if playing from the
-        bottom of the board). This eliminates color asymmetry in the training data.
+def _is_value_head_key(key):
+    return any(key.startswith(f"{m}.") for m in VALUE_HEAD_MODULES)
 
-        Default configuration: ~384K parameters (4 blocks, 64 channels)
-        """
-        super(ChessModel, self).__init__()
+
+def is_policy_only(state_dict):
+    """True when the state_dict carries no value-head weights."""
+    return not any(_is_value_head_key(k) for k in state_dict)
+
+
+def policy_state_dict(state_dict):
+    """The trunk + policy-head entries of a ChessModel state_dict, in order.
+
+    Loads strict into PolicyModel, whose module names match ChessModel's.
+    """
+    return {k: v for k, v in state_dict.items() if not _is_value_head_key(k)}
+
+
+class _TrunkPolicy:
+    """Trunk + policy head shared by ChessModel and PolicyModel.
+
+    One construction and one forward for both classes, so they cannot drift:
+    same module names (hence state_dict keys, in the same order) and the same
+    ops, so a ChessModel and a PolicyModel holding the same weights produce
+    bit-identical policy logits.
+    """
+
+    def _build_trunk_and_policy(self, num_blocks, num_channels):
         self.num_blocks = num_blocks
         self.num_channels = num_channels
-        self.value_channels = value_channels
-        self.value_hidden = value_hidden
 
         # Input channels match the state representation (21 planes)
         # Planes encode pieces and state from side-to-move's perspective
@@ -68,17 +75,6 @@ class ChessModel(nn.Module):
         self.conv_policy_out = nn.Conv2d(num_channels, 73, kernel_size=1)
         # Final conv output is spatial raw logits (batch, 73, 8, 8)
 
-        self.conv_value = nn.Conv2d(num_channels, value_channels, 1)
-        self.bn_value = nn.BatchNorm2d(value_channels)
-        self.relu_value = nn.ReLU()
-        self.flatten_value = nn.Flatten()
-        self.fc_value1 = nn.Linear(8 * 8 * value_channels, value_hidden)
-        self.relu_value_fc = nn.ReLU()
-        self.fc_value2 = nn.Linear(value_hidden, 1)
-
-        if verbose:
-            self.print_model_summary()
-
     def residual_layer(self):
         return nn.Sequential(
             nn.Conv2d(self.num_channels, self.num_channels, 3, padding="same"),
@@ -89,7 +85,8 @@ class ChessModel(nn.Module):
             # No ReLU here - applied after skip connection in forward()
         )
 
-    def forward(self, x, apply_tanh=True):
+    def _trunk_policy_forward(self, x):
+        """-> (trunk features (B, C, 8, 8), policy logits (B, 73, 8, 8))."""
         x = self.conv_input(x)
         x = self.bn_input(x)
         x = self.relu_input(x)
@@ -105,6 +102,67 @@ class ChessModel(nn.Module):
         policy_out = self.conv_policy_out(policy_out)
         # Return raw logits in shape (batch, 73, 8, 8) — no BN on the output
         # CrossEntropyLoss will be applied per from-square in the loss function
+        return x, policy_out
+
+
+class PolicyModel(_TrunkPolicy, nn.Module):
+    """Trunk + policy head of ChessModel, no value head.
+
+    Module names are IDENTICAL to ChessModel's, so state_dict keys line up
+    1:1 and a ChessModel checkpoint minus its value-head keys loads strict.
+    """
+
+    def __init__(self, num_blocks=4, num_channels=64):
+        super().__init__()
+        self._build_trunk_and_policy(num_blocks, num_channels)
+
+    def forward(self, x):
+        """-> policy logits (B, 73, 8, 8), nothing else."""
+        return self._trunk_policy_forward(x)[1]
+
+
+class ChessModel(_TrunkPolicy, nn.Module):
+    def __init__(self, num_blocks=4, num_channels=64, verbose=True,
+                 value_channels=4, value_hidden=128):
+        """
+        Initialize ChessModel with configurable architecture.
+
+        Args:
+            num_blocks (int): Number of residual blocks
+            num_channels (int): Number of channels in conv layers
+            verbose (bool): Print model configuration and parameter counts
+            value_channels (int): 1x1 conv width in the value head. The default
+                4 squeezes the trunk's 64 planes into 256 features; raising it
+                is the knob for testing whether that squeeze, rather than the
+                trunk's features, is what limits value accuracy.
+            value_hidden (int): Width of the value head's first FC layer.
+
+        The model receives canonicalized board states where the side-to-move
+        is always represented from their perspective (as if playing from the
+        bottom of the board). This eliminates color asymmetry in the training data.
+
+        Default configuration: ~384K parameters (4 blocks, 64 channels)
+        """
+        super(ChessModel, self).__init__()
+        self.value_channels = value_channels
+        self.value_hidden = value_hidden
+
+        # Trunk + policy head (shared with PolicyModel, see _TrunkPolicy)
+        self._build_trunk_and_policy(num_blocks, num_channels)
+
+        self.conv_value = nn.Conv2d(num_channels, value_channels, 1)
+        self.bn_value = nn.BatchNorm2d(value_channels)
+        self.relu_value = nn.ReLU()
+        self.flatten_value = nn.Flatten()
+        self.fc_value1 = nn.Linear(8 * 8 * value_channels, value_hidden)
+        self.relu_value_fc = nn.ReLU()
+        self.fc_value2 = nn.Linear(value_hidden, 1)
+
+        if verbose:
+            self.print_model_summary()
+
+    def forward(self, x, apply_tanh=True):
+        x, policy_out = self._trunk_policy_forward(x)
 
         value_out = self.conv_value(x)
         value_out = self.bn_value(value_out)

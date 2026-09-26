@@ -29,7 +29,8 @@ import chess
 import chess.pgn
 import torch
 
-from chess_engine.model.model import ChessModel, value_head_shape
+from chess_engine.model.model import (ChessModel, PolicyModel, is_policy_only,
+                                      value_head_shape)
 from chess_engine.inference import select_policy_move, select_policy_topk_value_move
 from chess_engine.search import select_mcts_move
 from chess_engine.utils import run_config
@@ -60,12 +61,18 @@ def load_model(spec, device):
     if not os.path.exists(path):
         raise FileNotFoundError(f"Checkpoint not found: {path}")
     state_dict = torch.load(path, map_location=device, weights_only=True)
-    # Value-head geometry varies across checkpoints (see model.value_head_shape),
-    # so read it from the weights rather than assuming the constructor defaults.
-    value_channels, value_hidden = value_head_shape(state_dict)
-    model = ChessModel(verbose=False, value_channels=value_channels,
-                       value_hidden=value_hidden)
-    model.load_state_dict(state_dict)
+    if is_policy_only(state_dict):
+        # Trunk + policy head only (chess_engine/detach_policy.py, RL policy):
+        # usable with engine=policy; topk-value and mcts need a value head.
+        model = PolicyModel()
+        model.load_state_dict(state_dict)
+    else:
+        # Value-head geometry varies across checkpoints (see model.value_head_shape),
+        # so read it from the weights rather than assuming the constructor defaults.
+        value_channels, value_hidden = value_head_shape(state_dict)
+        model = ChessModel(verbose=False, value_channels=value_channels,
+                           value_hidden=value_hidden)
+        model.load_state_dict(state_dict)
     model.to(device)
     model.eval()
     return model

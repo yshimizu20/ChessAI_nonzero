@@ -25,12 +25,23 @@ def _forward_policy_value(model, board, device):
     model's inference default). This is the one primitive both the policy-logit
     extraction and the MCTS leaf evaluation share, so a caller never runs the
     net twice to get both heads.
+
+    A policy-only model (PolicyModel) returns logits alone; value is then None.
     """
     state = createStateObj(board)
     with torch.no_grad():
-        policy, value = model(state.unsqueeze(0).to(device))  # (1,73,8,8),(1,1)
+        out = model(state.unsqueeze(0).to(device))  # (1,73,8,8)[, (1,1)]
+    if isinstance(out, tuple):
+        policy, value = out
+        value = value.item()
+    else:
+        policy, value = out, None
     policy = policy.permute(0, 2, 3, 1).squeeze(0)  # (8, 8, 73)
-    return policy, value.item()
+    return policy, value
+
+
+_NO_VALUE_HEAD = ("policy-only model has no value head; use engine=policy "
+                  "or pass a ChessModel")
 
 
 def _legal_logits_from_policy(board, policy):
@@ -68,6 +79,8 @@ def policy_value_eval(model, board, device, prior_temp=1.0):
     value: side-to-move value estimate in [-1, 1].
     """
     policy, value = _forward_policy_value(model, board, device)
+    if value is None:
+        raise ValueError(_NO_VALUE_HEAD)
     logits = _legal_logits_from_policy(board, policy)
     if not logits:
         return {}, value
@@ -110,7 +123,10 @@ def select_policy_topk_value_move(model, board, device, top_k=10):
     Sign note: after pushing our move it is the opponent to move, so the value
     is the opponent's expected result -- minimizing it maximizes ours.
     """
-    logits = legal_move_logits(model, board, device)
+    policy, value = _forward_policy_value(model, board, device)
+    if value is None:
+        raise ValueError(_NO_VALUE_HEAD)
+    logits = _legal_logits_from_policy(board, policy)
     if not logits:
         raise ValueError("No encodable legal moves in this position")
 
