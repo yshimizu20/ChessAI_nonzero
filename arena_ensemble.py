@@ -86,17 +86,23 @@ def main():
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--device", default="cpu", choices=["cpu", "mps", "cuda"])
     parser.add_argument("--workers", type=int, default=6)
+    parser.add_argument("--repetition-draws", default="on", choices=["on", "off"],
+                        help="both sides: score repeated positions in the search "
+                             "as draws (off = fivefold only). Games are "
+                             "adjudicated at threefold either way")
     args = parser.parse_args()
 
     mcts_opts = {"sims": args.sims, "c_puct": args.c_puct,
                  "prior_temp": args.prior_temp, "dirichlet_eps": 0.0,
-                 "dirichlet_alpha": 0.3}
+                 "dirichlet_alpha": 0.3,
+                 "repetition_draws": args.repetition_draws == "on"}
     w = [x / sum(args.weights) for x in args.weights]
 
     print(f"Model A: {args.base}  (engine=mcts)  "
           f"value=ENSEMBLE[{w[0]:.2f}*base + {w[1]:.2f}*{args.member}]")
     print(f"Model B: {args.base}  (engine=mcts)  value=own head")
     print(f"{args.games} games | c_puct={args.c_puct} | sims={args.sims} | "
+          f"repetition_draws={args.repetition_draws} | "
           f"device={args.device} | workers={args.workers}\n")
 
     jobs = match.build_jobs(args.games, args.seed)

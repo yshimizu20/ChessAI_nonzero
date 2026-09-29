@@ -71,7 +71,8 @@ def select_move(model, board, device, engine, temperature, mcts_opts,
             dirichlet_eps=mcts_opts["dirichlet_eps"],
             dirichlet_alpha=mcts_opts["dirichlet_alpha"],
             value_model=value_model,
-            repetition_draws=mcts_opts.get("repetition_draws", True),
+            # required: an arena log must say which search rule it ran under
+            repetition_draws=mcts_opts["repetition_draws"],
         )
     if engine == "topk-value":
         return select_policy_topk_value_move(model, board, device)

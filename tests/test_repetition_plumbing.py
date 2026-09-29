@@ -59,8 +59,33 @@ _OPTS = dict(sims=1, c_puct=1.5, prior_temp=1.0, dirichlet_eps=0.0, dirichlet_al
 def test_match_select_move_forwards_the_flag(monkeypatch, rep):
     seen = _capture_mcts(monkeypatch, match)
     match.select_move(None, chess.Board(), CPU, "mcts", 0.0, dict(_OPTS, repetition_draws=rep))
-    match.select_move(None, chess.Board(), CPU, "mcts", 0.0, dict(_OPTS))  # default on
-    assert seen == [rep, True]
+    assert seen == [rep]
+
+
+def test_match_select_move_requires_the_flag(monkeypatch):
+    """No silent default: options built without the key fail loudly, so no
+    arena can run under an unstated search rule."""
+    _capture_mcts(monkeypatch, match)
+    with pytest.raises(KeyError, match="repetition_draws"):
+        match.select_move(None, chess.Board(), CPU, "mcts", 0.0, dict(_OPTS))
+
+
+@pytest.mark.parametrize("argv, want", [([], True), (["--repetition-draws", "off"], False)])
+def test_arena_ensemble_passes_and_prints_the_flag(monkeypatch, capsys, argv, want):
+    import arena_ensemble
+    got = {}
+
+    def fake_init(*args):
+        got["opts"] = args[-1]
+
+    monkeypatch.setattr(arena_ensemble, "_init_worker", fake_init)
+    monkeypatch.setattr(match, "_play_job",
+                        lambda job: (job[0], job[1], "1/2-1/2", 8, "THREEFOLD_REPETITION"))
+    monkeypatch.setattr(sys, "argv", ["arena_ensemble.py", "--games", "2",
+                                      "--workers", "1"] + argv)
+    arena_ensemble.main()
+    assert got["opts"]["repetition_draws"] is want
+    assert f"repetition_draws={'on' if want else 'off'}" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("a_is_white", [True, False])
