@@ -8,14 +8,16 @@ NOT a strength estimator.
 The scoring path mirrors training/self-play exactly: canonicalize the board to
 the side-to-move perspective, run the policy head, and index the (8, 8, 73)
 output at (from_rank, from_file, plane) for each legal move's 73-plane encoding.
+All legal moves are read with one gather (_legal_values), not one .item() per
+move: this runs at every MCTS expansion.
 """
 
 import chess
 import torch
 import torch.nn.functional as F
 
-from chess_engine.utils.state import createStateObj, canonicalize_move
-from chess_engine.utils.utils import get_73_plane_move_encoding
+from chess_engine.utils.state import createStateObj
+from chess_engine.utils.utils import _MOVE_ENCODING_TABLE
 
 
 def _forward_policy_value(model, board, device):
@@ -44,23 +46,62 @@ _NO_VALUE_HEAD = ("policy-only model has no value head; use engine=policy "
                   "or pass a ChessModel")
 
 
+def _legal_move_indices(board):
+    """(moves, ranks, files, planes): the legal moves in board.legal_moves
+    order and, per move, where its logit sits in the (8, 8, 73) policy.
+
+    Black-to-move moves are rotated 180 degrees (63 - sq) into the canonical
+    frame, as create_legal_mask does, and looked up in _MOVE_ENCODING_TABLE
+    (built from get_73_plane_move_encoding, so the same encodings). A move with
+    no table entry is skipped, as the per-move encoder's ValueError used to
+    skip it; no legal move lacks one (only same-square underpromotions do).
+    """
+    rotate = board.turn == chess.BLACK
+    table = _MOVE_ENCODING_TABLE
+    moves, ranks, files, planes = [], [], [], []
+    for move in board.legal_moves:
+        from_sq, to_sq = move.from_square, move.to_square
+        if rotate:
+            from_sq, to_sq = 63 - from_sq, 63 - to_sq
+        encoding = table.get((from_sq, to_sq, move.promotion))
+        if encoding is None:
+            continue
+        square, plane = encoding
+        moves.append(move)
+        ranks.append(square // 8)
+        files.append(square % 8)
+        planes.append(plane)
+    return moves, ranks, files, planes
+
+
+def _legal_values(board, policy):
+    """(moves, vals): the legal moves (board.legal_moves order, unencodable
+    ones skipped) and a 1-D CPU tensor of their logits, in the policy's dtype.
+
+    One indexed gather replaces a per-move policy[rank, file, plane].item().
+    It reads the same elements, so the values are equal; the order must stay
+    board.legal_moves order because MCTS breaks PUCT ties by the first maximum
+    in dict order. A non-CPU policy is copied to the CPU once (the old per-move
+    .item() synchronized with the device every move).
+    """
+    moves, ranks, files, planes = _legal_move_indices(board)
+    if policy.device.type != "cpu":
+        policy = policy.cpu()
+    index = torch.tensor((ranks, files, planes), dtype=torch.long)
+    vals = policy[index[0], index[1], index[2]]
+    return moves, vals
+
+
 def _legal_logits_from_policy(board, policy):
     """{legal chess.Move: policy logit} given a (8, 8, 73) policy tensor.
 
     Moves that cannot be encoded in the 73-plane space are skipped (this should
     not happen for legal moves, but matches the self-play prototype's guard).
+    Keys are in board.legal_moves order; values are Python floats of the
+    policy's dtype (tolist() converts exactly as per-element .item() did).
     """
-    rotate = board.turn == chess.BLACK
-    logits = {}
-    for move in board.legal_moves:
-        canonical = canonicalize_move(move, rotate)
-        try:
-            from_sq, plane = get_73_plane_move_encoding(canonical)
-        except ValueError:
-            continue
-        rank, file = from_sq // 8, from_sq % 8
-        logits[move] = policy[rank, file, plane].item()
-    return logits
+    moves, vals = _legal_values(board, policy)
+    return dict(zip(moves, vals.tolist()))
 
 
 def legal_move_logits(model, board, device):
@@ -77,17 +118,21 @@ def policy_value_eval(model, board, device, prior_temp=1.0):
     training convention (log-softmax over legal moves) and, unlike normalizing
     raw logits by their sum, stays valid for negative logits.
     value: side-to-move value estimate in [-1, 1].
+
+    The softmax input is cast to torch's default dtype: the old code rebuilt it
+    with torch.tensor() from Python floats, which lands there whatever the
+    policy dtype, and priors must stay equal (a bfloat16 policy or a float64
+    default would otherwise change them). Keys are in board.legal_moves order.
     """
     policy, value = _forward_policy_value(model, board, device)
     if value is None:
         raise ValueError(_NO_VALUE_HEAD)
-    logits = _legal_logits_from_policy(board, policy)
-    if not logits:
+    moves, vals = _legal_values(board, policy)
+    if not moves:
         return {}, value
-    moves = list(logits.keys())
-    scores = torch.tensor([logits[m] for m in moves])
+    scores = vals.to(torch.get_default_dtype())
     probs = F.softmax(scores / prior_temp, dim=0)
-    priors = {m: probs[i].item() for i, m in enumerate(moves)}
+    priors = dict(zip(moves, probs.tolist()))
     return priors, value
 
 
