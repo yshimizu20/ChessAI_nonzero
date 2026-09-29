@@ -91,6 +91,7 @@ def make_model_player(model, device, engine, temperature, mcts_opts):
                 dirichlet_eps=mcts_opts["dirichlet_eps"],
                 dirichlet_alpha=mcts_opts["dirichlet_alpha"],
                 generator=mcts_opts["generator"],
+                repetition_draws=mcts_opts["repetition_draws"],
             )
         if engine == "topk-value":
             return select_policy_topk_value_move(model, board, device)
@@ -205,6 +206,9 @@ def main():
                         help="mcts: root Dirichlet noise weight (0 = off)")
     parser.add_argument("--dirichlet-alpha", type=float, default=0.3,
                         help="mcts: root Dirichlet noise alpha")
+    parser.add_argument("--repetition-draws", default="on", choices=["on", "off"],
+                        help="mcts: score repeated positions in the search as draws "
+                             "(off = fivefold only). The game itself ends at threefold")
     parser.add_argument("--seed", type=int, default=None,
                         help="seed for reproducible sampling / root noise")
     parser.add_argument("--max-plies", type=int, default=400, help="ply cap before result is '*'")
@@ -226,6 +230,7 @@ def main():
         "dirichlet_eps": args.dirichlet_eps,
         "dirichlet_alpha": args.dirichlet_alpha,
         "generator": generator,
+        "repetition_draws": args.repetition_draws == "on",
     }
 
     def build(spec, engine):

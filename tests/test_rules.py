@@ -11,6 +11,7 @@ import chess
 import numpy as np
 
 import match
+import play
 from chess_engine import rules, selfplay_gen
 
 SHUFFLE = ("Nf3", "Nf6", "Ng1", "Ng8")
@@ -198,3 +199,12 @@ def test_selfplay_game_stops_at_threefold_with_zero_z(monkeypatch):
     assert result == "1/2-1/2" and len(records) == len(fens) == 8
     z = selfplay_gen.z_labels(records, result)
     assert z.dtype == np.int8 and (z == 0).all()
+
+
+# --- play.py ------------------------------------------------------------------
+
+def test_play_game_ends_at_threefold(capsys):
+    game = play.play_game(_shuffle_move, _shuffle_move, max_plies=400)
+    assert game.headers["Result"] == "1/2-1/2"
+    assert len(list(game.mainline_moves())) == 8
+    assert "Result: 1/2-1/2 (THREEFOLD_REPETITION)" in capsys.readouterr().out

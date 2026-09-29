@@ -71,6 +71,7 @@ def select_move(model, board, device, engine, temperature, mcts_opts,
             dirichlet_eps=mcts_opts["dirichlet_eps"],
             dirichlet_alpha=mcts_opts["dirichlet_alpha"],
             value_model=value_model,
+            repetition_draws=mcts_opts.get("repetition_draws", True),
         )
     if engine == "topk-value":
         return select_policy_topk_value_move(model, board, device)
@@ -243,6 +244,16 @@ def main():
     parser.add_argument("--c-puct-b", type=float, default=None,
                         help="mcts: exploration constant for Model B "
                              "(defaults to --c-puct)")
+    parser.add_argument("--repetition-draws", default="on", choices=["on", "off"],
+                        help="mcts: score repeated positions in the search as "
+                             "draws (off = fivefold only, the old search rule). "
+                             "Games are adjudicated at threefold either way")
+    parser.add_argument("--repetition-draws-a", default=None, choices=["on", "off"],
+                        help="mcts: --repetition-draws for Model A "
+                             "(defaults to --repetition-draws)")
+    parser.add_argument("--repetition-draws-b", default=None, choices=["on", "off"],
+                        help="mcts: --repetition-draws for Model B "
+                             "(defaults to --repetition-draws)")
     parser.add_argument("--prior-temp", type=float, default=1.0, help="mcts: policy-prior temperature")
     parser.add_argument("--dirichlet-eps", type=float, default=0.0, help="mcts: root noise weight (0 = off)")
     parser.add_argument("--dirichlet-alpha", type=float, default=0.3, help="mcts: root noise alpha")
@@ -259,27 +270,33 @@ def main():
     engine_b = args.engine_b or args.engine
     c_puct_a = args.c_puct if args.c_puct_a is None else args.c_puct_a
     c_puct_b = args.c_puct if args.c_puct_b is None else args.c_puct_b
+    rep_a = args.repetition_draws_a or args.repetition_draws
+    rep_b = args.repetition_draws_b or args.repetition_draws
 
-    def _opts(c_puct):
+    def _opts(c_puct, rep):
         return {
             "sims": args.sims,
             "c_puct": c_puct,
             "prior_temp": args.prior_temp,
             "dirichlet_eps": args.dirichlet_eps,
             "dirichlet_alpha": args.dirichlet_alpha,
+            "repetition_draws": rep == "on",
         }
 
-    mcts_opts_a = _opts(c_puct_a)
-    mcts_opts_b = _opts(c_puct_b)
+    mcts_opts_a = _opts(c_puct_a, rep_a)
+    mcts_opts_b = _opts(c_puct_b, rep_b)
 
     jobs = build_jobs(args.games, args.seed)
     va = f"  value={args.value_model_a}" if args.value_model_a else ""
     vb = f"  value={args.value_model_b}" if args.value_model_b else ""
     ca = f"  c_puct={c_puct_a}" if c_puct_a != c_puct_b else ""
     cb = f"  c_puct={c_puct_b}" if c_puct_a != c_puct_b else ""
-    print(f"Model A: {args.model_a}  (engine={engine_a}){va}{ca}")
-    print(f"Model B: {args.model_b}  (engine={engine_b}){vb}{cb}")
-    print(f"{args.games} games | device={args.device} | workers={args.workers}\n")
+    ra = f"  repetition_draws={rep_a}" if rep_a != rep_b else ""
+    rb = f"  repetition_draws={rep_b}" if rep_a != rep_b else ""
+    rep = f" | repetition_draws={rep_a}" if rep_a == rep_b else ""
+    print(f"Model A: {args.model_a}  (engine={engine_a}){va}{ca}{ra}")
+    print(f"Model B: {args.model_b}  (engine={engine_b}){vb}{cb}{rb}")
+    print(f"{args.games} games | device={args.device} | workers={args.workers}{rep}\n")
 
     t0 = time.time()
     if args.workers > 1:

@@ -54,6 +54,9 @@ def _fake_model_favoring(board, decoy):
     return _Fake()
 
 
+REP_MODES = pytest.mark.parametrize("rep", [True, False], ids=["rep_on", "rep_off"])
+
+
 @pytest.fixture(scope="module")
 def random_model():
     torch.manual_seed(0)
@@ -88,7 +91,8 @@ def test_terminal_value_stalemate_is_zero():
 
 # --- E2 acceptance: search finds a mate that raw policy misses ---------------
 
-def test_mate_in_1_found_white():
+@REP_MODES
+def test_mate_in_1_found_white(rep):
     board = chess.Board(WHITE_MATE_FEN)
     decoy = next(m for m in board.legal_moves if m != WHITE_MATE)
     model = _fake_model_favoring(board, decoy)
@@ -96,26 +100,31 @@ def test_mate_in_1_found_white():
     # Raw policy argmax follows the decoy prior and misses the mate.
     assert select_policy_move(model, board, DEVICE) == decoy
     # MCTS backs up the terminal +1 and plays the mate.
-    assert select_mcts_move(model, board, DEVICE, num_simulations=100) == WHITE_MATE
+    assert select_mcts_move(model, board, DEVICE, num_simulations=100,
+                            repetition_draws=rep) == WHITE_MATE
 
 
-def test_mate_in_1_found_black():
+@REP_MODES
+def test_mate_in_1_found_black(rep):
     board = chess.Board(BLACK_MATE_FEN)
     decoy = next(m for m in board.legal_moves if m != BLACK_MATE)
     model = _fake_model_favoring(board, decoy)
 
     assert select_policy_move(model, board, DEVICE) == decoy
-    assert select_mcts_move(model, board, DEVICE, num_simulations=100) == BLACK_MATE
+    assert select_mcts_move(model, board, DEVICE, num_simulations=100,
+                            repetition_draws=rep) == BLACK_MATE
 
 
-def test_backup_sign_mate_edge_positive_others_zero():
+@REP_MODES
+def test_backup_sign_mate_edge_positive_others_zero(rep):
     """The mating edge accrues Q ~ +1 (terminal -1 negated once); non-mating
     edges stay ~0. Guards the per-ply negation direction."""
     board = chess.Board(WHITE_MATE_FEN)
     decoy = next(m for m in board.legal_moves if m != WHITE_MATE)
     model = _fake_model_favoring(board, decoy)
 
-    children = run_search(model, board, DEVICE, num_simulations=100).children
+    children = run_search(model, board, DEVICE, num_simulations=100,
+                          repetition_draws=rep).children
     assert children[WHITE_MATE].q > 0.99
     # Every visited non-mating edge has value ~0 (constant-zero value head).
     for move, edge in children.items():
@@ -123,14 +132,16 @@ def test_backup_sign_mate_edge_positive_others_zero():
             assert abs(edge.q) < 1e-6
 
 
-def test_backup_sign_two_ply_alternates():
+@REP_MODES
+def test_backup_sign_two_ply_alternates(rep):
     """A forced White move leads to a Black mate one ply later. The sign must
     flip at each level: the Black child edge (delivering mate) is ~+1 while the
     White root edge (walking into it) is negative. Catches an extra or missing
     negation across two recursive nodes, which the one-ply mate test cannot."""
     board = chess.Board(FORCED_LOSS_FEN)
     assert not board.is_game_over() and board.turn == chess.WHITE
-    root = run_search(_ZeroModel(), board, DEVICE, num_simulations=300)
+    root = run_search(_ZeroModel(), board, DEVICE, num_simulations=300,
+                      repetition_draws=rep)
 
     root_move = max(root.children, key=lambda m: root.children[m].n)
     assert root.children[root_move].q < -0.5  # White is walking into mate
@@ -142,50 +153,60 @@ def test_backup_sign_two_ply_alternates():
 
 # --- invariants / guards ------------------------------------------------------
 
-def test_small_positive_temperature_does_not_crash(random_model):
+@REP_MODES
+def test_small_positive_temperature_does_not_crash(random_model, rep):
     board = chess.Board()
     move = select_mcts_move(random_model, board, DEVICE, num_simulations=20,
+                            repetition_draws=rep,
                             temperature=0.001)
     assert move in board.legal_moves
 
 
-def test_board_not_mutated(random_model):
+@REP_MODES
+def test_board_not_mutated(random_model, rep):
     board = chess.Board()
     fen_before, stack_before = board.fen(), len(board.move_stack)
-    select_mcts_move(random_model, board, DEVICE, num_simulations=20)
+    select_mcts_move(random_model, board, DEVICE, num_simulations=20, repetition_draws=rep)
     assert board.fen() == fen_before
     assert len(board.move_stack) == stack_before
 
 
-def test_returns_legal_move(random_model):
+@REP_MODES
+def test_returns_legal_move(random_model, rep):
     board = chess.Board()
-    move = select_mcts_move(random_model, board, DEVICE, num_simulations=20)
+    move = select_mcts_move(random_model, board, DEVICE, num_simulations=20, repetition_draws=rep)
     assert move in board.legal_moves
 
 
-def test_visits_sum_to_num_simulations(random_model):
+@REP_MODES
+def test_visits_sum_to_num_simulations(random_model, rep):
     board = chess.Board()
-    root = run_search(random_model, board, DEVICE, num_simulations=30)
+    root = run_search(random_model, board, DEVICE, num_simulations=30, repetition_draws=rep)
     assert sum(e.n for e in root.children.values()) == 30
 
 
-def test_temperature_zero_is_deterministic(random_model):
+@REP_MODES
+def test_temperature_zero_is_deterministic(random_model, rep):
     board = chess.Board()
-    m1 = select_mcts_move(random_model, board, DEVICE, num_simulations=30, temperature=0.0)
-    m2 = select_mcts_move(random_model, board, DEVICE, num_simulations=30, temperature=0.0)
+    m1 = select_mcts_move(random_model, board, DEVICE, num_simulations=30,
+                          temperature=0.0, repetition_draws=rep)
+    m2 = select_mcts_move(random_model, board, DEVICE, num_simulations=30,
+                          temperature=0.0, repetition_draws=rep)
     assert m1 == m2
 
 
-def test_terminal_position_raises(random_model):
+@REP_MODES
+def test_terminal_position_raises(random_model, rep):
     board = chess.Board()
     for mv in ("f3", "e5", "g4", "Qh4#"):
         board.push_san(mv)
     assert board.is_game_over()
     with pytest.raises(ValueError):
-        select_mcts_move(random_model, board, DEVICE, num_simulations=20)
+        select_mcts_move(random_model, board, DEVICE, num_simulations=20, repetition_draws=rep)
 
 
-def test_num_simulations_must_be_positive(random_model):
+@REP_MODES
+def test_num_simulations_must_be_positive(random_model, rep):
     board = chess.Board()
     with pytest.raises(ValueError):
-        select_mcts_move(random_model, board, DEVICE, num_simulations=0)
+        select_mcts_move(random_model, board, DEVICE, num_simulations=0, repetition_draws=rep)

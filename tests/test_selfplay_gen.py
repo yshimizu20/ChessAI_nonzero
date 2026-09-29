@@ -26,7 +26,7 @@ CPU = torch.device("cpu")
 
 def _cfg(**kw):
     cfg = dict(sims=4, c_puct=1.5, dirichlet_eps=0.25, dirichlet_alpha=0.3,
-               temp_plies=30, max_plies=300, start_fen=None)
+               temp_plies=30, max_plies=300, start_fen=None, repetition_draws=True)
     cfg.update(kw)
     return cfg
 
@@ -268,6 +268,24 @@ def test_resume_with_different_args_refuses_and_writes_nothing(model_path, tmp_p
     before = {p.name: p.read_bytes() for p in out.iterdir()}
     assert selfplay_gen.main(_argv(model_path, out, sims=3)) == 1
     assert {p.name: p.read_bytes() for p in out.iterdir()} == before
+
+
+def test_resume_into_a_run_from_before_repetition_draws_refuses(model_path, tmp_path):
+    """A meta.json written before --repetition-draws existed lacks the key:
+    parts from before and after the rule change must never be mixed."""
+    out = tmp_path / "sp"
+    assert selfplay_gen.main(_argv(model_path, out)) == 0
+    meta = json.loads((out / "meta.json").read_text())
+    assert meta["args"]["repetition_draws"] == "on"
+    del meta["args"]["repetition_draws"]
+    (out / "meta.json").write_text(json.dumps(meta))
+    (out / "part_00001.npz").unlink()
+    before = {p.name: p.read_bytes() for p in out.iterdir()}
+    assert selfplay_gen.main(_argv(model_path, out)) == 1
+    assert {p.name: p.read_bytes() for p in out.iterdir()} == before
+    # and flipping the flag on an existing run refuses too
+    assert selfplay_gen.main(_argv(model_path, tmp_path / "on")) == 0
+    assert selfplay_gen.main(_argv(model_path, tmp_path / "on", repetition_draws="off")) == 1
 
 
 def test_resume_with_different_model_bytes_refuses(model_path, tmp_path):

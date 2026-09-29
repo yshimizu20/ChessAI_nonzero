@@ -15,7 +15,7 @@ Usage:
     python -m chess_engine.selfplay_gen --model <best.pth> --out-dir <gen_N/selfplay> \\
         --games 3000 [--sims 100] [--c-puct 1.5] [--dirichlet-eps 0.25] \\
         [--dirichlet-alpha 0.3] [--temp-plies 30] [--max-plies 300] \\
-        [--chunk 50] [--workers 8] [--seed 0] [--device cpu]
+        [--chunk 50] [--workers 8] [--seed 0] [--device cpu] [--repetition-draws on]
 
 Output, in --out-dir:
     meta.json            written FIRST (args, model sha256, git HEAD, start time);
@@ -74,7 +74,8 @@ def play_one_game(model, device, game_seed, cfg):
     (threefold repetition is a draw) or "*" if the game hit cfg["max_plies"]. fens (FEN before each recorded move) are for
     tests only; a FEN drops an ep_square no pawn can use, which state plane 20
     still shows, so rebuild states by replaying moves, not from the FEN. cfg keys: sims, c_puct, dirichlet_eps, dirichlet_alpha,
-    temp_plies, max_plies, start_fen (None = the initial position).
+    temp_plies, max_plies, start_fen (None = the initial position),
+    repetition_draws (bool: the search scores repeated positions as draws).
     """
     board = chess.Board(cfg["start_fen"]) if cfg.get("start_fen") else chess.Board()
     gen = torch.Generator().manual_seed(game_seed)
@@ -83,7 +84,8 @@ def play_one_game(model, device, game_seed, cfg):
         root = run_search(model, board, device, num_simulations=cfg["sims"],
                           c_puct=cfg["c_puct"], prior_temp=1.0,
                           dirichlet_eps=cfg["dirichlet_eps"],
-                          dirichlet_alpha=cfg["dirichlet_alpha"], generator=gen)
+                          dirichlet_alpha=cfg["dirichlet_alpha"], generator=gen,
+                          repetition_draws=cfg["repetition_draws"])
         pi = root_visit_policy(root)
         moves, idx = legal_flat_indices(board)
         probs = np.array([pi.get(m, 0.0) for m in moves], dtype=np.float32)
@@ -263,6 +265,7 @@ def generate(args):
     cfg = {k: getattr(args, k) for k in ("sims", "c_puct", "dirichlet_eps",
                                          "dirichlet_alpha", "temp_plies",
                                          "max_plies", "start_fen")}
+    cfg["repetition_draws"] = args.repetition_draws == "on"
     jobs, skipped = [], []
     for j in range(n_jobs):
         path = part_path(args.out_dir, j)
@@ -346,6 +349,10 @@ def parse_args(argv=None):
     p.add_argument("--workers", type=int, default=8)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--device", default="cpu", choices=["cpu", "mps", "cuda"])
+    p.add_argument("--repetition-draws", default="on", choices=["on", "off"],
+                   help="the search scores repeated positions as draws (off = "
+                        "fivefold only). A meta.json written before this flag "
+                        "existed lacks it, so such a run refuses to resume")
     p.add_argument("--start-fen", default=None,
                    help="testing: start every game from this FEN instead of the initial position")
     return p.parse_args(argv)
