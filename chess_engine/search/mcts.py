@@ -177,7 +177,7 @@ def _new_node(board, path=None, irreversible=False):
 
 
 def _select(node, c_puct):
-    """PUCT: argmax over edges of q + c_puct * p * sqrt(sum_n) / (1 + n)."""
+    """PUCT: argmax over edges of q + c_puct * p * sqrt(sum_n + 1) / (1 + n)."""
     sqrt_sum = math.sqrt(node.sum_n + 1)
     best_score, best_move = -math.inf, None
     for move, edge in node.children.items():
