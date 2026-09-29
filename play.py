@@ -31,6 +31,7 @@ import torch
 
 from chess_engine.model.model import (ChessModel, PolicyModel, is_policy_only,
                                       value_head_shape)
+from chess_engine import rules
 from chess_engine.inference import select_policy_move, select_policy_topk_value_move
 from chess_engine.search import select_mcts_move
 from chess_engine.utils import run_config
@@ -153,7 +154,7 @@ def play_game(white, black, max_plies=400):
 
     resigned_by = None
     plies = 0
-    while not board.is_game_over() and plies < max_plies:
+    while rules.outcome(board) is None and plies < max_plies:
         mover_color = board.turn
         move = players[mover_color](board)
         if isinstance(move, str):  # 'quit' / 'resign'
@@ -169,15 +170,17 @@ def play_game(white, black, max_plies=400):
         print(f"{plies}. {label}: {san}")
         print(render_board(board), "\n")
 
+    outcome = rules.outcome(board)  # threefold repetition is an automatic draw
     if resigned_by is not None:
         result = "0-1" if resigned_by == chess.WHITE else "1-0"
-    elif board.is_game_over():
-        result = board.result()  # claim_draw defaults to False
+    elif outcome is not None:
+        result = outcome.result()
     else:
         result = "*"  # hit the ply cap -> unfinished
 
     game.headers["Result"] = result
-    print(f"Result: {result}")
+    ending = f" ({outcome.termination.name})" if resigned_by is None and outcome else ""
+    print(f"Result: {result}{ending}")
     return game
 
 

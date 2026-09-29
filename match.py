@@ -31,6 +31,7 @@ import chess
 import torch
 
 from play import load_model
+from chess_engine import rules
 from chess_engine.inference import select_policy_move, select_policy_topk_value_move
 from chess_engine.search import select_mcts_move
 
@@ -38,12 +39,16 @@ ENGINES = ["policy", "topk-value", "mcts"]
 
 
 def random_opening(seed, n_plies):
-    """Deterministic list of random legal moves from the start position."""
+    """Deterministic list of random legal moves from the start position.
+
+    Stops early if the line ends the game (rules.outcome, so a threefold
+    repetition counts): an opening never passes through a finished game.
+    """
     board = chess.Board()
     rng = random.Random(seed)
     moves = []
     for _ in range(n_plies):
-        if board.is_game_over():
+        if rules.outcome(board) is not None:
             break
         move = rng.choice(list(board.legal_moves))
         moves.append(move)
@@ -83,14 +88,34 @@ def play_game(model_white, model_black, device, opening, max_plies,
     The engine follows the model: each side uses whichever engine its model was
     assigned, regardless of color.
     """
+    result, plies, _ = play_game_ending(
+        model_white, model_black, device, opening, max_plies, white_engine,
+        black_engine, temperature, mcts_opts, value_white, value_black,
+        mcts_opts_black)
+    return result, plies
+
+
+def play_game_ending(model_white, model_black, device, opening, max_plies,
+                     white_engine, black_engine, temperature, mcts_opts,
+                     value_white=None, value_black=None, mcts_opts_black=None):
+    """play_game, plus how it ended: -> (result_str, total_plies, ending).
+
+    `ending` is the rules.outcome termination name (e.g. "CHECKMATE",
+    "THREEFOLD_REPETITION") or "UNFINISHED" for a game that hit the ply cap.
+    The opening is replayed move by move with the game-over check after each
+    one, so an opening that finishes the game (e.g. reaches a threefold) ends
+    it there instead of playing on.
+    """
     board = chess.Board()
     for move in opening:
         board.push(move)
+        if rules.outcome(board) is not None:
+            break
 
     if mcts_opts_black is None:
         mcts_opts_black = mcts_opts
-    plies = len(opening)
-    while not board.is_game_over() and plies < max_plies:
+    plies = len(board.move_stack)
+    while rules.outcome(board) is None and plies < max_plies:
         if board.turn == chess.WHITE:
             move = select_move(model_white, board, device, white_engine,
                                temperature, mcts_opts, value_white)
@@ -100,8 +125,10 @@ def play_game(model_white, model_black, device, opening, max_plies,
         board.push(move)
         plies += 1
 
-    result = board.result() if board.is_game_over() else "*"  # '*' = hit ply cap
-    return result, plies
+    outcome = rules.outcome(board)  # threefold repetition is an automatic draw
+    if outcome is None:
+        return "*", plies, "UNFINISHED"  # '*' = hit ply cap
+    return outcome.result(), plies, outcome.termination.name
 
 
 def score_for_a(result, a_is_white):
@@ -153,12 +180,12 @@ def _play_job(job):
         # search options follow the MODEL across the colour swap, like the
         # model/engine/value triples above -- never the colour
         opts_white, opts_black = _CFG["mcts_opts_b"], _CFG["mcts_opts_a"]
-    result, plies = play_game(
+    result, plies, ending = play_game_ending(
         white, black, _CFG["device"], opening, _CFG["max_plies"],
         white_engine, black_engine, _CFG["temperature"], opts_white,
         value_white, value_black, opts_black,
     )
-    return game_idx, a_is_white, result, plies
+    return game_idx, a_is_white, result, plies, ending
 
 
 def build_jobs(games, seed):
@@ -172,6 +199,16 @@ def build_jobs(games, seed):
             jobs.append((len(jobs), False, pair_seed))  # A is Black, same opening
         pair += 1
     return jobs
+
+
+def format_endings(results):
+    """'CHECKMATE 312, THREEFOLD_REPETITION 41, ...': game endings by
+    termination, most common first (ties by name), from _play_job results."""
+    counts = {}
+    for *_, ending in results:
+        counts[ending] = counts.get(ending, 0) + 1
+    return ", ".join(f"{name} {k}" for name, k in
+                     sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])))
 
 
 def bar(n, total):
@@ -261,7 +298,7 @@ def main():
 
     tally = {"A": 0, "B": 0, "draw": 0, "unfinished": 0}
     total_plies = 0
-    for _, a_is_white, result, plies in results:
+    for _, a_is_white, result, plies, _ in results:
         tally[score_for_a(result, a_is_white)] += 1
         total_plies += plies
 
@@ -276,6 +313,7 @@ def main():
     if decisive:
         print(f"\n  A score: {a_points:.1f}/{decisive} completed ({tally['A']}-{tally['B']}-{tally['draw']} W-L-D)")
     print(f"  avg length {total_plies / n:.0f} plies | {dt:.1f}s total | {dt / n:.2f}s/game")
+    print(f"  endings: {format_endings(results)}")
 
 
 if __name__ == "__main__":

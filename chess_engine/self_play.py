@@ -27,6 +27,7 @@ from chess_engine.model.model import ChessModel
 from chess_engine.utils.state import createStateObj, canonicalize_move
 from chess_engine.utils.utils import get_73_plane_move_encoding
 from chess_engine.utils.dataloader import DataLoader, TestLoader
+from chess_engine import rules
 from chess_engine.search import run_search, root_visit_policy
 # masked_label_smoothing_loss is imported lazily inside train()'s dataset branch:
 # importing supervised_learning at module load builds a DataLoaderCluster that
@@ -118,7 +119,7 @@ def self_play(model, device, num_games=num_games, num_simulations=NUM_SIMULATION
         records = []  # (state, pi_target, mask, side_to_move_is_white)
         ply = 0
 
-        while not board.is_game_over() and ply < max_plies:
+        while rules.outcome(board) is None and ply < max_plies:
             state = createStateObj(board)
             tree, root_key = run_search(
                 model, board, device, num_simulations=num_simulations,
@@ -137,7 +138,8 @@ def self_play(model, device, num_games=num_games, num_simulations=NUM_SIMULATION
             board.push(moves[idx])
             ply += 1
 
-        result = board.result(claim_draw=False) if board.is_game_over() else "1/2-1/2"
+        o = rules.outcome(board)  # threefold repetition is a draw
+        result = o.result() if o is not None else "1/2-1/2"
         for state, pi_target, legal_mask, stm_white in records:
             X.append(state)
             P.append(pi_target)

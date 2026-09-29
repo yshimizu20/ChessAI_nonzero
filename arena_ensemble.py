@@ -113,7 +113,7 @@ def main():
 
     tally = {"A": 0, "B": 0, "draw": 0, "unfinished": 0}
     total_plies = 0
-    for _, a_is_white, result, plies in results:
+    for _, a_is_white, result, plies, _ in results:
         tally[match.score_for_a(result, a_is_white)] += 1
         total_plies += plies
 

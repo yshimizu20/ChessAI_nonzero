@@ -6,8 +6,10 @@ root visit distribution pi (Dirichlet noise at the root, as searched) is
 recorded over EVERY legal move (0 for unvisited ones), the move is sampled
 from pi for the first --temp-plies plies and is the argmax visit count
 (ties -> smallest UCI) after that. z is the final result from the side to
-move at each recorded position. Games that hit --max-plies are discarded
-whole (no trustworthy z) and counted as `capped`.
+move at each recorded position. Games end by chess_engine.rules.outcome
+(python-chess automatic endings plus threefold repetition as a draw). Games
+that hit --max-plies are discarded whole (no trustworthy z) and counted as
+`capped`.
 
 Usage:
     python -m chess_engine.selfplay_gen --model <best.pth> --out-dir <gen_N/selfplay> \\
@@ -42,6 +44,7 @@ import numpy as np
 import torch
 
 import play
+from chess_engine import rules
 from chess_engine.detach_policy import _under_saved_models, sha256_file
 from chess_engine.model.model import is_policy_only
 from chess_engine.rl_policy import (_atomic_write, git_head, legal_flat_indices,
@@ -67,8 +70,8 @@ def play_one_game(model, device, game_seed, cfg):
 
     records: one (state int8 (21,8,8), idx int16 (k,), probs float32 (k,),
     stm_white, ply) per position, where idx lists every legal move's canonical
-    flat index and probs is pi over them. result is board.result() or "*" if
-    the game hit cfg["max_plies"]. fens (FEN before each recorded move) are for
+    flat index and probs is pi over them. result is rules.outcome(board).result()
+    (threefold repetition is a draw) or "*" if the game hit cfg["max_plies"]. fens (FEN before each recorded move) are for
     tests only; a FEN drops an ep_square no pawn can use, which state plane 20
     still shows, so rebuild states by replaying moves, not from the FEN. cfg keys: sims, c_puct, dirichlet_eps, dirichlet_alpha,
     temp_plies, max_plies, start_fen (None = the initial position).
@@ -76,7 +79,7 @@ def play_one_game(model, device, game_seed, cfg):
     board = chess.Board(cfg["start_fen"]) if cfg.get("start_fen") else chess.Board()
     gen = torch.Generator().manual_seed(game_seed)
     records, fens = [], []
-    while not board.is_game_over() and len(board.move_stack) < cfg["max_plies"]:
+    while rules.outcome(board) is None and len(board.move_stack) < cfg["max_plies"]:
         tree, root = run_search(model, board, device, num_simulations=cfg["sims"],
                                 c_puct=cfg["c_puct"], prior_temp=1.0,
                                 dirichlet_eps=cfg["dirichlet_eps"],
@@ -97,7 +100,8 @@ def play_one_game(model, device, game_seed, cfg):
             k = min((i for i in range(len(moves)) if probs[i] == best),
                     key=lambda i: moves[i].uci())
         board.push(moves[k])
-    result = board.result() if board.is_game_over() else "*"
+    o = rules.outcome(board)
+    result = o.result() if o is not None else "*"
     return records, result, fens
 
 
