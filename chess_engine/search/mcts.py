@@ -14,11 +14,15 @@ evaluation; every parent negates it exactly once as it propagates up. There is
 no negation inside expansion or terminal evaluation -- the single negation lives
 on the edge in `_simulate`.
 
-The tree is a dict keyed by board.fen(). This is a per-search position cache,
-NOT a full transposition table: FEN carries the halfmove/fullmove clocks (so
-many transpositions miss) and cannot encode repetition history (neural
-repetition awareness is deferred, see ISSUES.md T11). Draw detection uses
-python-chess defaults (claim_draw=False).
+The tree has one node per PATH: each edge owns its child node (`_Edge.child`,
+created the first time the edge is traversed), and no position key is
+computed to find a node. Transpositions (different move orders reaching the
+same position) are therefore separate nodes. In exchange, a node's history is
+fixed within a search, so whether it is game over is decided once, when the
+node is created, and cached in `_Node.terminal`. Game-over detection uses
+python-chess defaults (claim_draw=False: mate, stalemate, insufficient
+material, 75-move rule, fivefold repetition), on a board that carries the
+pre-root game history plus the search path.
 
 The search never mutates the caller's board: every simulation runs on a
 `board.copy()`.
@@ -34,25 +38,33 @@ from chess_engine.inference import _forward_policy_value, policy_value_eval
 
 
 class _Node:
-    """Per-position stats: total visits and one edge per legal move."""
+    """Per-path stats: total visits and one edge per legal move.
 
-    __slots__ = ("sum_n", "children", "expanded")
+    `terminal` is None for a live node, or its game-over value (side-to-move
+    perspective), fixed when the node is created: a terminal node is never
+    expanded.
+    """
 
-    def __init__(self):
+    __slots__ = ("sum_n", "children", "expanded", "terminal")
+
+    def __init__(self, terminal=None):
         self.sum_n = 0
         self.children = {}  # chess.Move -> _Edge
         self.expanded = False
+        self.terminal = terminal
 
 
 class _Edge:
-    """Per-move stats: visit count, value sum, prior."""
+    """Per-move stats: visit count, value sum, prior, and the child node
+    (None until the edge is first traversed)."""
 
-    __slots__ = ("n", "w", "p")
+    __slots__ = ("n", "w", "p", "child")
 
     def __init__(self, prior):
         self.n = 0
         self.w = 0.0
         self.p = prior
+        self.child = None
 
     @property
     def q(self):
@@ -60,19 +72,27 @@ class _Edge:
 
 
 def _terminal_value(board):
-    """Game-over value from the side-to-move perspective.
+    """Game-over value from the side-to-move perspective (board must be over).
 
     A checkmated side is the side to move (it has no moves) and gets -1; a draw
-    gets 0. `board.result()` is White-absolute, so flip it for Black to move.
+    gets 0.
     """
-    result = board.result(claim_draw=False)
-    if result == "1-0":
-        z = 1.0
-    elif result == "0-1":
-        z = -1.0
-    else:
+    return _outcome_value(board.outcome(claim_draw=False), board.turn)
+
+
+def _outcome_value(outcome, turn):
+    """chess.Outcome -> value for the side `turn` (to move): +1 / 0 / -1."""
+    if outcome.winner is None:
         return 0.0
-    return z if board.turn == chess.WHITE else -z
+    return 1.0 if outcome.winner == turn else -1.0
+
+
+def _new_node(board):
+    """Node for `board` (the position just reached), game-over status fixed."""
+    outcome = board.outcome(claim_draw=False)
+    if outcome is not None:
+        return _Node(terminal=_outcome_value(outcome, board.turn))
+    return _Node()
 
 
 def _select(node, c_puct):
@@ -106,22 +126,22 @@ def _expand(node, model, board, device, prior_temp, value_model=None):
     return value
 
 
-def _simulate(tree, model, board, device, c_puct, prior_temp, value_model=None):
-    """One simulation from `board` (a private copy). Returns the leaf value
-    from the perspective of `board`'s side to move."""
-    if board.is_game_over():
-        return _terminal_value(board)
-
-    node = tree.setdefault(board.fen(), _Node())
+def _simulate(node, model, board, device, c_puct, prior_temp, value_model=None):
+    """One simulation from `node`, whose position is `board` (a private copy).
+    Returns the leaf value from the perspective of `board`'s side to move."""
+    if node.terminal is not None:
+        return node.terminal
     if not node.expanded:
         return _expand(node, model, board, device, prior_temp, value_model)
 
     move = _select(node, c_puct)
+    edge = node.children[move]
     board.push(move)
-    leaf_v = -_simulate(tree, model, board, device, c_puct, prior_temp,
+    if edge.child is None:
+        edge.child = _new_node(board)
+    leaf_v = -_simulate(edge.child, model, board, device, c_puct, prior_temp,
                         value_model)
 
-    edge = node.children[move]
     edge.n += 1
     edge.w += leaf_v
     node.sum_n += 1
@@ -133,8 +153,8 @@ def run_search(model, board, device, num_simulations=100, c_puct=1.5,
                generator=None, value_model=None):
     """Run MCTS from `board` without mutating it.
 
-    Returns (tree, root_key) where tree[root_key] is the expanded root _Node;
-    inspect tree[root_key].children[move].n / .q for per-move stats.
+    Returns the expanded root _Node; inspect root.children[move].n / .q for
+    per-move stats and root.children[move].child for the subtree.
 
     Dirichlet root noise (off by default) mixes into the root priors only, for
     exploration/variety: p <- (1-eps)*p + eps*noise. When `generator` is given
@@ -150,9 +170,7 @@ def run_search(model, board, device, num_simulations=100, c_puct=1.5,
     if board.is_game_over() or not any(board.legal_moves):
         raise ValueError("No legal moves in this position")
 
-    tree = {}
-    root_key = board.fen()
-    root = tree.setdefault(root_key, _Node())
+    root = _Node()
 
     priors, _ = policy_value_eval(model, board, device, prior_temp=prior_temp)
     moves = list(priors.keys())
@@ -170,13 +188,13 @@ def run_search(model, board, device, num_simulations=100, c_puct=1.5,
     root.expanded = True
 
     for _ in range(num_simulations):
-        _simulate(tree, model, board.copy(), device, c_puct, prior_temp,
+        _simulate(root, model, board.copy(), device, c_puct, prior_temp,
                   value_model)
 
-    return tree, root_key
+    return root
 
 
-def root_visit_policy(tree, root_key):
+def root_visit_policy(root):
     """Normalized MCTS visit-count policy at the root: {move: prob}.
 
     This is the AlphaZero self-play policy target (pi) -- the distribution the
@@ -184,7 +202,7 @@ def root_visit_policy(tree, root_key):
     simulation descended past the root (num_simulations too small to visit any
     edge), which run_search's pre-expansion + >=1 sim makes unreachable here.
     """
-    children = tree[root_key].children
+    children = root.children
     total = sum(edge.n for edge in children.values())
     if total == 0:
         return {move: edge.p for move, edge in children.items()}
@@ -201,13 +219,13 @@ def select_mcts_move(model, board, device, num_simulations=100, c_puct=1.5,
 
     Same call shape as the inference.py selectors. Never mutates `board`.
     """
-    tree, root_key = run_search(
+    root = run_search(
         model, board, device, num_simulations=num_simulations, c_puct=c_puct,
         prior_temp=prior_temp, dirichlet_eps=dirichlet_eps,
         dirichlet_alpha=dirichlet_alpha, generator=generator,
         value_model=value_model,
     )
-    children = tree[root_key].children
+    children = root.children
     moves = list(children.keys())
 
     if temperature and temperature > 0:

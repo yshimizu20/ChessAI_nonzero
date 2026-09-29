@@ -108,11 +108,11 @@ class TestTwoNetSearch:
         other = ChessModel(verbose=False)
         model.eval(), other.eval()
         board = chess.Board()
-        tree_a, key = run_search(model, board, DEVICE, num_simulations=8)
-        tree_b, _ = run_search(model, board, DEVICE, num_simulations=8,
-                               value_model=other)
-        qs_a = {m: e.q for m, e in tree_a[key].children.items()}
-        qs_b = {m: e.q for m, e in tree_b[key].children.items()}
+        root_a = run_search(model, board, DEVICE, num_simulations=8)
+        root_b = run_search(model, board, DEVICE, num_simulations=8,
+                            value_model=other)
+        qs_a = {m: e.q for m, e in root_a.children.items()}
+        qs_b = {m: e.q for m, e in root_b.children.items()}
         assert qs_a != qs_b  # different leaf values reach the root
 
 

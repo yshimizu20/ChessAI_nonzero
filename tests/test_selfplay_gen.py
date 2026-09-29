@@ -82,9 +82,9 @@ def test_pi_equals_root_visit_fractions(net, monkeypatch):
     real = selfplay_gen.run_search
 
     def spy(model, board, *a, **kw):
-        tree, root = real(model, board, *a, **kw)
-        trees.append((board.fen(), {m: e.n for m, e in tree[root].children.items()}))
-        return tree, root
+        root = real(model, board, *a, **kw)
+        trees.append((board.fen(), {m: e.n for m, e in root.children.items()}))
+        return root
 
     monkeypatch.setattr(selfplay_gen, "run_search", spy)
     with torch.no_grad():

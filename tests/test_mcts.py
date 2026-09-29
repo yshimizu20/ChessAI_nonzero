@@ -115,8 +115,7 @@ def test_backup_sign_mate_edge_positive_others_zero():
     decoy = next(m for m in board.legal_moves if m != WHITE_MATE)
     model = _fake_model_favoring(board, decoy)
 
-    tree, root_key = run_search(model, board, DEVICE, num_simulations=100)
-    children = tree[root_key].children
+    children = run_search(model, board, DEVICE, num_simulations=100).children
     assert children[WHITE_MATE].q > 0.99
     # Every visited non-mating edge has value ~0 (constant-zero value head).
     for move, edge in children.items():
@@ -131,15 +130,12 @@ def test_backup_sign_two_ply_alternates():
     negation across two recursive nodes, which the one-ply mate test cannot."""
     board = chess.Board(FORCED_LOSS_FEN)
     assert not board.is_game_over() and board.turn == chess.WHITE
-    tree, root_key = run_search(_ZeroModel(), board, DEVICE, num_simulations=300)
+    root = run_search(_ZeroModel(), board, DEVICE, num_simulations=300)
 
-    root = tree[root_key]
     root_move = max(root.children, key=lambda m: root.children[m].n)
     assert root.children[root_move].q < -0.5  # White is walking into mate
 
-    child_board = board.copy()
-    child_board.push(root_move)
-    child = tree[child_board.fen()]
+    child = root.children[root_move].child
     child_move = max(child.children, key=lambda m: child.children[m].n)
     assert child.children[child_move].q > 0.99  # Black's mate: opposite sign
 
@@ -169,8 +165,8 @@ def test_returns_legal_move(random_model):
 
 def test_visits_sum_to_num_simulations(random_model):
     board = chess.Board()
-    tree, root_key = run_search(random_model, board, DEVICE, num_simulations=30)
-    assert sum(e.n for e in tree[root_key].children.values()) == 30
+    root = run_search(random_model, board, DEVICE, num_simulations=30)
+    assert sum(e.n for e in root.children.values()) == 30
 
 
 def test_temperature_zero_is_deterministic(random_model):

@@ -121,11 +121,11 @@ def self_play(model, device, num_games=num_games, num_simulations=NUM_SIMULATION
 
         while rules.outcome(board) is None and ply < max_plies:
             state = createStateObj(board)
-            tree, root_key = run_search(
+            root = run_search(
                 model, board, device, num_simulations=num_simulations,
                 dirichlet_eps=dirichlet_eps, dirichlet_alpha=dirichlet_alpha,
             )
-            pi_dict = root_visit_policy(tree, root_key)
+            pi_dict = root_visit_policy(root)
             pi_target, legal_mask = _encode_policy_and_mask(board, pi_dict)
             records.append((state, pi_target, legal_mask, board.turn == chess.WHITE))
 

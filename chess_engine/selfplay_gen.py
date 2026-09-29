@@ -80,11 +80,11 @@ def play_one_game(model, device, game_seed, cfg):
     gen = torch.Generator().manual_seed(game_seed)
     records, fens = [], []
     while rules.outcome(board) is None and len(board.move_stack) < cfg["max_plies"]:
-        tree, root = run_search(model, board, device, num_simulations=cfg["sims"],
-                                c_puct=cfg["c_puct"], prior_temp=1.0,
-                                dirichlet_eps=cfg["dirichlet_eps"],
-                                dirichlet_alpha=cfg["dirichlet_alpha"], generator=gen)
-        pi = root_visit_policy(tree, root)
+        root = run_search(model, board, device, num_simulations=cfg["sims"],
+                          c_puct=cfg["c_puct"], prior_temp=1.0,
+                          dirichlet_eps=cfg["dirichlet_eps"],
+                          dirichlet_alpha=cfg["dirichlet_alpha"], generator=gen)
+        pi = root_visit_policy(root)
         moves, idx = legal_flat_indices(board)
         probs = np.array([pi.get(m, 0.0) for m in moves], dtype=np.float32)
         if abs(float(probs.sum()) - 1.0) >= 1e-4:

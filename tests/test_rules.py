@@ -187,7 +187,7 @@ def test_selfplay_game_stops_at_threefold_with_zero_z(monkeypatch):
 
     def fake_search(model, board, *a, **kw):
         shuffle["move"] = _shuffle_move(board)
-        return None, None
+        return None
 
     monkeypatch.setattr(selfplay_gen, "run_search", fake_search)
     monkeypatch.setattr(selfplay_gen, "root_visit_policy",
