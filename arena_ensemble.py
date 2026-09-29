@@ -5,8 +5,10 @@
 that command line. This driver reuses match.py's worker machinery unchanged and
 only swaps in its own pool initializer, which builds the ensemble inside each
 worker. Everything else -- paired openings, colour reversal, the ply cap, the
-tally -- is match.py's code, so results are directly comparable with every
-earlier arena.
+tally -- is match.py's code, so results are directly comparable with other
+match.py arenas played under the same rules. Since games are adjudicated at
+threefold repetition (chess_engine/rules.py), arenas from before that change
+(fivefold adjudication) are not comparable.
 
     python arena_ensemble.py --games 500 --workers 6 --seed 0
 

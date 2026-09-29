@@ -72,8 +72,8 @@ def test_castling_rights_are_part_of_the_position():
 
 
 def test_legal_ep_capture_is_part_of_the_position():
-    # Black d5 pawn can take e4 en passant right after e2e4; one move pair
-    # later the same placement recurs without the ep right.
+    # Black's d4 pawn can take e2-e4 en passant (on e3); after two king
+    # move pairs the same placement recurs without the ep right.
     board = chess.Board("4k3/8/8/8/3p4/8/4P3/4K3 w - - 0 1")
     board.push_san("e4")
     assert board.has_legal_en_passant()
