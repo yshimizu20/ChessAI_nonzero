@@ -269,7 +269,10 @@ def subtree(root, moves):
     """The node reached from `root` by `moves` (edge by edge), for reuse as a
     search root, or None: a move missing from the tree, an edge never
     traversed, a terminal node on the way or at the end, or an end node never
-    expanded. Pure: no stats change."""
+    expanded. Pure: no stats change. `moves` must be non-empty: a search root
+    is not itself reusable (it stores no position key)."""
+    if not moves:
+        raise ValueError("subtree needs at least one move")
     node = root
     for move in moves:
         edge = node.children.get(move)

@@ -51,14 +51,15 @@ def model():
     return _model()
 
 
-def _stub_cycle(monkeypatch):
+def _stub_cycle(monkeypatch, value=lambda board: 0.0):
     """~0.999 of the prior on the knight-shuffle move of the moment (Nf3, Nf6,
-    Ng1, Ng8 in turn, by ply from an empty stack), value 0 everywhere."""
+    Ng1, Ng8 in turn, by ply from an empty stack), value(board) for the side
+    to move."""
     def fake(model, board, device, prior_temp=1.0):
         want = board.parse_san(SHUFFLE[len(board.move_stack) % 4])
         moves = list(board.legal_moves)
         rest = 0.001 / (len(moves) - 1)
-        return {m: 0.999 if m == want else rest for m in moves}, 0.0
+        return {m: 0.999 if m == want else rest for m in moves}, value(board)
 
     monkeypatch.setattr(mcts, "policy_value_eval", fake)
 
@@ -143,7 +144,8 @@ def test_subtree_follows_one_and_two_moves(model):
     assert subtree(root, [m1]) is child
     m2 = max(child.children, key=lambda m: child.children[m].n)
     assert subtree(root, [m1, m2]) is child.children[m2].child
-    assert subtree(root, []) is root
+    with pytest.raises(ValueError, match="at least one move"):
+        subtree(root, [])  # a search root is not reusable
 
 
 def test_subtree_returns_none_when_nothing_is_kept(model, monkeypatch):
@@ -378,12 +380,13 @@ def _reuse_game(model, sims, eps, temp_plies, max_plies, two_ply, seed,
 @pytest.mark.parametrize("two_ply", [False, True], ids=["1-ply", "2-ply"])
 def test_invariants_and_oracle_over_full_games(model, two_ply, capsys):
     stats = None
-    for seed in (1, 2):
+    for seed in (2, 5):  # small-model games that finish in both modes
         stats, board = _reuse_game(model, sims=30, eps=0.25, temp_plies=10,
                                    max_plies=300, two_ply=two_ply, seed=seed,
                                    stats=stats)
+        o = rules.outcome(board)
+        assert o is not None  # a full game, not a capped one
         with capsys.disabled():
-            o = rules.outcome(board)
             print(f"\n[reuse {'2' if two_ply else '1'}-ply seed {seed}] "
                   f"{len(board.move_stack)} plies, "
                   f"{o.termination.name if o else 'CAPPED'}")
@@ -416,8 +419,10 @@ STALE_LINE = SHUFFLE[1:]  # Nf6 Ng1 Ng8, from the root after 1.Nf3
 
 def _stale_fixture(monkeypatch, sans=()):
     """Search from `sans` so that `sans + Nf3 Nf6 Ng1 Ng8` is explored, then
-    promote the subtree after Nf3. -> (new root, board after Nf3)."""
-    _stub_cycle(monkeypatch)
+    promote the subtree after Nf3. -> (new root, board after Nf3). Leaf values
+    differ by ply (a constant would cancel along a line, sign alternating by
+    depth), so every w off the draw is nonzero and must survive."""
+    _stub_cycle(monkeypatch, value=lambda board: 0.1 * (1 + len(board.move_stack) % 4))
     board = _board(*sans)
     root = run_search(None, board, CPU, num_simulations=12)
     nf3 = board.parse_san("Nf3")
@@ -438,6 +443,8 @@ def test_5a_drop_stale_draws_arithmetic(monkeypatch):
         ancestors.append((node, node.children[move]))
         node = node.children[move].child
     k = draw_edge.n
+    assert ancestors[-1][1] is draw_edge
+    assert all(e.w != 0.0 for _, e in ancestors[:-1])  # the w that must survive
     edges_before = {p: (e.n, e.w.hex()) for p, e in _all_edges(new_root)}
     sums_before = [n.sum_n for n, _ in ancestors]
     ancestor_ids = {id(e) for _, e in ancestors}
