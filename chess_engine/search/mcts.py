@@ -40,8 +40,24 @@ One pre-root occurrence alone is not enough: the opponent could still deviate.
 The root itself is never a draw: the search must return a move.
 `repetition_draws=False` keeps the old rule (only python-chess's fivefold).
 
+Tree reuse (`run_search(..., reuse_root=subtree(prev_root, moves_played))`,
+off by default). A tree may outlive its search: after a move is played, the
+subtree under it becomes the next search's root, and the search runs only
+enough new simulations to bring the root back to `num_simulations` visits.
+The reused root keeps its priors (no re-evaluation) and gets fresh Dirichlet
+noise. Cached python-chess terminals stay valid, since a node's board history
+(game + path) is the same move sequence under either root. Repetition draws
+do not: re-rooting moves the old root (and any position between it and the
+new root) from the search path into the pre-root history, which can only turn
+a repetition draw into a live node, never the reverse (in_tree + in_history
+is unchanged and in_tree can only drop). `_drop_stale_draws` re-scores every
+repetition-draw node under the new root and removes each one that is now
+live: its edge count is subtracted from every ancestor (its value sum was
+exactly 0.0, so no `w` changes), and the edge is re-created by the next
+simulation through it, under the new path.
+
 The search never mutates the caller's board: every simulation runs on a
-`board.copy()`.
+`board.copy()`. With `reuse_root` it does mutate that tree.
 """
 
 import math
@@ -61,7 +77,10 @@ class _Node:
 
     `key` (repetition_draws only) is the position's _transposition_key() and
     `irreversible` whether the move into it was irreversible (nothing before it
-    can repeat).
+    can repeat). Live nodes and repetition draws store both; python-chess
+    terminals keep key=None. So a node is a repetition draw iff `terminal is not
+    None and key is not None` (`_is_repetition_draw`), and a draw remembers why
+    it is one, which a re-rooted tree needs (`_drop_stale_draws`).
     """
 
     __slots__ = ("sum_n", "children", "expanded", "terminal", "key", "irreversible")
@@ -73,6 +92,10 @@ class _Node:
         self.terminal = terminal
         self.key = key
         self.irreversible = irreversible
+
+
+def _is_repetition_draw(node):
+    return node.terminal is not None and node.key is not None
 
 
 class _Edge:
@@ -164,6 +187,9 @@ def _new_node(board, path=None, irreversible=False):
 
     Order: python-chess game over first (a mate stays a mate), then, with a
     `path` (repetition_draws), the repetition rule; otherwise a live node.
+    A repetition draw keeps its key and irreversible flag so a re-rooted tree
+    can re-score it (a fresh search never reads them: _simulate pushes a
+    terminal child's key and pops it without looking).
     """
     outcome = board.outcome(claim_draw=False)
     if outcome is not None:
@@ -172,7 +198,7 @@ def _new_node(board, path=None, irreversible=False):
         return _Node()
     key = board._transposition_key()
     if path.is_draw(key, irreversible):
-        return _Node(terminal=0.0)
+        return _Node(terminal=0.0, key=key, irreversible=irreversible)
     return _Node(key=key, irreversible=irreversible)
 
 
@@ -239,13 +265,122 @@ def _simulate(node, model, board, device, c_puct, prior_temp, value_model=None,
     return leaf_v
 
 
+def subtree(root, moves):
+    """The node reached from `root` by `moves` (edge by edge), for reuse as a
+    search root, or None: a move missing from the tree, an edge never
+    traversed, a terminal node on the way or at the end, or an end node never
+    expanded. Pure: no stats change."""
+    node = root
+    for move in moves:
+        edge = node.children.get(move)
+        if edge is None or edge.child is None or edge.child.terminal is not None:
+            return None
+        node = edge.child
+    return node if node.expanded else None
+
+
+def _drop_stale_draws(root, pre_root, root_key):
+    """Remove the repetition draws that are live under the new root. -> the
+    number of visits removed.
+
+    Walks the reused tree with the repetition path of the NEW root. A draw
+    whose position `_Path.is_draw` now calls live loses its visits: k = edge.n
+    is subtracted from every ancestor edge's n and every ancestor node's sum_n
+    (the root included), and the edge forgets its child, so the next
+    simulation through it re-creates the node under the new path. No w
+    changes: a draw leaf backs up exactly 0.0 at every level. The walk also
+    asserts the one-way rule of the module docstring (no live node became a
+    draw).
+    """
+    path = _Path(pre_root, root_key)
+    ancestors = []  # (node, edge taken) from the root down to the current node
+    removed = 0
+
+    def walk(node):
+        nonlocal removed
+        for edge in node.children.values():
+            child = edge.child
+            if child is None:
+                continue
+            if _is_repetition_draw(child):
+                if path.is_draw(child.key, child.irreversible):
+                    continue
+                k = edge.n
+                assert edge.w == 0.0, f"repetition draw with w={edge.w}"
+                for anc_node, anc_edge in ancestors:
+                    anc_edge.n -= k
+                    anc_node.sum_n -= k
+                node.sum_n -= k
+                edge.n = 0
+                edge.child = None
+                removed += k
+            elif child.terminal is None:
+                assert not path.is_draw(child.key, child.irreversible), \
+                    "a live node became a repetition draw after re-rooting"
+                path.push(child.key, child.irreversible)
+                ancestors.append((node, edge))
+                walk(child)
+                ancestors.pop()
+                path.pop()
+
+    walk(root)
+    return removed
+
+
+def _check_tree(root):
+    """Assert the visit-accounting invariants over the whole tree (tests only;
+    run_search does not call it)."""
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        assert node.sum_n == sum(e.n for e in node.children.values()), \
+            f"sum_n {node.sum_n} != sum of edge n"
+        for move, edge in node.children.items():
+            child = edge.child
+            if child is None:
+                assert edge.n == 0, f"{move}: n={edge.n} with no child"
+            elif child.terminal is not None:
+                assert child.sum_n == 0, f"{move}: terminal child with sum_n={child.sum_n}"
+                if _is_repetition_draw(child):
+                    assert edge.w == 0.0, f"{move}: repetition draw with w={edge.w}"
+            else:
+                assert child.expanded, f"{move}: live child never expanded"
+                assert edge.n == child.sum_n + 1, \
+                    f"{move}: n={edge.n} != child.sum_n {child.sum_n} + 1"
+                stack.append(child)
+
+
+def _dirichlet_noise(num_moves, dirichlet_alpha, generator):
+    """Root noise; with a `generator` its seed is one torch.randint draw."""
+    seed = None
+    if generator is not None:
+        seed = int(torch.randint(0, 2 ** 31 - 1, (1,), generator=generator).item())
+    return np.random.default_rng(seed).dirichlet([dirichlet_alpha] * num_moves)
+
+
+def _check_reuse_root(node, board, repetition_draws):
+    """Cheap sanity checks on a reuse_root (not a proof that it is `board`'s
+    node: see run_search). Raises ValueError."""
+    if not node.expanded or node.terminal is not None:
+        raise ValueError("reuse_root must be an expanded, non-terminal node")
+    if set(node.children) != set(board.legal_moves):
+        raise ValueError("reuse_root's moves are not the board's legal moves")
+    if repetition_draws:
+        if node.key != board._transposition_key():
+            raise ValueError("reuse_root is not the board's position")
+    elif node.key is not None:
+        raise ValueError("reuse_root was searched with repetition_draws=True")
+
+
 def run_search(model, board, device, num_simulations=100, c_puct=1.5,
                prior_temp=1.0, dirichlet_eps=0.0, dirichlet_alpha=0.3,
-               generator=None, value_model=None, repetition_draws=True):
+               generator=None, value_model=None, repetition_draws=True,
+               reuse_root=None):
     """Run MCTS from `board` without mutating it.
 
     Returns the expanded root _Node; inspect root.children[move].n / .q for
-    per-move stats and root.children[move].child for the subtree.
+    per-move stats and root.children[move].child for the subtree. The root
+    ends with exactly `num_simulations` visits (root.sum_n).
 
     Dirichlet root noise (off by default) mixes into the root priors only, for
     exploration/variety: p <- (1-eps)*p + eps*noise. When `generator` is given
@@ -260,11 +395,28 @@ def run_search(model, board, device, num_simulations=100, c_puct=1.5,
     the module docstring); False keeps python-chess's fivefold-only rule. The
     pre-root history comes from `board.move_stack`: a board built from a FEN
     has none, so repetition counting starts there.
+
+    `reuse_root` (tree reuse; None = a fresh tree) is `subtree(prev_root,
+    moves)` of an earlier search, and becomes this search's root: its stale
+    repetition draws are dropped, noise is mixed into its priors (not
+    re-evaluated: they are the same pure priors a fresh root would get), and
+    only num_simulations - reuse_root.sum_n new simulations run. The caller
+    guarantees that `board` is the earlier board plus exactly `moves`, with
+    its move_stack intact, and the same model, c_puct, prior_temp, value_model
+    and repetition_draws; the checks here only catch gross misuse (wrong move
+    set, wrong position key, the other repetition rule, a terminal or
+    unexpanded node, a budget already spent) and raise ValueError.
     """
     if num_simulations < 1:
         raise ValueError("num_simulations must be >= 1")
     if board.is_game_over() or not any(board.legal_moves):
         raise ValueError("No legal moves in this position")
+
+    if reuse_root is not None:
+        return _search_reused(model, board, device, num_simulations, c_puct,
+                              prior_temp, dirichlet_eps, dirichlet_alpha,
+                              generator, value_model, repetition_draws,
+                              reuse_root)
 
     root = _Node()
 
@@ -273,10 +425,7 @@ def run_search(model, board, device, num_simulations=100, c_puct=1.5,
     if not moves:  # legal but unencodable moves
         raise ValueError("No encodable legal moves in this position")
     if dirichlet_eps > 0:
-        seed = None
-        if generator is not None:
-            seed = int(torch.randint(0, 2 ** 31 - 1, (1,), generator=generator).item())
-        noise = np.random.default_rng(seed).dirichlet([dirichlet_alpha] * len(moves))
+        noise = _dirichlet_noise(len(moves), dirichlet_alpha, generator)
         for i, move in enumerate(moves):
             priors[move] = (1 - dirichlet_eps) * priors[move] + dirichlet_eps * noise[i]
     for move in moves:
@@ -290,6 +439,35 @@ def run_search(model, board, device, num_simulations=100, c_puct=1.5,
         _simulate(root, model, board.copy(), device, c_puct, prior_temp,
                   value_model, path)
 
+    assert root.sum_n == num_simulations, (root.sum_n, num_simulations)
+    return root
+
+
+def _search_reused(model, board, device, num_simulations, c_puct, prior_temp,
+                   dirichlet_eps, dirichlet_alpha, generator, value_model,
+                   repetition_draws, root):
+    """run_search from the reused node `root` (see run_search)."""
+    _check_reuse_root(root, board, repetition_draws)
+    pre_root = _pre_root_counts(board) if repetition_draws else None
+    root_key = board._transposition_key() if repetition_draws else None
+    if repetition_draws:
+        _drop_stale_draws(root, pre_root, root_key)
+    sims = num_simulations - root.sum_n
+    if sims < 1:
+        raise ValueError(f"reuse_root already has {root.sum_n} visits; "
+                         f"num_simulations={num_simulations} leaves no new simulation")
+    if dirichlet_eps > 0:
+        edges = list(root.children.values())
+        noise = _dirichlet_noise(len(edges), dirichlet_alpha, generator)
+        for i, edge in enumerate(edges):
+            edge.p = (1 - dirichlet_eps) * edge.p + dirichlet_eps * noise[i]
+
+    for _ in range(sims):
+        path = _Path(pre_root, root_key) if repetition_draws else None
+        _simulate(root, model, board.copy(), device, c_puct, prior_temp,
+                  value_model, path)
+
+    assert root.sum_n == num_simulations, (root.sum_n, num_simulations)
     return root
 
 
@@ -312,10 +490,8 @@ def select_mcts_move(model, board, device, num_simulations=100, c_puct=1.5,
                      temperature=0.0, prior_temp=1.0, dirichlet_eps=0.0,
                      dirichlet_alpha=0.3, generator=None, value_model=None,
                      repetition_draws=True):
-    """Pick a move by running MCTS and reading the root visit counts.
-
-    temperature == 0: argmax visit count (deterministic; ties broken by UCI).
-    temperature  > 0: sample from visits ** (1 / temperature).
+    """Pick a move by running MCTS and reading the root visit counts
+    (run_search + pick_move; a fresh tree every call).
 
     Same call shape as the inference.py selectors. Never mutates `board`.
     """
@@ -325,6 +501,15 @@ def select_mcts_move(model, board, device, num_simulations=100, c_puct=1.5,
         dirichlet_alpha=dirichlet_alpha, generator=generator,
         value_model=value_model, repetition_draws=repetition_draws,
     )
+    return pick_move(root, temperature, generator)
+
+
+def pick_move(root, temperature, generator=None):
+    """A move from a searched root's visit counts.
+
+    temperature == 0: argmax visit count (deterministic; ties broken by UCI).
+    temperature  > 0: sample from visits ** (1 / temperature).
+    """
     children = root.children
     moves = list(children.keys())
 
