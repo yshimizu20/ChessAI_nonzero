@@ -11,11 +11,17 @@ move at each recorded position. Games end by chess_engine.rules.outcome
 that hit --max-plies are discarded whole (no trustworthy z) and counted as
 `capped`.
 
+--tree-reuse on (default off): the next search starts from the subtree under
+the move just played (mcts.subtree / run_search reuse_root) and tops its root
+up to --sims visits, so pi keeps the same total mass but about half of it was
+searched before this root got its Dirichlet noise. Off is today's search.
+
 Usage:
     python -m chess_engine.selfplay_gen --model <best.pth> --out-dir <gen_N/selfplay> \\
         --games 3000 [--sims 100] [--c-puct 1.5] [--dirichlet-eps 0.25] \\
         [--dirichlet-alpha 0.3] [--temp-plies 30] [--max-plies 300] \\
-        [--chunk 50] [--workers 8] [--seed 0] [--device cpu] [--repetition-draws on]
+        [--chunk 50] [--workers 8] [--seed 0] [--device cpu] [--repetition-draws on] \\
+        [--tree-reuse off]
 
 Output, in --out-dir:
     meta.json            written FIRST (args, model sha256, git HEAD, start time);
@@ -49,7 +55,7 @@ from chess_engine.detach_policy import _under_saved_models, sha256_file
 from chess_engine.model.model import is_policy_only
 from chess_engine.rl_policy import (_atomic_write, git_head, legal_flat_indices,
                                     save_json, state_int8)
-from chess_engine.search.mcts import root_visit_policy, run_search
+from chess_engine.search.mcts import root_visit_policy, run_search, subtree
 from chess_engine.value_data_gen import z_from_result
 
 GAME_SEED_STRIDE = 1_000_003
@@ -75,17 +81,22 @@ def play_one_game(model, device, game_seed, cfg):
     tests only; a FEN drops an ep_square no pawn can use, which state plane 20
     still shows, so rebuild states by replaying moves, not from the FEN. cfg keys: sims, c_puct, dirichlet_eps, dirichlet_alpha,
     temp_plies, max_plies, start_fen (None = the initial position),
-    repetition_draws (bool: the search scores repeated positions as draws).
+    repetition_draws (bool: the search scores repeated positions as draws),
+    tree_reuse (bool, absent = off: each search starts from the previous
+    search's subtree under the move played).
     """
     board = chess.Board(cfg["start_fen"]) if cfg.get("start_fen") else chess.Board()
     gen = torch.Generator().manual_seed(game_seed)
     records, fens = [], []
+    tree_reuse = cfg.get("tree_reuse", False)  # absent = off, which is today's search
+    reuse = None
     while rules.outcome(board) is None and len(board.move_stack) < cfg["max_plies"]:
         root = run_search(model, board, device, num_simulations=cfg["sims"],
                           c_puct=cfg["c_puct"], prior_temp=1.0,
                           dirichlet_eps=cfg["dirichlet_eps"],
                           dirichlet_alpha=cfg["dirichlet_alpha"], generator=gen,
-                          repetition_draws=cfg["repetition_draws"])
+                          repetition_draws=cfg["repetition_draws"],
+                          reuse_root=reuse)
         pi = root_visit_policy(root)
         moves, idx = legal_flat_indices(board)
         probs = np.array([pi.get(m, 0.0) for m in moves], dtype=np.float32)
@@ -101,6 +112,8 @@ def play_one_game(model, device, game_seed, cfg):
             best = probs.max()
             k = min((i for i in range(len(moves)) if probs[i] == best),
                     key=lambda i: moves[i].uci())
+        if tree_reuse:
+            reuse = subtree(root, [moves[k]])
         board.push(moves[k])
     o = rules.outcome(board)
     result = o.result() if o is not None else "*"
@@ -266,6 +279,7 @@ def generate(args):
                                          "dirichlet_alpha", "temp_plies",
                                          "max_plies", "start_fen")}
     cfg["repetition_draws"] = args.repetition_draws == "on"
+    cfg["tree_reuse"] = args.tree_reuse == "on"
     jobs, skipped = [], []
     for j in range(n_jobs):
         path = part_path(args.out_dir, j)
@@ -353,6 +367,11 @@ def parse_args(argv=None):
                    help="the search scores repeated positions as draws (off = "
                         "fivefold only). A meta.json written before this flag "
                         "existed lacks it, so such a run refuses to resume")
+    p.add_argument("--tree-reuse", default="off", choices=["on", "off"],
+                   help="start each search from the previous search's subtree "
+                        "under the move played, topped up to --sims root visits. "
+                        "A meta.json written before this flag existed lacks it, "
+                        "so such a run refuses to resume")
     p.add_argument("--start-fen", default=None,
                    help="testing: start every game from this FEN instead of the initial position")
     return p.parse_args(argv)

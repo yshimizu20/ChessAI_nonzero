@@ -20,9 +20,15 @@ Examples:
     python match.py --model-a 100000 --model-b 100000 \
         --value-model-a runs/10m/value_net/model_225000_vnet_fb2.pth \
         --engine mcts --c-puct-a 0.5 --c-puct-b 1.5 --games 500
+
+    # MCTS tree reuse on one side only (each side keeps its own tree and
+    # descends it by its own move plus the reply); per-game results to JSON
+    python match.py --model-a 100000 --model-b 100000 --engine mcts \
+        --tree-reuse-a on --tree-reuse-b off --results-json results.json
 """
 
 import argparse
+import json
 import random
 import time
 from concurrent.futures import ProcessPoolExecutor
@@ -34,6 +40,7 @@ from play import load_model
 from chess_engine import rules
 from chess_engine.inference import select_policy_move, select_policy_topk_value_move
 from chess_engine.search import select_mcts_move
+from chess_engine.search.mcts import pick_move, run_search, subtree
 
 ENGINES = ["policy", "topk-value", "mcts"]
 
@@ -79,6 +86,32 @@ def select_move(model, board, device, engine, temperature, mcts_opts,
     return select_policy_move(model, board, device, temperature=temperature)
 
 
+def select_mcts_move_reusing(model, board, device, temperature, mcts_opts,
+                             value_model, tree):
+    """MCTS move that reuses this side's previous tree. -> (move, new tree).
+
+    `tree` is (root, plies at that search) from this side's previous call, or
+    None on its first move. The kept subtree is the one under every move played
+    since (its own move and the reply); subtree() returning None means a fresh
+    search.
+    """
+    reuse = None
+    if tree is not None:
+        root, plies_at_search = tree
+        reuse = subtree(root, board.move_stack[plies_at_search:])
+    root = run_search(
+        model, board, device,
+        num_simulations=mcts_opts["sims"], c_puct=mcts_opts["c_puct"],
+        prior_temp=mcts_opts["prior_temp"],
+        dirichlet_eps=mcts_opts["dirichlet_eps"],
+        dirichlet_alpha=mcts_opts["dirichlet_alpha"],
+        value_model=value_model,
+        repetition_draws=mcts_opts["repetition_draws"],
+        reuse_root=reuse,
+    )
+    return pick_move(root, temperature), (root, len(board.move_stack))
+
+
 def play_game(model_white, model_black, device, opening, max_plies,
               white_engine, black_engine, temperature, mcts_opts,
               value_white=None, value_black=None, mcts_opts_black=None):
@@ -86,6 +119,8 @@ def play_game(model_white, model_black, device, opening, max_plies,
 
     `mcts_opts` applies to White; `mcts_opts_black` (default: the same dict)
     applies to Black, so the two sides can search with different settings.
+    An mcts side whose options say tree_reuse keeps its own search tree
+    across its moves (select_mcts_move_reusing).
 
     The engine follows the model: each side uses whichever engine its model was
     assigned, regardless of color.
@@ -117,13 +152,18 @@ def play_game_ending(model_white, model_black, device, opening, max_plies,
     if mcts_opts_black is None:
         mcts_opts_black = mcts_opts
     plies = len(board.move_stack)
+    trees = {chess.WHITE: None, chess.BLACK: None}  # colour -> (root, plies at search)
     while rules.outcome(board) is None and plies < max_plies:
         if board.turn == chess.WHITE:
-            move = select_move(model_white, board, device, white_engine,
-                               temperature, mcts_opts, value_white)
+            model, engine, opts, value = model_white, white_engine, mcts_opts, value_white
         else:
-            move = select_move(model_black, board, device, black_engine,
-                               temperature, mcts_opts_black, value_black)
+            model, engine, opts, value = model_black, black_engine, mcts_opts_black, value_black
+        # absent key = off: off is today's search, so old option dicts are safe
+        if engine == "mcts" and opts.get("tree_reuse", False):
+            move, trees[board.turn] = select_mcts_move_reusing(
+                model, board, device, temperature, opts, value, trees[board.turn])
+        else:
+            move = select_move(model, board, device, engine, temperature, opts, value)
         board.push(move)
         plies += 1
 
@@ -255,6 +295,14 @@ def main():
     parser.add_argument("--repetition-draws-b", default=None, choices=["on", "off"],
                         help="mcts: --repetition-draws for Model B "
                              "(defaults to --repetition-draws)")
+    parser.add_argument("--tree-reuse", default="off", choices=["on", "off"],
+                        help="mcts: each side starts its search from the subtree "
+                             "of its previous search under the two moves played "
+                             "since, topped up to --sims root visits")
+    parser.add_argument("--tree-reuse-a", default=None, choices=["on", "off"],
+                        help="mcts: --tree-reuse for Model A (defaults to --tree-reuse)")
+    parser.add_argument("--tree-reuse-b", default=None, choices=["on", "off"],
+                        help="mcts: --tree-reuse for Model B (defaults to --tree-reuse)")
     parser.add_argument("--prior-temp", type=float, default=1.0, help="mcts: policy-prior temperature")
     parser.add_argument("--dirichlet-eps", type=float, default=0.0, help="mcts: root noise weight (0 = off)")
     parser.add_argument("--dirichlet-alpha", type=float, default=0.3, help="mcts: root noise alpha")
@@ -265,6 +313,9 @@ def main():
                         help="cpu is fastest for this small model")
     parser.add_argument("--workers", type=int, default=1,
                         help="parallel processes; only worth it for many games")
+    parser.add_argument("--results-json", default=None,
+                        help="write the per-game results, in game order, as a JSON "
+                             "list of [game_idx, a_is_white, result, plies, ending]")
     args = parser.parse_args()
 
     engine_a = args.engine_a or args.engine
@@ -273,8 +324,10 @@ def main():
     c_puct_b = args.c_puct if args.c_puct_b is None else args.c_puct_b
     rep_a = args.repetition_draws_a or args.repetition_draws
     rep_b = args.repetition_draws_b or args.repetition_draws
+    reuse_a = args.tree_reuse_a or args.tree_reuse
+    reuse_b = args.tree_reuse_b or args.tree_reuse
 
-    def _opts(c_puct, rep):
+    def _opts(c_puct, rep, reuse):
         return {
             "sims": args.sims,
             "c_puct": c_puct,
@@ -282,10 +335,11 @@ def main():
             "dirichlet_eps": args.dirichlet_eps,
             "dirichlet_alpha": args.dirichlet_alpha,
             "repetition_draws": rep == "on",
+            "tree_reuse": reuse == "on",
         }
 
-    mcts_opts_a = _opts(c_puct_a, rep_a)
-    mcts_opts_b = _opts(c_puct_b, rep_b)
+    mcts_opts_a = _opts(c_puct_a, rep_a, reuse_a)
+    mcts_opts_b = _opts(c_puct_b, rep_b, reuse_b)
 
     jobs = build_jobs(args.games, args.seed)
     va = f"  value={args.value_model_a}" if args.value_model_a else ""
@@ -295,9 +349,12 @@ def main():
     ra = f"  repetition_draws={rep_a}" if rep_a != rep_b else ""
     rb = f"  repetition_draws={rep_b}" if rep_a != rep_b else ""
     rep = f" | repetition_draws={rep_a}" if rep_a == rep_b else ""
-    print(f"Model A: {args.model_a}  (engine={engine_a}){va}{ca}{ra}")
-    print(f"Model B: {args.model_b}  (engine={engine_b}){vb}{cb}{rb}")
-    print(f"{args.games} games | device={args.device} | workers={args.workers}{rep}\n")
+    ta = f"  tree_reuse={reuse_a}" if reuse_a != reuse_b else ""
+    tb = f"  tree_reuse={reuse_b}" if reuse_a != reuse_b else ""
+    reuse = f" | tree_reuse={reuse_a}" if reuse_a == reuse_b else ""
+    print(f"Model A: {args.model_a}  (engine={engine_a}){va}{ca}{ra}{ta}")
+    print(f"Model B: {args.model_b}  (engine={engine_b}){vb}{cb}{rb}{tb}")
+    print(f"{args.games} games | device={args.device} | workers={args.workers}{rep}{reuse}\n")
 
     t0 = time.time()
     if args.workers > 1:
@@ -313,6 +370,9 @@ def main():
                      args.value_model_a, args.value_model_b, mcts_opts_b)
         results = [_play_job(job) for job in jobs]
     dt = time.time() - t0
+    if args.results_json:
+        with open(args.results_json, "w") as f:
+            json.dump(results, f)
 
     tally = {"A": 0, "B": 0, "draw": 0, "unfinished": 0}
     total_plies = 0
