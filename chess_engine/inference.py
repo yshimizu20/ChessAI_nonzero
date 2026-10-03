@@ -10,6 +10,13 @@ the side-to-move perspective, run the policy head, and index the (8, 8, 73)
 output at (from_rank, from_file, plane) for each legal move's 73-plane encoding.
 All legal moves are read with one gather (_legal_values), not one .item() per
 move: this runs at every MCTS expansion.
+
+Batched evaluation (policy_value_eval_batch, for lockstep self-play): one
+forward for many boards, then the same per-board prior math as
+policy_value_eval (_priors_from_policy). A batched forward is NOT bit-identical
+to batch-1 forwards, on CPU or MPS (logits differ by ~1e-4 batched on CPU,
+~1e-5 on MPS), so results built on it are compared with tolerances, never
+bytes.
 """
 
 import chess
@@ -127,13 +134,44 @@ def policy_value_eval(model, board, device, prior_temp=1.0):
     policy, value = _forward_policy_value(model, board, device)
     if value is None:
         raise ValueError(_NO_VALUE_HEAD)
+    return _priors_from_policy(board, policy, prior_temp), value
+
+
+def _priors_from_policy(board, policy, prior_temp):
+    """{legal chess.Move: prior} from a (8, 8, 73) policy: softmax over the
+    legal moves' logits / prior_temp, in board.legal_moves order ({} if no
+    legal move is encodable). policy_value_eval's math, shared with the
+    batched path so both compute priors the same way."""
     moves, vals = _legal_values(board, policy)
     if not moves:
-        return {}, value
+        return {}
     scores = vals.to(torch.get_default_dtype())
     probs = F.softmax(scores / prior_temp, dim=0)
-    priors = dict(zip(moves, probs.tolist()))
-    return priors, value
+    return dict(zip(moves, probs.tolist()))
+
+
+def _forward_policy_value_batch(model, boards, device):
+    """One forward for all `boards` -> (policy (B, 8, 8, 73) on the CPU,
+    [value float per board]). One device->host copy per head.
+
+    Not bit-identical to B calls of _forward_policy_value: a batched forward
+    rounds differently (module docstring). A policy-only model raises.
+    """
+    x = torch.stack([createStateObj(b) for b in boards]).to(device)
+    with torch.no_grad():
+        out = model(x)  # (B,73,8,8), (B,1)
+    if not isinstance(out, tuple):
+        raise ValueError(_NO_VALUE_HEAD)
+    policy, value = out
+    return policy.permute(0, 2, 3, 1).cpu(), value.reshape(-1).cpu().tolist()
+
+
+def policy_value_eval_batch(model, boards, device, prior_temp=1.0):
+    """[(priors, value)] per board, in `boards` order: one forward for the
+    whole batch, then policy_value_eval's per-board math."""
+    policy, values = _forward_policy_value_batch(model, boards, device)
+    return [(_priors_from_policy(b, policy[i], prior_temp), values[i])
+            for i, b in enumerate(boards)]
 
 
 def select_policy_move(model, board, device, temperature=0.0, generator=None):
