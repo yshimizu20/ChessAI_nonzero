@@ -13,7 +13,7 @@ import torch
 
 from chess_engine.inference import _forward_policy_value
 from chess_engine.model.model import ChessModel
-from chess_engine.search.mcts import _expand, _Node
+from chess_engine.search.mcts import _single_evaluator
 from chess_engine.value_ensemble import ValueEnsemble
 
 DEVICE = torch.device("cpu")
@@ -126,7 +126,7 @@ def test_mcts_expand_reads_the_ensemble_value():
     ens = ValueEnsemble(base, [base, other])
     board = chess.Board()
     _, want = _forward_policy_value(ens, board, DEVICE)
-    got = _expand(_Node(), base, board, DEVICE, 1.0, value_model=ens)
+    got = _single_evaluator(base, DEVICE, 1.0, value_model=ens)(board, True)[1]
     assert got == pytest.approx(want)
 
     _, base_only = _forward_policy_value(base, board, DEVICE)

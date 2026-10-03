@@ -11,8 +11,8 @@ Ported from the 2023 prototype (git 0058b3d, notebooks/test_model.ipynb, class
 Sign convention (verified): a leaf value is from the perspective of the side to
 move at that leaf. It is returned unchanged from expansion / terminal
 evaluation; every parent negates it exactly once as it propagates up. There is
-no negation inside expansion or terminal evaluation -- the single negation lives
-on the edge in `_simulate`.
+no negation inside expansion or terminal evaluation -- the single negation per
+level lives in `_backup`.
 
 The tree has one node per PATH: each edge owns its child node (`_Edge.child`,
 created the first time the edge is traversed), and no position key is
@@ -58,6 +58,18 @@ simulation through it, under the new path.
 
 The search never mutates the caller's board: every simulation runs on a
 `board.copy()`. With `reuse_root` it does mutate that tree.
+
+The search is a coroutine (`search_coroutine`) so one implementation serves
+both the sequential search and lockstep batching across games. It yields
+evaluation requests `(board, need_value)` and receives `(priors, value)`;
+`need_value` is False only for the fresh root (its value is discarded, so a
+`value_model` is never run there) and True for every leaf. Each simulation
+descends (`_descend`), then either backs up a terminal value or yields one
+request for the leaf, expands it (`_expand_with`) and backs up (`_backup`):
+simulations inside one search stay strictly sequential. `run_search` drives
+it with the per-position evaluator (`_single_evaluator`); the lockstep
+self-play driver (chess_engine/selfplay_gen.py) multiplexes many searches
+over one batched forward. The evaluator owns `prior_temp` and `value_model`.
 """
 
 import math
@@ -188,8 +200,8 @@ def _new_node(board, path=None, irreversible=False):
     Order: python-chess game over first (a mate stays a mate), then, with a
     `path` (repetition_draws), the repetition rule; otherwise a live node.
     A repetition draw keeps its key and irreversible flag so a re-rooted tree
-    can re-score it (a fresh search never reads them: _simulate pushes a
-    terminal child's key and pops it without looking).
+    can re-score it (a fresh search never reads them: _descend pushes a
+    terminal child's key onto a path it then discards).
     """
     outcome = board.outcome(claim_draw=False)
     if outcome is not None:
@@ -213,56 +225,52 @@ def _select(node, c_puct):
     return best_move
 
 
-def _expand(node, model, board, device, prior_temp, value_model=None):
-    """Populate node.children from the policy head; return leaf value.
+def _descend(root, board, c_puct, path):
+    """Select from `root` down to a leaf (terminal or unexpanded node).
 
-    With `value_model` the leaf value comes from a SECOND network instead of
-    `model`'s value head (AlphaGo 2016's split: separate policy and value
-    nets). That costs a second forward pass per expansion, which is why it is
-    opt-in; only the value is taken from it, so the legal-move logit work is
-    not repeated.
+    `board` is root's position, a private copy: the moves taken are pushed on
+    it, so at return it is the leaf's position. Missing children are created
+    with _new_node; with a `path` (repetition_draws) every child's key is
+    pushed on it. -> (trail, leaf), trail = [(node, edge taken), ...]
+    root-first.
     """
-    priors, value = policy_value_eval(model, board, device, prior_temp=prior_temp)
+    node, trail = root, []
+    while node.terminal is None and node.expanded:
+        move = _select(node, c_puct)
+        edge = node.children[move]
+        child = edge.child
+        if child is None:
+            irreversible = path is not None and board.is_irreversible(move)  # before push
+            board.push(move)
+            child = edge.child = _new_node(board, path, irreversible)
+        else:
+            board.push(move)
+        if path is not None:
+            path.push(child.key, child.irreversible)
+        trail.append((node, edge))
+        node = child
+    return trail, node
+
+
+def _expand_with(node, priors):
+    """Populate node.children from `priors` ({move: prior}, legal-move order)."""
     if not priors:  # legal but unencodable moves; guards a None from _select
         raise ValueError("No encodable legal moves in this position")
-    if value_model is not None:
-        _, value = _forward_policy_value(value_model, board, device)
     for move, prior in priors.items():
         node.children[move] = _Edge(prior)
     node.expanded = True
-    return value
 
 
-def _simulate(node, model, board, device, c_puct, prior_temp, value_model=None,
-              path=None):
-    """One simulation from `node`, whose position is `board` (a private copy).
-    Returns the leaf value from the perspective of `board`'s side to move.
-    `path` (a _Path ending at `node`) enables repetition draws; None = off."""
-    if node.terminal is not None:
-        return node.terminal
-    if not node.expanded:
-        return _expand(node, model, board, device, prior_temp, value_model)
-
-    move = _select(node, c_puct)
-    edge = node.children[move]
-    child = edge.child
-    if child is None:
-        irreversible = path is not None and board.is_irreversible(move)  # before push
-        board.push(move)
-        child = edge.child = _new_node(board, path, irreversible)
-    else:
-        board.push(move)
-    if path is not None:
-        path.push(child.key, child.irreversible)
-    leaf_v = -_simulate(child, model, board, device, c_puct, prior_temp,
-                        value_model, path)
-    if path is not None:
-        path.pop()
-
-    edge.n += 1
-    edge.w += leaf_v
-    node.sum_n += 1
-    return leaf_v
+def _backup(trail, leaf_value):
+    """Add one visit along `trail`. `leaf_value` is from the leaf's side to
+    move; each level up negates it once, so the edge into the leaf gets
+    -leaf_value, the edge above it +leaf_value, and so on."""
+    v = leaf_value
+    for node, edge in reversed(trail):
+        v = -v
+        edge.n += 1
+        edge.w += v
+        node.sum_n += 1
 
 
 def subtree(root, moves):
@@ -375,6 +383,112 @@ def _check_reuse_root(node, board, repetition_draws):
         raise ValueError("reuse_root was searched with repetition_draws=True")
 
 
+def search_coroutine(board, num_simulations=100, c_puct=1.5, dirichlet_eps=0.0,
+                     dirichlet_alpha=0.3, generator=None, repetition_draws=True,
+                     reuse_root=None):
+    """The search of run_search as a generator (see run_search for the
+    arguments; prior_temp and value_model belong to the evaluator).
+
+    Yields `(board, need_value)` requests and receives `(priors, value)`
+    through send(): priors {legal move: prior} in board.legal_moves order,
+    value from that board's side to move. Returns the root (as
+    StopIteration.value). need_value is False for the fresh root's request
+    (its value is discarded) and True for every leaf; a reused root makes no
+    root request. The root request's board is `board` itself, a leaf's is a
+    private copy holding the leaf position; neither may be mutated by the
+    evaluator. A search whose simulations all end at terminals returns
+    without yielding. run_search's argument checks (num_simulations, no legal
+    move, a bad reuse_root or spent budget) raise on the first next(), before
+    any request; "no encodable legal moves" raises in the send() that
+    delivers the empty priors.
+    """
+    if num_simulations < 1:
+        raise ValueError("num_simulations must be >= 1")
+    if board.is_game_over() or not any(board.legal_moves):
+        raise ValueError("No legal moves in this position")
+
+    if reuse_root is not None:
+        root = reuse_root
+        _check_reuse_root(root, board, repetition_draws)
+        pre_root = _pre_root_counts(board) if repetition_draws else None
+        root_key = board._transposition_key() if repetition_draws else None
+        if repetition_draws:
+            _drop_stale_draws(root, pre_root, root_key)
+        sims = num_simulations - root.sum_n
+        if sims < 1:
+            raise ValueError(f"reuse_root already has {root.sum_n} visits; "
+                             f"num_simulations={num_simulations} leaves no new simulation")
+        if dirichlet_eps > 0:
+            edges = list(root.children.values())
+            noise = _dirichlet_noise(len(edges), dirichlet_alpha, generator)
+            for i, edge in enumerate(edges):
+                edge.p = (1 - dirichlet_eps) * edge.p + dirichlet_eps * noise[i]
+    else:
+        root = _Node()
+        priors, _ = yield (board, False)
+        moves = list(priors.keys())
+        if not moves:  # legal but unencodable moves
+            raise ValueError("No encodable legal moves in this position")
+        if dirichlet_eps > 0:
+            noise = _dirichlet_noise(len(moves), dirichlet_alpha, generator)
+            for i, move in enumerate(moves):
+                priors[move] = (1 - dirichlet_eps) * priors[move] + dirichlet_eps * noise[i]
+        for move in moves:
+            root.children[move] = _Edge(priors[move])
+        root.expanded = True
+        pre_root = _pre_root_counts(board) if repetition_draws else None
+        root_key = board._transposition_key() if repetition_draws else None
+        sims = num_simulations
+
+    for _ in range(sims):
+        b = board.copy()
+        path = _Path(pre_root, root_key) if repetition_draws else None
+        trail, leaf = _descend(root, b, c_puct, path)
+        if leaf.terminal is not None:
+            _backup(trail, leaf.terminal)
+        else:
+            priors, value = yield (b, True)  # b is now the leaf's position
+            _expand_with(leaf, priors)
+            _backup(trail, value)
+
+    assert root.sum_n == num_simulations, (root.sum_n, num_simulations)
+    return root
+
+
+def _single_evaluator(model, device, prior_temp=1.0, value_model=None):
+    """evaluate(board, need_value) -> (priors, value): one forward per
+    position. With `value_model` a leaf's value comes from a SECOND network
+    instead of `model`'s value head (AlphaGo 2016's split: separate policy and
+    value nets), at the cost of a second forward per expansion; only the
+    value is taken from it. It is skipped where the value is not used: the
+    root (need_value False) and a leaf with no encodable move (the search
+    raises there)."""
+    def evaluate(board, need_value):
+        # Module globals, looked up per call: tests patch them on the module.
+        priors, value = policy_value_eval(model, board, device, prior_temp=prior_temp)
+        if need_value and value_model is not None and priors:
+            _, value = _forward_policy_value(value_model, board, device)
+        return priors, value
+    return evaluate
+
+
+def drive(search, evaluate):
+    """Run a search coroutine to completion with evaluate(board, need_value);
+    -> its return value (the root). StopIteration is caught only around
+    next()/send(), never around the evaluator: an evaluator that raised
+    StopIteration would otherwise pass for a finished search."""
+    try:
+        request = next(search)
+    except StopIteration as done:
+        return done.value
+    while True:
+        result = evaluate(*request)
+        try:
+            request = search.send(result)
+        except StopIteration as done:
+            return done.value
+
+
 def run_search(model, board, device, num_simulations=100, c_puct=1.5,
                prior_temp=1.0, dirichlet_eps=0.0, dirichlet_alpha=0.3,
                generator=None, value_model=None, repetition_draws=True,
@@ -410,68 +524,10 @@ def run_search(model, board, device, num_simulations=100, c_puct=1.5,
     set, wrong position key, the other repetition rule, a terminal or
     unexpanded node, a budget already spent) and raise ValueError.
     """
-    if num_simulations < 1:
-        raise ValueError("num_simulations must be >= 1")
-    if board.is_game_over() or not any(board.legal_moves):
-        raise ValueError("No legal moves in this position")
-
-    if reuse_root is not None:
-        return _search_reused(model, board, device, num_simulations, c_puct,
-                              prior_temp, dirichlet_eps, dirichlet_alpha,
-                              generator, value_model, repetition_draws,
-                              reuse_root)
-
-    root = _Node()
-
-    priors, _ = policy_value_eval(model, board, device, prior_temp=prior_temp)
-    moves = list(priors.keys())
-    if not moves:  # legal but unencodable moves
-        raise ValueError("No encodable legal moves in this position")
-    if dirichlet_eps > 0:
-        noise = _dirichlet_noise(len(moves), dirichlet_alpha, generator)
-        for i, move in enumerate(moves):
-            priors[move] = (1 - dirichlet_eps) * priors[move] + dirichlet_eps * noise[i]
-    for move in moves:
-        root.children[move] = _Edge(priors[move])
-    root.expanded = True
-
-    pre_root = _pre_root_counts(board) if repetition_draws else None
-    root_key = board._transposition_key() if repetition_draws else None
-    for _ in range(num_simulations):
-        path = _Path(pre_root, root_key) if repetition_draws else None
-        _simulate(root, model, board.copy(), device, c_puct, prior_temp,
-                  value_model, path)
-
-    assert root.sum_n == num_simulations, (root.sum_n, num_simulations)
-    return root
-
-
-def _search_reused(model, board, device, num_simulations, c_puct, prior_temp,
-                   dirichlet_eps, dirichlet_alpha, generator, value_model,
-                   repetition_draws, root):
-    """run_search from the reused node `root` (see run_search)."""
-    _check_reuse_root(root, board, repetition_draws)
-    pre_root = _pre_root_counts(board) if repetition_draws else None
-    root_key = board._transposition_key() if repetition_draws else None
-    if repetition_draws:
-        _drop_stale_draws(root, pre_root, root_key)
-    sims = num_simulations - root.sum_n
-    if sims < 1:
-        raise ValueError(f"reuse_root already has {root.sum_n} visits; "
-                         f"num_simulations={num_simulations} leaves no new simulation")
-    if dirichlet_eps > 0:
-        edges = list(root.children.values())
-        noise = _dirichlet_noise(len(edges), dirichlet_alpha, generator)
-        for i, edge in enumerate(edges):
-            edge.p = (1 - dirichlet_eps) * edge.p + dirichlet_eps * noise[i]
-
-    for _ in range(sims):
-        path = _Path(pre_root, root_key) if repetition_draws else None
-        _simulate(root, model, board.copy(), device, c_puct, prior_temp,
-                  value_model, path)
-
-    assert root.sum_n == num_simulations, (root.sum_n, num_simulations)
-    return root
+    return drive(search_coroutine(board, num_simulations, c_puct, dirichlet_eps,
+                                  dirichlet_alpha, generator, repetition_draws,
+                                  reuse_root),
+                 _single_evaluator(model, device, prior_temp, value_model))
 
 
 def root_visit_policy(root):

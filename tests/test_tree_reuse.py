@@ -25,7 +25,7 @@ from chess_engine.model.model import ChessModel
 from chess_engine.search import mcts
 from chess_engine.search.mcts import (_Edge, _Node, _Path, _check_tree,
                                       _drop_stale_draws, _is_repetition_draw,
-                                      _new_node, _pre_root_counts, _simulate,
+                                      _new_node, _pre_root_counts,
                                       pick_move, run_search, select_mcts_move,
                                       subtree)
 
@@ -192,6 +192,62 @@ def _ref_new_node(board, path=None, irreversible=False):
     return _Node(key=key, irreversible=irreversible)
 
 
+def _ref_expand(node, model, board, device, prior_temp, value_model=None):
+    """mcts._expand at 02b66f3, verbatim except that mcts names are looked up
+    through the module (so monkeypatches on it apply).
+
+    Populate node.children from the policy head; return leaf value.
+
+    With `value_model` the leaf value comes from a SECOND network instead of
+    `model`'s value head (AlphaGo 2016's split: separate policy and value
+    nets). That costs a second forward pass per expansion, which is why it is
+    opt-in; only the value is taken from it, so the legal-move logit work is
+    not repeated.
+    """
+    priors, value = mcts.policy_value_eval(model, board, device, prior_temp=prior_temp)
+    if not priors:  # legal but unencodable moves; guards a None from _select
+        raise ValueError("No encodable legal moves in this position")
+    if value_model is not None:
+        _, value = mcts._forward_policy_value(value_model, board, device)
+    for move, prior in priors.items():
+        node.children[move] = _Edge(prior)
+    node.expanded = True
+    return value
+
+
+def _ref_simulate(node, model, board, device, c_puct, prior_temp, value_model=None,
+                  path=None):
+    """mcts._simulate at 02b66f3, verbatim except for module lookups and the
+    _ref_* names. One simulation from `node`, whose position is `board` (a private copy).
+    Returns the leaf value from the perspective of `board`'s side to move.
+    `path` (a _Path ending at `node`) enables repetition draws; None = off."""
+    if node.terminal is not None:
+        return node.terminal
+    if not node.expanded:
+        return _ref_expand(node, model, board, device, prior_temp, value_model)
+
+    move = mcts._select(node, c_puct)
+    edge = node.children[move]
+    child = edge.child
+    if child is None:
+        irreversible = path is not None and board.is_irreversible(move)  # before push
+        board.push(move)
+        child = edge.child = mcts._new_node(board, path, irreversible)
+    else:
+        board.push(move)
+    if path is not None:
+        path.push(child.key, child.irreversible)
+    leaf_v = -_ref_simulate(child, model, board, device, c_puct, prior_temp,
+                            value_model, path)
+    if path is not None:
+        path.pop()
+
+    edge.n += 1
+    edge.w += leaf_v
+    node.sum_n += 1
+    return leaf_v
+
+
 def _ref_run_search(model, board, device, num_simulations=100, c_puct=1.5,
                     prior_temp=1.0, dirichlet_eps=0.0, dirichlet_alpha=0.3,
                     generator=None, value_model=None, repetition_draws=True):
@@ -222,8 +278,8 @@ def _ref_run_search(model, board, device, num_simulations=100, c_puct=1.5,
     root_key = board._transposition_key() if repetition_draws else None
     for _ in range(num_simulations):
         path = _Path(pre_root, root_key) if repetition_draws else None
-        _simulate(root, model, board.copy(), device, c_puct, prior_temp,
-                  value_model, path)
+        _ref_simulate(root, model, board.copy(), device, c_puct, prior_temp,
+                      value_model, path)
 
     return root
 
