@@ -1,0 +1,11 @@
+6d_set1_2_GPU vs 6d_set1_1_BASE: 2/8 parts byte-identical; arrays differing ['pi_prob']; positions with different pi 9 of 79176; max |d pi| 0.0200
+6d_set1_3_GPU vs 6d_set1_1_BASE: 2/8 parts byte-identical; arrays differing ['pi_prob']; positions with different pi 9 of 79176; max |d pi| 0.0200
+6d_set1_4_BASE vs 6d_set1_1_BASE: 8/8 parts byte-identical; arrays differing -; positions with different pi 0 of 79176; max |d pi| 0.0000
+6d_set1_5_NEWCPU vs 6d_set1_1_BASE: 8/8 parts byte-identical; arrays differing -; positions with different pi 0 of 79176; max |d pi| 0.0000
+6d_set2_1_BASE vs 6d_set1_1_BASE: 8/8 parts byte-identical; arrays differing -; positions with different pi 0 of 79176; max |d pi| 0.0000
+6d_set2_2_GPU vs 6d_set1_1_BASE: 2/8 parts byte-identical; arrays differing ['pi_prob']; positions with different pi 9 of 79176; max |d pi| 0.0200
+6d_set2_3_GPU vs 6d_set1_1_BASE: 2/8 parts byte-identical; arrays differing ['pi_prob']; positions with different pi 9 of 79176; max |d pi| 0.0200
+6d_set2_4_BASE vs 6d_set1_1_BASE: 8/8 parts byte-identical; arrays differing -; positions with different pi 0 of 79176; max |d pi| 0.0000
+6d_set1_3_GPU vs 6d_set1_2_GPU: 8/8 parts byte-identical; arrays differing -; positions with different pi 0 of 79176; max |d pi| 0.0000
+6d_set2_2_GPU vs 6d_set1_2_GPU: 8/8 parts byte-identical; arrays differing -; positions with different pi 0 of 79176; max |d pi| 0.0000
+6d_set2_3_GPU vs 6d_set1_2_GPU: 8/8 parts byte-identical; arrays differing -; positions with different pi 0 of 79176; max |d pi| 0.0000

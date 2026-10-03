@@ -1,0 +1,34 @@
+{
+ "gate": "6a",
+ "command": "--games 8 --chunk 8 --workers 1 --seed 3 --tree-reuse <r> (NEW adds --lockstep off)",
+ "runs": [
+  {
+   "tree_reuse": "off",
+   "cmp_identical": true,
+   "sha256": "b77ef7a0e75d64b2",
+   "jobs_skipped": [
+    0,
+    0
+   ],
+   "positions": 494,
+   "git_head": [
+    "02b66f3",
+    "9a3ba20"
+   ]
+  },
+  {
+   "tree_reuse": "on",
+   "cmp_identical": true,
+   "sha256": "b98f14a8fba28e05",
+   "jobs_skipped": [
+    0,
+    0
+   ],
+   "positions": 560,
+   "git_head": [
+    "02b66f3",
+    "9a3ba20"
+   ]
+  }
+ ]
+}
