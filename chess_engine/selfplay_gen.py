@@ -16,12 +16,28 @@ the move just played (mcts.subtree / run_search reuse_root) and tops its root
 up to --sims visits, so pi keeps the same total mass but about half of it was
 searched before this root got its Dirichlet noise. Off is today's search.
 
+--lockstep on (default off): each worker plays --lockstep-games games of its
+chunk at once. Every step collects the one position each game's search is
+waiting on and evaluates all of them in ONE batched forward
+(inference.policy_value_eval_batch); a finished game is replaced from the
+chunk at once. Each game's search is unchanged (mcts.search_coroutine:
+simulations stay sequential, no virtual loss) and draws from its own
+generator, so with identical evaluator outputs the parts are byte-identical
+to --lockstep off. A batched forward is not bit-identical to batch-1
+forwards, though (~1e-5 in logits on MPS, ~1e-4 batched on CPU), so a
+lockstep run's parts are not byte-comparable with a sequential run's, and an
+MPS run's not with a CPU run's. Intended with --device mps (the GPU pays off
+in batches: several workers share it); on cpu it is the plumbing path. Use
+--chunk >= 4 x --lockstep-games: the last --lockstep-games games of each
+chunk finish in a shrinking batch. meta.json gains batch_hist ({batch size:
+steps}) and peak_rss_mb (max over workers), both for this invocation only.
+
 Usage:
     python -m chess_engine.selfplay_gen --model <best.pth> --out-dir <gen_N/selfplay> \\
         --games 3000 [--sims 100] [--c-puct 1.5] [--dirichlet-eps 0.25] \\
         [--dirichlet-alpha 0.3] [--temp-plies 30] [--max-plies 300] \\
         [--chunk 50] [--workers 8] [--seed 0] [--device cpu] [--repetition-draws on] \\
-        [--tree-reuse off]
+        [--tree-reuse off] [--lockstep off] [--lockstep-games 64]
 
 Output, in --out-dir:
     meta.json            written FIRST (args, model sha256, git HEAD, start time);
@@ -40,9 +56,11 @@ import argparse
 import datetime
 import json
 import os
+import resource
 import sys
 import time
 import zipfile
+from collections import Counter
 from concurrent.futures import ProcessPoolExecutor, as_completed
 
 import chess
@@ -52,10 +70,12 @@ import torch
 import play
 from chess_engine import rules
 from chess_engine.detach_policy import _under_saved_models, sha256_file
+from chess_engine.inference import policy_value_eval_batch
 from chess_engine.model.model import is_policy_only
 from chess_engine.rl_policy import (_atomic_write, git_head, legal_flat_indices,
                                     save_json, state_int8)
-from chess_engine.search.mcts import root_visit_policy, run_search, subtree
+from chess_engine.search.mcts import (root_visit_policy, run_search, search_coroutine,
+                                      subtree)
 from chess_engine.value_data_gen import z_from_result
 
 GAME_SEED_STRIDE = 1_000_003
@@ -64,7 +84,8 @@ STATS_FIELDS = ("games_kept", "capped", "W", "D", "L")  # W/D/L White-absolute
 ARG_KEYS_UNLOCKED = ("workers",)  # may change across a resume
 _ZIP_TIME = (1980, 1, 1, 0, 0, 0)
 DONE_KEYS = STATS_FIELDS + ("positions", "mean_plies", "wall_seconds", "jobs_run",
-                            "jobs_skipped", "finished_utc")  # written at completion
+                            "jobs_skipped", "batch_hist", "peak_rss_mb",
+                            "finished_utc")  # written at completion
 
 
 # ---------------------------------------------------------------------------
@@ -72,7 +93,7 @@ DONE_KEYS = STATS_FIELDS + ("positions", "mean_plies", "wall_seconds", "jobs_run
 # ---------------------------------------------------------------------------
 
 def play_one_game(model, device, game_seed, cfg):
-    """MCTS self-play of one game. -> (records, result, fens).
+    """MCTS self-play of one game (run_search per ply). -> (records, result, fens).
 
     records: one (state int8 (21,8,8), idx int16 (k,), probs float32 (k,),
     stm_white, ply) per position, where idx lists every legal move's canonical
@@ -85,18 +106,35 @@ def play_one_game(model, device, game_seed, cfg):
     tree_reuse (bool, absent = off: each search starts from the previous
     search's subtree under the move played).
     """
+    game = _game_coroutine(game_seed, cfg)
+    try:
+        board, kwargs = next(game)
+    except StopIteration as done:
+        return done.value
+    while True:
+        root = run_search(model, board, device, **kwargs)  # outside the try
+        try:
+            board, kwargs = game.send(root)
+        except StopIteration as done:
+            return done.value
+
+
+def _game_coroutine(game_seed, cfg):
+    """play_one_game's game as a generator: yields a search request (board,
+    run_search kwargs), receives the searched root, returns (records, result,
+    fens). The board is the game's live board (full move_stack); nothing
+    touches it while the game waits, and the search copies it."""
     board = chess.Board(cfg["start_fen"]) if cfg.get("start_fen") else chess.Board()
     gen = torch.Generator().manual_seed(game_seed)
     records, fens = [], []
     tree_reuse = cfg.get("tree_reuse", False)  # absent = off, which is today's search
     reuse = None
     while rules.outcome(board) is None and len(board.move_stack) < cfg["max_plies"]:
-        root = run_search(model, board, device, num_simulations=cfg["sims"],
-                          c_puct=cfg["c_puct"], prior_temp=1.0,
-                          dirichlet_eps=cfg["dirichlet_eps"],
-                          dirichlet_alpha=cfg["dirichlet_alpha"], generator=gen,
-                          repetition_draws=cfg["repetition_draws"],
-                          reuse_root=reuse)
+        root = yield board, dict(num_simulations=cfg["sims"], c_puct=cfg["c_puct"],
+                                 prior_temp=1.0, dirichlet_eps=cfg["dirichlet_eps"],
+                                 dirichlet_alpha=cfg["dirichlet_alpha"], generator=gen,
+                                 repetition_draws=cfg["repetition_draws"],
+                                 reuse_root=reuse)
         pi = root_visit_policy(root)
         moves, idx = legal_flat_indices(board)
         probs = np.array([pi.get(m, 0.0) for m in moves], dtype=np.float32)
@@ -132,12 +170,91 @@ def z_labels(records, result):
 # One chunk -> one part file
 # ---------------------------------------------------------------------------
 
+def _kept(game_result):
+    """A finished game's (records, result) for _assemble; a capped game's
+    records are dropped at once (it is discarded whole)."""
+    records, result, _ = game_result
+    return ([], result) if result == "*" else (records, result)
+
+
 def play_chunk(model, device, games, seed, cfg):
-    """Play the global game indices `games`. -> dict of part arrays (PART_KEYS)."""
+    """Play the global game indices `games`, one after another. -> dict of
+    part arrays (PART_KEYS)."""
+    games = list(games)  # iterated twice: play, then assemble
+    results = {}
+    for g in games:
+        results[g] = _kept(play_one_game(model, device, seed * GAME_SEED_STRIDE + g, cfg))
+    return _assemble(games, results)
+
+
+def play_chunk_lockstep(model, device, games, seed, cfg, batch_games, batch_hist=None):
+    """play_chunk with up to `batch_games` games in flight: one batched net
+    call per step over every game waiting for an evaluation. -> the same part
+    arrays, assembled in `games` order. `batch_hist` (a Counter) counts the
+    batch sizes of the steps.
+
+    Each game is a _game_coroutine, each of its searches a search_coroutine;
+    `live` maps a game to (game, its current search, the board that search
+    is waiting on). A finished game is replaced from the queue right away.
+    StopIteration is caught only around next()/send(), never around the
+    evaluator.
+    """
+    prior_temp = 1.0
+    games = list(games)  # iterated twice: the queue, then assemble
+    queue, results, live = list(games), {}, {}
+
+    def park(g, game, root):
+        """Deliver `root` to game g (None = start it), then park its next
+        search's first request in `live`, or record the finished game. A
+        loop: a search that finishes without a request (every simulation hit
+        a terminal) hands its root straight back to the game."""
+        while True:
+            try:
+                board, kwargs = next(game) if root is None else game.send(root)
+            except StopIteration as done:
+                results[g] = _kept(done.value)
+                return
+            # A statement, not an assert: python -O would strip the pop.
+            if kwargs.pop("prior_temp") != prior_temp:
+                raise ValueError("lockstep batches share one prior_temp")
+            search = search_coroutine(board, **kwargs)
+            try:
+                live[g] = (game, search, next(search)[0])
+                return
+            except StopIteration as done:
+                root = done.value
+
+    def fill():
+        """Top `live` up from the queue (a loop: games may end at once)."""
+        while queue and len(live) < batch_games:
+            g = queue.pop(0)
+            park(g, _game_coroutine(seed * GAME_SEED_STRIDE + g, cfg), None)
+
+    fill()
+    while live:
+        order = list(live)
+        if batch_hist is not None:
+            batch_hist[len(order)] += 1
+        outs = policy_value_eval_batch(model, [live[g][2] for g in order], device,
+                                       prior_temp)
+        for g, out in zip(order, outs):
+            game, search, _ = live[g]
+            try:
+                live[g] = (game, search, search.send(out)[0])
+            except StopIteration as done:
+                del live[g]
+                park(g, game, done.value)
+        fill()
+    return _assemble(games, results)
+
+
+def _assemble(games, results):
+    """Part arrays from {g: (records, result)}, iterating `games` in order, so
+    the bytes do not depend on the order games finished in."""
     states, idxs, probs, zs, game_ids, plies = [], [], [], [], [], []
     stats = dict.fromkeys(STATS_FIELDS, 0)
     for g in games:
-        records, result, _ = play_one_game(model, device, seed * GAME_SEED_STRIDE + g, cfg)
+        records, result = results[g]
         if result == "*":
             stats["capped"] += 1
             continue
@@ -201,13 +318,27 @@ def _worker_init(model_path, device):
               device=torch.device(device))
 
 
+def _peak_rss_mb():
+    """This process's peak resident set size so far, in MB (ru_maxrss is in
+    bytes on macOS, kilobytes on Linux)."""
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return peak / (2 ** 20 if sys.platform == "darwin" else 2 ** 10)
+
+
 def _run_job(job):
-    """job = (j, games, seed, cfg, path). Writes the part; returns (j, stats, seconds)."""
+    """job = (j, games, seed, cfg, path). Writes the part; returns (j, stats,
+    seconds, batch_hist {size: steps} ({} unless lockstep), peak_rss_mb)."""
     j, games, seed, cfg, path = job
     t0 = time.perf_counter()
+    hist = Counter()
     with torch.no_grad():
-        write_part(play_chunk(_W["model"], _W["device"], games, seed, cfg), path)
-    return j, part_stats(path), time.perf_counter() - t0
+        if cfg.get("lockstep", False):  # absent = off, which is the sequential path
+            arrays = play_chunk_lockstep(_W["model"], _W["device"], games, seed, cfg,
+                                         cfg["lockstep_games"], hist)
+        else:
+            arrays = play_chunk(_W["model"], _W["device"], games, seed, cfg)
+        write_part(arrays, path)
+    return j, part_stats(path), time.perf_counter() - t0, dict(hist), _peak_rss_mb()
 
 
 # ---------------------------------------------------------------------------
@@ -242,6 +373,8 @@ def validate(args):
         return f"--games ({args.games}) must be a positive multiple of --chunk ({args.chunk})"
     if args.sims < 1 or args.workers < 1 or args.max_plies < 1:
         return "--sims, --workers and --max-plies must be >= 1"
+    if args.lockstep_games < 1:
+        return f"--lockstep-games ({args.lockstep_games}) must be >= 1"
     return None
 
 
@@ -280,6 +413,8 @@ def generate(args):
                                          "max_plies", "start_fen")}
     cfg["repetition_draws"] = args.repetition_draws == "on"
     cfg["tree_reuse"] = args.tree_reuse == "on"
+    cfg["lockstep"] = args.lockstep == "on"
+    cfg["lockstep_games"] = args.lockstep_games
     jobs, skipped = [], []
     for j in range(n_jobs):
         path = part_path(args.out_dir, j)
@@ -301,16 +436,23 @@ def generate(args):
 
     t0 = time.perf_counter()
     done_games = 0
+    batch_hist, peak_rss = Counter(), []
 
-    def report(j, stats, seconds):
+    def report(j, stats, seconds, hist, peak_rss_mb):
         nonlocal done_games
         done_games += args.chunk
+        batch_hist.update(hist)
+        peak_rss.append(peak_rss_mb)
         elapsed = time.perf_counter() - t0
         eta = elapsed / done_games * (len(jobs) * args.chunk - done_games)
+        steps = sum(hist.values())
+        mean_batch = (f"{sum(b * n for b, n in hist.items()) / steps:.1f}"
+                      if steps else "-")
         print(f"job {j:5d}  games {stats['games_kept']:3d}  pos {stats['positions']:6d}  "
               f"{stats['W']}-{stats['D']}-{stats['L']}  capped {stats['capped']}  "
               f"{seconds / args.chunk:.2f} s/game (worker)  "
-              f"{elapsed / done_games:.2f} s/game (wall)  ETA {eta / 60:.1f} min",
+              f"{elapsed / done_games:.2f} s/game (wall)  ETA {eta / 60:.1f} min  "
+              f"mean batch {mean_batch} | peak rss {peak_rss_mb:.0f} MB",
               flush=True)
 
     if args.workers > 1 and len(jobs) > 1:
@@ -337,6 +479,9 @@ def generate(args):
                           if totals["games_kept"] else None)
     meta["wall_seconds"] = round(wall, 1)  # this invocation only (resumes restart it)
     meta["jobs_run"], meta["jobs_skipped"] = len(jobs), len(skipped)
+    if cfg["lockstep"]:  # this invocation only, like wall_seconds
+        meta["batch_hist"] = {str(b): batch_hist[b] for b in sorted(batch_hist)}
+    meta["peak_rss_mb"] = round(max(peak_rss), 1) if peak_rss else None  # max over jobs
     meta["finished_utc"] = _utc_now()
     save_json(meta, meta_path)
     print(f"done: {totals['games_kept']} games kept, {totals['capped']} capped, "
@@ -370,6 +515,15 @@ def parse_args(argv=None):
     p.add_argument("--tree-reuse", default="off", choices=["on", "off"],
                    help="start each search from the previous search's subtree "
                         "under the move played, topped up to --sims root visits. "
+                        "A meta.json written before this flag existed lacks it, "
+                        "so such a run refuses to resume")
+    p.add_argument("--lockstep", default="off", choices=["on", "off"],
+                   help="play --lockstep-games games per worker at once, one batched "
+                        "net call per step (see above; use with --device mps). A "
+                        "meta.json written before this flag existed lacks it, so "
+                        "such a run refuses to resume")
+    p.add_argument("--lockstep-games", type=int, default=64,
+                   help="with --lockstep on: games in flight per worker (>= 1). "
                         "A meta.json written before this flag existed lacks it, "
                         "so such a run refuses to resume")
     p.add_argument("--start-fen", default=None,
