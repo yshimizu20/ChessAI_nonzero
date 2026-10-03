@@ -97,7 +97,7 @@ def main(res, *names):
               f"{r['mean_plies']} | {r['draw_rate']:.3f} | {r['capped']} | {r['peak_rss_mb']} | "
               f"{', '.join(f'{v:.0f}' for v in s['sampler_max_rss_mb'][:3])} | {bt} | "
               f"{s['gpu_util_mean'] if s['gpu_util_mean'] is None else round(s['gpu_util_mean'])}/"
-              f"{s['gpu_util_max']} | {s['load1_min_max'][0]:.1f}-{s['load1_min_max'][1]:.1f} | "
+              f"{s['gpu_util_max']} | {'-' if s['load1_min_max'] is None else '%.1f-%.1f' % tuple(s['load1_min_max'])} | "
               f"{s['coverage']:.0%}{' UNMONITORED' if s['unmonitored'] else ''} | "
               f"{'YES' if s['contaminated'] else 'no'} |")
     for r in rows:
