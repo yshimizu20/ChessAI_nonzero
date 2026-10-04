@@ -14,7 +14,7 @@ Symbols: {'W': 8, 'B': 64, 'C_min': 256, 'G_gate': 4096, 'C_big': 1250, 'G_big':
 - idle per run: 4.55%; idle_B 4.55%, s_idle 0.00%; slowest worker spawn ranks [2] (one run: rank check needs two)
 - idle_prod band (scale 0.64 to C_big 1250): 2.91% .. 4.55%; U_prod(C_big): **3.00% .. 4.76%** (biased high: an early finisher frees the GPU for the rest; the plan's late-jobs check is vacuous for one chunk per worker, see the JSON)
 - comparator C_big: prior U* = **3.00% .. 4.76%**; m 2.00% (pos/s spread of 1 runs, floor 2%), m_U 2.00%
-- idle_B needed for gate 1 to pass (U band lower end >= 5% + m_U = 7.00%): 10.22% if the imbalance is statistical (2.25x the measured idle_B), 6.54% if systematic (1.44x)
+- idle_B needed for gate 1 to pass (U band lower end >= 5% + m_U = 7.00%): 10.22% if the imbalance is statistical (2.25x the measured idle_B), 6.54% if systematic (1.44x the measured idle_B)
 
 **Decision: RUN gate 1 (measure): upper end 4.76% >= 5% - m = 3.00%**
 

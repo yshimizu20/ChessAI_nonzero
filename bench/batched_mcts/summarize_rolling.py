@@ -100,7 +100,10 @@ def c_call_band(profile_md):
 
 
 def workers(samples, W):
-    """[(pid, finish seconds after the first sample, sampled CPU seconds)] in spawn order."""
+    """[(pid, finish seconds after the first sample, sampled CPU seconds)] in spawn order;
+    [] without samples (such a run is unmonitored and blocks the verdict)."""
+    if not samples:
+        return []
     t = lambda s: datetime.strptime(s["utc"], "%Y-%m-%dT%H:%M:%SZ").timestamp()  # noqa: E731
     t0 = t(samples[0])
     roots = {s.get("root_pid") for s in samples} - {None}
@@ -120,7 +123,10 @@ def workers(samples, W):
 
 
 def slowest_rank(ws):
-    """Spawn rank of the worker with the most sampled CPU seconds; None on a tie at the top."""
+    """Spawn rank of the worker with the most sampled CPU seconds; None on a tie at the top
+    or without workers."""
+    if not ws:
+        return None
     cpu = sorted((w[2] for w in ws), reverse=True)
     if len(cpu) > 1 and math.isclose(cpu[0], cpu[1], rel_tol=1e-9):
         return None
@@ -246,9 +252,12 @@ def prior(res, profile_md, out_dir, comparator, *cells):
           f"for the rest; the plan's late-jobs check is vacuous for one chunk per worker, see the JSON)")
     print(f"- comparator {comparator}: prior U* = **{band(*u)}**; m {pct(m)} (pos/s spread of "
           f"{len(rows)} runs, floor 2%), m_U {pct(m_u)}")
-    print(f"- idle_B needed for gate 1 to pass (U band lower end >= 5% + m_U = {pct(THRESHOLD + m_u)}): "
-          f"{pct(need['statistical'])} if the imbalance is statistical ({need['statistical'] / bal['idle_B']:.2f}x the "
-          f"measured idle_B), {pct(need['systematic'])} if systematic ({need['systematic'] / bal['idle_B']:.2f}x)")
+    if comparator == "C_big":  # the C_min comparator has no balance term
+        times = lambda x: (f"{x / bal['idle_B']:.2f}x the measured idle_B" if bal["idle_B"] > 0  # noqa: E731
+                           else "the measured idle_B is 0")
+        print(f"- idle_B needed for gate 1 to pass (U band lower end >= 5% + m_U = {pct(THRESHOLD + m_u)}): "
+              f"{pct(need['statistical'])} if the imbalance is statistical ({times(need['statistical'])}), "
+              f"{pct(need['systematic'])} if systematic ({times(need['systematic'])})")
     verdict = (f"RERUN first: contaminated or unmonitored: {', '.join(bad)}" if bad else
                f"STOP: the prior's upper end {pct(u[1])} < 5% - m = {pct(THRESHOLD - m)}; no gate-1 run. "
                f"Recommendation: --chunk {sym[comparator]}" if stop else
@@ -257,7 +266,7 @@ def prior(res, profile_md, out_dir, comparator, *cells):
     report(out_dir, {"mode": "prior", "comparator": comparator, "symbols": sym, "c_call_s": [c_lo, c_hi],
                      "extra_calls": extra, "drain_s": drain_s, "U_C_min": drain, "balance": bal,
                      "U_star": u, "m": m, "m_U": m_u, "stop": stop and not bad, "blocked": bad,
-                     "idle_needed": need, "verdict": verdict,
+                     "idle_needed": need if comparator == "C_big" else None, "verdict": verdict,
                      "late_jobs_check": "vacuous: with one chunk per worker and a common start, finish "
                                         "order equals s/game order by construction",
                      "runs": [{k: r[k] for k in ("name", "pos_per_s", "batch", "job_s", "idle", "workers",
@@ -358,6 +367,7 @@ def self_test():
     assert slowest_rank(ws) == 0  # pid 7 has the most CPU seconds
     assert slowest_rank([(1, 99.0, 50.0), (2, 10.0, 60.0)]) == 1  # CPU seconds, not finish time
     assert slowest_rank([(1, 10.0, 60.0), (2, 99.0, 60.0)]) is None  # tie: no rank
+    assert workers([], 2) == [] and slowest_rank([]) is None  # no samples: no crash, no rank
     s8 = symbols(8, 64)
     tie = [{"idle": 0.05, "slowest_rank": None}, {"idle": 0.05, "slowest_rank": None}]
     assert not balance(tie, 512, s8)["systematic"], "tied ranks must not narrow the band"
