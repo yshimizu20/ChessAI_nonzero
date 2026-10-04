@@ -795,6 +795,21 @@ def test_cli_unavailable_mps_refuses(model_path, tmp_path, monkeypatch, capsys):
     assert selfplay_gen.main(_argv(model_path, tmp_path / "cpu", device="cpu")) == 0
 
 
+@pytest.mark.parametrize("lockstep, chunk, lockstep_games, warned", [
+    ("on", 2, 1, True),     # 2 < 4
+    ("on", 4, 1, False),    # 4 = 4 x 1
+    ("off", 2, 1, False),   # sequential path: no batch to keep full
+])
+def test_cli_small_chunk_warns_and_still_runs(model_path, tmp_path, capsys,
+                                              lockstep, chunk, lockstep_games, warned):
+    out = tmp_path / "x"
+    argv = _argv(model_path, out, games=4, chunk=chunk, lockstep=lockstep,
+                 lockstep_games=lockstep_games)
+    assert selfplay_gen.main(argv) == 0
+    assert ("warning: --chunk" in capsys.readouterr().err) == warned
+    assert (out / "meta.json").exists()
+
+
 def test_validate_never_probes_cuda_in_the_parent(model_path, tmp_path, monkeypatch):
     def probe():
         raise AssertionError("torch.cuda.is_available() called in the parent")

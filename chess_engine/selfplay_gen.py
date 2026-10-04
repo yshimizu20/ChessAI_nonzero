@@ -386,9 +386,22 @@ def validate(args):
     return None
 
 
+def chunk_warning(args):
+    """Warning message when lockstep runs on chunks too small to keep its
+    batch full (--chunk < 4 x --lockstep-games), or None. Not a refusal:
+    the run is correct, only slower."""
+    if args.lockstep == "on" and args.chunk < 4 * args.lockstep_games:
+        return (f"warning: --chunk {args.chunk} < 4 x --lockstep-games "
+                f"({4 * args.lockstep_games}): each chunk ends in a shrinking batch, "
+                f"so lockstep runs well below its batch size")
+    return None
+
+
 def generate(args):
     if (msg := validate(args)) is not None:
         return fail(msg)
+    if (msg := chunk_warning(args)) is not None:
+        print(f"selfplay_gen: {msg}", file=sys.stderr)
     state_dict = torch.load(args.model, map_location="cpu", weights_only=True)
     if is_policy_only(state_dict):
         return fail(f"{args.model} is policy-only; MCTS needs a value head")
