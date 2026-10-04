@@ -785,6 +785,25 @@ def test_cli_lockstep_games_below_one_refuses(model_path, tmp_path):
     assert not (tmp_path / "x").exists()
 
 
+def test_cli_unavailable_mps_refuses(model_path, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: False)
+    out = tmp_path / "x"
+    assert selfplay_gen.main(_argv(model_path, out, device="mps", lockstep="on")) == 1
+    assert "--device mps is not available" in capsys.readouterr().err
+    assert not out.exists()
+    # cpu needs no check
+    assert selfplay_gen.main(_argv(model_path, tmp_path / "cpu", device="cpu")) == 0
+
+
+def test_validate_never_probes_cuda_in_the_parent(model_path, tmp_path, monkeypatch):
+    def probe():
+        raise AssertionError("torch.cuda.is_available() called in the parent")
+
+    monkeypatch.setattr(torch.cuda, "is_available", probe)
+    args = selfplay_gen.parse_args(_argv(model_path, tmp_path / "x", device="cuda"))
+    assert selfplay_gen.validate(args) is None
+
+
 def test_resume_into_a_run_from_before_lockstep_refuses(model_path, tmp_path):
     out = tmp_path / "sp"
     assert selfplay_gen.main(_argv(model_path, out)) == 0

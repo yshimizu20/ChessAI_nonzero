@@ -86,6 +86,12 @@ _ZIP_TIME = (1980, 1, 1, 0, 0, 0)
 DONE_KEYS = STATS_FIELDS + ("positions", "mean_plies", "wall_seconds", "jobs_run",
                             "jobs_skipped", "batch_hist", "peak_rss_mb",
                             "finished_utc")  # written at completion
+# --device choices -> availability check in the parent (no silent fallback to
+# cpu). cuda is not checked: torch.cuda.is_available() in the parent can
+# initialise the driver and break CUDA in fork-started workers (Linux).
+DEVICE_AVAILABLE = {"cpu": lambda: True,
+                    "mps": lambda: torch.backends.mps.is_available(),
+                    "cuda": lambda: True}
 
 
 # ---------------------------------------------------------------------------
@@ -375,6 +381,8 @@ def validate(args):
         return "--sims, --workers and --max-plies must be >= 1"
     if args.lockstep_games < 1:
         return f"--lockstep-games ({args.lockstep_games}) must be >= 1"
+    if not DEVICE_AVAILABLE[args.device]():
+        return f"--device {args.device} is not available on this machine; use --device cpu"
     return None
 
 
@@ -507,7 +515,7 @@ def parse_args(argv=None):
     p.add_argument("--chunk", type=int, default=50, help="games per job / part file")
     p.add_argument("--workers", type=int, default=8)
     p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--device", default="cpu", choices=["cpu", "mps", "cuda"])
+    p.add_argument("--device", default="cpu", choices=list(DEVICE_AVAILABLE))
     p.add_argument("--repetition-draws", default="on", choices=["on", "off"],
                    help="the search scores repeated positions as draws (off = "
                         "fivefold only). A meta.json written before this flag "
