@@ -1,0 +1,55 @@
+{
+ "gate": "6c",
+ "games": 64,
+ "positions": 5587,
+ "numerics": {
+  "n": 1000,
+  "mps_b64_vs_cpu_b1": {
+   "max_abs_dlogit": 1.3828277587890625e-05,
+   "max_abs_dvalue": 2.1010637283325195e-06
+  },
+  "cpu_b64_vs_cpu_b1": {
+   "max_abs_dlogit": 5.882978439331055e-05,
+   "max_abs_dvalue": 9.879469871520996e-06
+  },
+  "thresholds": {
+   "logit": 0.0001,
+   "value": 1e-05
+  },
+  "pass": true
+ },
+ "search": {
+  "strata": {
+   "ply<20": {
+    "available": 1279,
+    "taken": 100
+   },
+   "20<=ply<60": {
+    "available": 2204,
+    "taken": 100
+   },
+   "ply>=60": {
+    "available": 2104,
+    "taken": 100
+   }
+  },
+  "n": 300,
+  "arm_B_mps_vs_A": {
+   "argmax_agreement": 1.0,
+   "mean_tv": 0.0,
+   "pass": true
+  },
+  "arm_C_cpu_batched_vs_A": {
+   "argmax_agreement": 1.0,
+   "mean_tv": 0.0,
+   "pass": true
+  },
+  "thresholds": {
+   "argmax_min": 0.95,
+   "tv_max": 0.03
+  },
+  "verdict": "pass"
+ },
+ "verdict": "pass",
+ "seconds": 200.0
+}
