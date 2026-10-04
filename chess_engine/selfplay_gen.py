@@ -31,6 +31,13 @@ in batches: several workers share it); on cpu it is the plumbing path. Use
 --chunk >= 4 x --lockstep-games: the last --lockstep-games games of each
 chunk finish in a shrinking batch. meta.json gains batch_hist ({batch size:
 steps}) and peak_rss_mb (max over workers), both for this invocation only.
+Recommended on this Mac (M4 Pro, sweep of 2026-10-04,
+bench/batched_mcts/results/sweep/sweep_summary.md): --workers 8
+--lockstep-games 64 --chunk 625 --games 10000, two chunks per worker; one
+chunk per worker (8 x 64) ran 116.7 pos/s, and 4 workers at B 64-256 ran
+37-44% slower. Throughput follows the cores in use: the per-call MPS cost is
+about a tenth of the CPU at B 64, and a bigger B makes each evaluation's
+Python work dearer. Peak RSS grows ~1.9 MB per game of --chunk.
 
 Usage:
     python -m chess_engine.selfplay_gen --model <best.pth> --out-dir <gen_N/selfplay> \\
