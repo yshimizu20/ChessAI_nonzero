@@ -45,6 +45,11 @@
  "m": 0.02,
  "m_U": 0.02,
  "stop": false,
+ "blocked": [],
+ "idle_needed": {
+  "statistical": 0.1022196261682243,
+  "systematic": 0.06542056074766356
+ },
  "verdict": "RUN gate 1 (measure): upper end 4.76% >= 5% - m = 3.00%",
  "late_jobs_check": "vacuous: with one chunk per worker and a common start, finish order equals s/game order by construction",
  "runs": [

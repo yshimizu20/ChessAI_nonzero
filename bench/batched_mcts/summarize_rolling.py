@@ -34,8 +34,16 @@ Definitions, stated once (B = --lockstep-games, W = workers):
   >= 5% + margin, fail if its upper end < 5% - margin, else inconclusive.
   The prior stops the gate (no run) when the band's upper end < 5% - m.
 - worker identity: run processes whose parent is the run's root, the W with
-  the most sampled CPU, in pid (spawn) order; a worker's finish = its last
-  sample above 50 %CPU (pool workers idle after their job until shutdown).
+  the most sampled CPU, in pid (spawn) order. The slowest worker = the one
+  with the most sampled CPU seconds (sum of %CPU x interval; same work per
+  worker); a tie at the top gives no rank, and a run without a rank cannot
+  make the slowness systematic. A worker's finish (last sample above 50 %CPU;
+  pool workers idle after their job) is printed for information only.
+- contamination: any run that summarize_6d flags contaminated or unmonitored
+  blocks the decision: the verdict is "rerun", never pass / fail / stop.
+- idle needed to pass: the idle_B at which the U_prod(C_big) band's lower end
+  reaches 5% + m_U, for both cases (statistical: lower end = scale x idle_B;
+  systematic: lower end = idle_B).
 """
 import json
 import math
@@ -112,7 +120,20 @@ def workers(samples, W):
 
 
 def slowest_rank(ws):
-    return max(range(len(ws)), key=lambda i: ws[i][1])
+    """Spawn rank of the worker with the most sampled CPU seconds; None on a tie at the top."""
+    cpu = sorted((w[2] for w in ws), reverse=True)
+    if len(cpu) > 1 and math.isclose(cpu[0], cpu[1], rel_tol=1e-9):
+        return None
+    return max(range(len(ws)), key=lambda i: ws[i][2])
+
+
+def blocked(rows):
+    return [r["name"] for r in rows if r["flags"]["contaminated"] or r["flags"]["unmonitored"]]
+
+
+def idle_needed(scale, m_u):
+    lo = 1 - 1 / (1 + THRESHOLD + m_u)
+    return {"statistical": lo / scale, "systematic": lo}
 
 
 def decide_band(lo, hi, threshold, margin):
@@ -168,7 +189,8 @@ def print_runs(rows):
 def balance(b_rows, games_per_worker, sym):
     idles = [r["idle"] for r in b_rows]
     idle_b = sum(idles) / len(idles)
-    systematic = len(b_rows) > 1 and len({r["slowest_rank"] for r in b_rows}) == 1
+    ranks = {r["slowest_rank"] for r in b_rows}
+    systematic = len(b_rows) > 1 and None not in ranks and len(ranks) == 1
     f = math.sqrt(games_per_worker / sym["C_big"])
     lo = idle_b if systematic else f * idle_b
     return {"idle_B": idle_b, "s_idle": max(idles) - min(idles), "scale": f, "systematic": systematic,
@@ -205,6 +227,8 @@ def prior(res, profile_md, out_dir, comparator, *cells):
     m_u = m + bal["s_idle"]
     u = bal["U_C_big"] if comparator == "C_big" else drain
     stop = u[1] < THRESHOLD - m
+    bad = blocked(rows)
+    need = idle_needed(bal["scale"], m_u)
     print(f"# Gate 1, step 0 prior (no new run)\n\nSweep cells: {', '.join(n for n, _ in named)} "
           f"(first = winner). W {W}, B {B}, {games} games, chunk {chunk} (one chunk per worker).\n")
     print_runs(rows)
@@ -222,13 +246,18 @@ def prior(res, profile_md, out_dir, comparator, *cells):
           f"for the rest; the plan's late-jobs check is vacuous for one chunk per worker, see the JSON)")
     print(f"- comparator {comparator}: prior U* = **{band(*u)}**; m {pct(m)} (pos/s spread of "
           f"{len(rows)} runs, floor 2%), m_U {pct(m_u)}")
-    verdict = (f"STOP: the prior's upper end {pct(u[1])} < 5% - m = {pct(THRESHOLD - m)}; no gate-1 run. "
+    print(f"- idle_B needed for gate 1 to pass (U band lower end >= 5% + m_U = {pct(THRESHOLD + m_u)}): "
+          f"{pct(need['statistical'])} if the imbalance is statistical ({need['statistical'] / bal['idle_B']:.2f}x the "
+          f"measured idle_B), {pct(need['systematic'])} if systematic ({need['systematic'] / bal['idle_B']:.2f}x)")
+    verdict = (f"RERUN first: contaminated or unmonitored: {', '.join(bad)}" if bad else
+               f"STOP: the prior's upper end {pct(u[1])} < 5% - m = {pct(THRESHOLD - m)}; no gate-1 run. "
                f"Recommendation: --chunk {sym[comparator]}" if stop else
                f"RUN gate 1 (measure): upper end {pct(u[1])} >= 5% - m = {pct(THRESHOLD - m)}")
     print(f"\n**Decision: {verdict}**")
     report(out_dir, {"mode": "prior", "comparator": comparator, "symbols": sym, "c_call_s": [c_lo, c_hi],
                      "extra_calls": extra, "drain_s": drain_s, "U_C_min": drain, "balance": bal,
-                     "U_star": u, "m": m, "m_U": m_u, "stop": stop, "verdict": verdict,
+                     "U_star": u, "m": m, "m_U": m_u, "stop": stop and not bad, "blocked": bad,
+                     "idle_needed": need, "verdict": verdict,
                      "late_jobs_check": "vacuous: with one chunk per worker and a common start, finish "
                                         "order equals s/game order by construction",
                      "runs": [{k: r[k] for k in ("name", "pos_per_s", "batch", "job_s", "idle", "workers",
@@ -270,7 +299,8 @@ def measure(res, workers_s, comparator, *runs):
     m = max(M_FLOOR, *(spread([r["pos_per_s"] for r in rs]) for rs in rows.values()))
     m_u = m + bal["s_idle"]
     u = bal["U_C_big"] if comparator == "C_big" else [gain_drain, gain_drain]
-    verdict = decide_band(u[0], u[1], THRESHOLD, m_u)
+    bad = blocked(rows["A"] + rows["B"])
+    verdict = f"rerun (contaminated or unmonitored: {', '.join(bad)})" if bad else decide_band(u[0], u[1], THRESHOLD, m_u)
     rounding = 0.005 * sym["G_gate"] / W
     print(f"# Gate 1 (measure)\n\nW {W}, B {B}, G_gate {games}; A = --chunk {sym['C_min']}, "
           f"B = --chunk {2 * sym['C_min']}.\n")
@@ -288,9 +318,11 @@ def measure(res, workers_s, comparator, *runs):
     print(f"\n**Decision: {verdict}** (threshold 5%, margin m_U)")
     report(res, {"mode": "measure", "comparator": comparator, "symbols": sym, "busy_A": busy_a,
                  "busy_B": busy_b, "d": d, "drain_gate": drain_gate, "gain_drain": gain_drain,
-                 "gain_B": gain_b, "balance": bal, "U_star": u, "m": m, "m_U": m_u, "verdict": verdict,
+                 "gain_B": gain_b, "balance": bal, "U_star": u, "m": m, "m_U": m_u, "blocked": bad, "verdict": verdict,
                  "runs": {a: [{k: r[k] for k in ("name", "pos_per_s", "batch", "job_s", "busy", "idle",
-                                                  "workers", "slowest_rank", "jobs")} for r in rs]
+                                                  "workers", "slowest_rank", "jobs")} | {"flags": {
+                             k: r["flags"][k] for k in ("flagged_share", "max_consecutive_flagged",
+                                                        "contaminated", "unmonitored")}} for r in rs]
                           for a, rs in rows.items()}})
     return 0
 
@@ -323,7 +355,19 @@ def self_test():
                mk("2026-10-04T00:00:10Z", [w(5, 0.1), w(7, 2), w(9, 1)])]
     ws = workers(samples, 2)
     assert [p for p, _, _ in ws] == [7, 9] and ws[0][1] == 5.0 and ws[1][1] == 0.0, ws
-    assert slowest_rank(ws) == 0
+    assert slowest_rank(ws) == 0  # pid 7 has the most CPU seconds
+    assert slowest_rank([(1, 99.0, 50.0), (2, 10.0, 60.0)]) == 1  # CPU seconds, not finish time
+    assert slowest_rank([(1, 10.0, 60.0), (2, 99.0, 60.0)]) is None  # tie: no rank
+    s8 = symbols(8, 64)
+    tie = [{"idle": 0.05, "slowest_rank": None}, {"idle": 0.05, "slowest_rank": None}]
+    assert not balance(tie, 512, s8)["systematic"], "tied ranks must not narrow the band"
+    same = [{"idle": 0.05, "slowest_rank": 3}, {"idle": 0.05, "slowest_rank": 3}]
+    assert balance(same, 512, s8)["systematic"]
+    flag = lambda c, u: {"name": "x", "flags": {"contaminated": c, "unmonitored": u}}  # noqa: E731
+    assert blocked([flag(False, False)]) == [] and blocked([flag(True, False)]) == ["x"]
+    assert blocked([flag(False, True)]) == ["x"]
+    need = idle_needed(0.64, 0.02)
+    assert abs(1 / (1 - need["systematic"]) - 1 - 0.07) < 1e-12 and abs(need["statistical"] * 0.64 - need["systematic"]) < 1e-12
     try:
         workers(samples, 3)
     except AssertionError:
