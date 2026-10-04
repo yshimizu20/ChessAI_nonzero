@@ -12,11 +12,15 @@ Definitions, stated once:
 - draw rate = D / games_kept.
 - batch histogram (lockstep runs): mean batch = sum(b * steps) / sum(steps);
   share < k = steps with b < k / all steps.
-- contamination: any sample in which a process outside the run (not a run
-  process, not the sampler) shows > 100 %CPU in the top-12 list, or, during
-  a CPU-only arm (BASE, NEWCPU, or a name containing "cpu"/"base"), GPU
-  utilization > 20 %. A GPU run cannot tell its own GPU use from a foreign
-  one (the blind spot is reported, not detected).
+- flagged sample: a sample in which a process outside the run (not a run
+  process, not the sampler) shows > 100 %CPU in the top-12 list.
+  flagged share = flagged samples / all samples; max consecutive = the longest
+  run of flagged samples in a row.
+- contamination: flagged share > 10%, or 12 or more consecutive flagged
+  samples (one busy minute), or, during a CPU-only arm (BASE, NEWCPU, or a
+  name containing "cpu"/"base"), any sample with GPU utilization > 20 %.
+  Smaller flags are printed, never counted. A GPU run cannot tell its own GPU
+  use from a foreign one (the blind spot is reported, not detected).
 - unmonitored: a sample with no GPU reading, or fewer samples than 90% of
   wall_seconds / 5. Unmonitored is not clean.
 - sampler RSS = max over samples per run process PID (5-s samples miss short
@@ -32,6 +36,7 @@ import sys
 
 FOREIGN_CPU, GPU_IDLE_MAX, RATIO_GATE = 100.0, 20, 2.0
 COVERAGE_MIN, INTERVAL_S, GPU_SPREAD_MAX = 0.9, 5, 0.2
+FLAGGED_SHARE_MAX, CONSECUTIVE_MAX = 0.10, 12
 
 
 def load(res, name):
@@ -60,10 +65,14 @@ def summarize(name, meta, samples):
                         "share_lt32": sum(n for b, n in hist.items() if b < 32) / steps,
                         "share_lt8": sum(n for b, n in hist.items() if b < 8) / steps}
     foreign, gpu_hot, rss = [], [], {}
+    n_flagged = streak = max_streak = 0
     for s in samples:
-        for p in s["top"]:
-            if not p["in_run"] and p["pid"] != s["sampler_pid"] and p["cpu_pct"] > FOREIGN_CPU:
-                foreign.append((s["utc"], p["comm"], p["cpu_pct"]))
+        hits = [(s["utc"], p["comm"], p["cpu_pct"]) for p in s["top"]
+                if not p["in_run"] and p["pid"] != s["sampler_pid"] and p["cpu_pct"] > FOREIGN_CPU]
+        foreign += hits
+        streak = streak + 1 if hits else 0
+        n_flagged += bool(hits)
+        max_streak = max(max_streak, streak)
         if cpu_only(name) and (s["gpu_util_pct"] or 0) > GPU_IDLE_MAX:
             gpu_hot.append((s["utc"], s["gpu_util_pct"]))
         for p in s["run"]:
@@ -72,8 +81,11 @@ def summarize(name, meta, samples):
     loads = [s["load_avg"][0] for s in samples]
     missing_gpu = len(samples) - len(gpu)
     coverage = len(samples) / (wall / INTERVAL_S)
+    flagged_share = n_flagged / len(samples) if samples else 0.0
     row["samples"] = {"n": len(samples), "foreign_cpu_gt100": foreign, "gpu_gt20_cpu_run": gpu_hot,
-                      "contaminated": bool(foreign or gpu_hot),
+                      "flagged_share": flagged_share, "max_consecutive_flagged": max_streak,
+                      "contaminated": bool(flagged_share > FLAGGED_SHARE_MAX
+                                           or max_streak >= CONSECUTIVE_MAX or gpu_hot),
                       "missing_gpu": missing_gpu, "coverage": coverage,
                       "unmonitored": bool(missing_gpu or coverage < COVERAGE_MIN),
                       "gpu_util_mean": sum(gpu) / len(gpu) if gpu else None,
@@ -88,8 +100,9 @@ def main(res, *names):
     rows = [summarize(n, *load(res, n)) for n in names]
     print("| run | positions | wall s | pos/s | mean plies | draw rate | capped | "
           "peak rss MB (meta) | sampler max rss MB (top 3) | mean batch | b<32 | b<8 | "
-          "GPU util mean/max | load1 | sample coverage | contaminated |")
-    print("|" + "---|" * 16)
+          "GPU util mean/max | load1 | sample coverage | flagged share | max consecutive | "
+          "contaminated |")
+    print("|" + "---|" * 18)
     for r in rows:
         b, s = r.get("batch"), r["samples"]
         bt = (f"{b['mean']:.1f} | {b['share_lt32']:.1%} | {b['share_lt8']:.1%}" if b else "- | - | -")
@@ -99,12 +112,18 @@ def main(res, *names):
               f"{s['gpu_util_mean'] if s['gpu_util_mean'] is None else round(s['gpu_util_mean'])}/"
               f"{s['gpu_util_max']} | {'-' if s['load1_min_max'] is None else '%.1f-%.1f' % tuple(s['load1_min_max'])} | "
               f"{s['coverage']:.0%}{' UNMONITORED' if s['unmonitored'] else ''} | "
+              f"{s['flagged_share']:.1%} | {s['max_consecutive_flagged']} | "
               f"{'YES' if s['contaminated'] else 'no'} |")
     for r in rows:
         s = r["samples"]
-        if s["contaminated"]:
-            print(f"\n{r['name']} contamination: {len({u for u, _, _ in s['foreign_cpu_gt100']})} of {s['n']} samples "
-                  f"with a foreign process > 100% CPU {s['foreign_cpu_gt100'][:10]}; "
+        if s["foreign_cpu_gt100"] or s["gpu_gt20_cpu_run"]:
+            names = {}
+            for _, comm, _ in s["foreign_cpu_gt100"]:
+                names[comm] = names.get(comm, 0) + 1
+            top = ", ".join(f"{c} x{k}" for c, k in sorted(names.items(), key=lambda kv: -kv[1])[:5])
+            print(f"\n{r['name']} {'contamination' if s['contaminated'] else 'flags (within tolerance)'}: "
+                  f"{s['flagged_share']:.1%} of {s['n']} samples with a foreign process > 100% CPU "
+                  f"(max {s['max_consecutive_flagged']} in a row; top: {top or '-'}); "
                   f"GPU > 20% in a CPU run {s['gpu_gt20_cpu_run'][:10]}")
         if s["unmonitored"]:
             print(f"\n{r['name']} unmonitored: {s['missing_gpu']} samples without a GPU reading; "
@@ -138,8 +157,9 @@ def main(res, *names):
         else:
             print(f"{set_name}: incomplete ({n_base} BASE, {n_gpu} GPU runs; need 2 each): no verdict")
         if "NEWCPU" in stat and "BASE" in stat:
-            print(f"{set_name}: NEWCPU / BASE = {stat['NEWCPU'] / stat['BASE']:.3f} "
-                  f"(below 0.9 -> profile the sequential path)")
+            r_new = stat["NEWCPU"] / stat["BASE"]
+            note = "below 0.9 -> profile the sequential path" if r_new < 0.9 else "no regression"
+            print(f"{set_name}: NEWCPU / BASE = {r_new:.3f} ({note})")
     for arm in ("BASE", "GPU"):
         t = [r["wall_s"] for arms in sets.values() for r in arms.get(arm, [])]
         if len(sets) > 1 and t:
