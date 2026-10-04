@@ -7,11 +7,16 @@ tags mps_lock and cpu_seq; writes <results dir>/profile_<tag>.md (command,
 git_head, positions / wall, top-20 by tottime) and <results dir>/profile_summary.md.
 
 Definitions, stated once:
+- Times are cProfile's default timer: wall-clock time spent in the function
+  by this process, including waits for the GPU (`.cpu()` blocks until the GPU
+  is done). They are not pure CPU time.
 - per op call = tottime / calls of the builtin (torch.conv2d, torch.batch_norm,
-  torch.relu, Tensor.to, Tensor.cpu).
+  torch.relu, Tensor.to, Tensor.cpu). `.to (input)` = only the Tensor.to calls
+  made by inference._forward_policy_value_batch (the input transfer to the device); plain `.to`
+  counts every caller, including cheap dtype conversions.
 - net call = one call of the evaluator (policy_value_eval_batch on the MPS
   side, policy_value_eval on the CPU side). Per net call = tottime / net calls.
-- c_call (MPS) = CPU seconds per batched net call, as a band:
+- c_call (MPS) = seconds per batched net call in the worker, as a band:
   low = named ops only (conv2d + batch_norm + relu + .to) / net calls;
   high = cumtime of policy_value_eval_batch / net calls (every Python call
   under it, inflated by cProfile's per-call overhead). Both without the
@@ -28,11 +33,13 @@ RUNS = {
     "mps_lock": ("--device mps --lockstep on --lockstep-games 16", "policy_value_eval_batch"),
     "cpu_seq": ("--device cpu --lockstep off", "policy_value_eval"),
 }
+INPUT_TO_CALLER = "_forward_policy_value_batch"  # inference.py: moves the batch to the device
 OPS = {"conv2d": "<built-in method torch.conv2d>", "batch_norm": "<built-in method torch.batch_norm>",
        "relu": "<built-in method torch.relu>", ".to": "<method 'to' of 'torch._C.TensorBase' objects>",
        ".cpu": "<method 'cpu' of 'torch._C.TensorBase' objects>"}
 # §2.3 item 2 of the plan, per op call (seconds); None = not quoted there
-PLAN = {"mps_lock": {"conv2d": 57e-6, "batch_norm": 95e-6, "relu": 30e-6, ".cpu": 0.85e-3},
+PLAN = {"mps_lock": {"conv2d": 57e-6, "batch_norm": 95e-6, "relu": 30e-6, ".cpu": 0.85e-3,
+                     ".to (input)": 170e-6},
         "cpu_seq": {"conv2d": 40e-6, "batch_norm": 5e-6, "relu": 5e-6}}
 AGREE = 0.30
 
@@ -42,6 +49,13 @@ def op_stats(stats, label):
     hits = [(nc, tt, ct) for (_, _, name), (_, nc, tt, ct, _) in stats.stats.items() if name == label]
     assert len(hits) <= 1, (label, hits)
     return hits[0] if hits else (0, 0.0, 0.0)
+
+
+def caller_stats(stats, label, caller):
+    """(calls, tottime) of `label` made directly by the function named `caller`."""
+    hits = [(nc, tt) for (_, _, name), (_, _, _, _, callers) in stats.stats.items() if name == label
+            for (_, _, cname), (_, nc, tt, _) in callers.items() if cname == caller]
+    return (sum(h[0] for h in hits), sum(h[1] for h in hits))
 
 
 def main(out_root, res):
@@ -67,6 +81,8 @@ def main(out_root, res):
                     f"`pstats.Stats(prof).sort_stats(\"tottime\").print_stats(20)`:\n\n```\n{top.strip()}\n```\n")
         n_net = op_stats(stats, evaluator)[0]
         ops = {k: op_stats(stats, v) for k, v in OPS.items()}
+        if tag == "mps_lock":
+            ops[".to (input)"] = caller_stats(stats, OPS[".to"], INPUT_TO_CALLER) + (0.0,)
         for k, (nc, tt, _) in ops.items():
             plan = PLAN[tag].get(k)
             per = tt / nc if nc else None
@@ -86,8 +102,10 @@ def main(out_root, res):
                      f"{n_net} net calls ({evaluator})")
     lines += ["", "| run | op | calls | tottime s | us per op call | plan §2.3 us | within 30% | "
               "calls per net call | ms per net call |", "|" + "---|" * 9] + rows
+    lines += ["", "Times are wall-clock time inside each function under cProfile (they include GPU waits), "
+              "not pure CPU time."]
     c = c_call
-    lines += ["", "## c_call: CPU cost of one batched MPS net call", "",
+    lines += ["", "## c_call: time of one batched MPS net call in the worker", "",
               f"- net calls: {c['net_calls']} (each makes 2 `.cpu()` syncs: policy and value).",
               f"- without sync: **{c['low'] * 1e3:.2f}-{c['high'] * 1e3:.2f} ms** (low = named ops only; "
               f"high = everything under the evaluator, cProfile-inflated)",
@@ -95,7 +113,7 @@ def main(out_root, res):
               f"- with sync: **{(c['low'] + c['sync']) * 1e3:.2f}-{(c['high'] + c['sync']) * 1e3:.2f} ms**",
               "", "§2.3 of the plan quoted 35,414 \"net calls\" and 0.85 ms per `.cpu()`; 35,414 is the "
               "number of `.cpu()` calls, two per net call, so per net call the sync costs about twice "
-              "the §2.3 figure."]
+              "the §2.3 figure. The input transfer (`.to (input)`) also disagrees with §2.3: see its row."]
     with open(os.path.join(res, "profile_summary.md"), "w") as f:
         f.write("\n".join(lines) + "\n")
     print("\n".join(lines))
@@ -118,13 +136,14 @@ def batch(out_root, res, *bs):
         runs[b] = {"meta": meta, "evals": evals, "calls": sum(hist.values()), "per": per}
     lo, hi = bs[0], bs[-1]
     a, z = runs[lo], runs[hi]
-    lines = [f"# Profile: CPU per evaluation vs --lockstep-games (B {', '.join(bs)})", "",
+    lines = [f"# Profile: time per evaluation vs --lockstep-games (B {', '.join(bs)})", "",
              "Generated by `bench/batched_mcts/profile_md.py batch`. One worker, cProfile, "
              "`--games B --chunk B --workers 1 --seed 11 --sims 50 --device mps --lockstep on "
              "--lockstep-games B` (50 simulations and games = B keep each run under 1/10 of a sweep cell; "
              "so the mean batch is far below B and the call overhead is not yet amortized). "
              "The two runs play different games (B and 2B of them), so a function tied to game "
-             "content (e.g. endgame checks) can move for that reason alone.", "",
+             "content (e.g. endgame checks) can move for that reason alone. Times are wall-clock "
+             "under cProfile (they include GPU waits), not pure CPU time.", "",
              "| B | git_head | games | positions | evaluations | net calls | mean batch | wall s | "
              "profiled us per evaluation |", "|---|---|---|---|---|---|---|---|---|"]
     for b, r in runs.items():
@@ -132,6 +151,12 @@ def batch(out_root, res, *bs):
         lines.append(f"| {b} | `{m['git_head'][:7]}` | {m['games_kept']} | {m['positions']} | {r['evals']} | "
                      f"{r['calls']} | {r['evals'] / r['calls']:.1f} | {m['wall_seconds']} | "
                      f"{sum(r['per'].values()):.1f} |")
+    lines += ["", f"## Per net call vs per evaluation (named ops, B {lo} -> B {hi})", "",
+              "| op | ms per net call | us per evaluation |", "|---|---|---|"]
+    for op, label in OPS.items():
+        k = f"~:0({label})"
+        pc = [r["per"].get(k, 0.0) * r["evals"] / r["calls"] / 1e3 for r in (a, z)]
+        lines.append(f"| `{op}` | {pc[0]:.3f} -> {pc[1]:.3f} | {a['per'].get(k, 0.0):.1f} -> {z['per'].get(k, 0.0):.1f} |")
     keys = set(a["per"]) | set(z["per"])
     delta = sorted(keys, key=lambda k: z["per"].get(k, 0) - a["per"].get(k, 0))
     for title, ks in (("Largest increases per evaluation", delta[::-1][:10]),
