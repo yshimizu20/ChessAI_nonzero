@@ -39,7 +39,7 @@ chunk per worker (8 x 64, chunk 512) ran 116.7 pos/s, and 4 workers at B
 of a worker's time is per-evaluation work, not the per-call MPS cost, and at
 4 workers a bigger B cost more CPU per evaluation (cause not established).
 Peak RSS per worker rose from ~455 MB at --chunk 128 to ~1165 MB at 512;
-a linear estimate from those two points is ~1.9 MB per game of --chunk.
+a linear estimate from those two points is ~1.85 MB per game of --chunk.
 
 Usage:
     python -m chess_engine.selfplay_gen --model <best.pth> --out-dir <gen_N/selfplay> \\
