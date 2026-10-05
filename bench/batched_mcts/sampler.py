@@ -3,10 +3,11 @@
 Writes one JSON line every <interval> seconds to <out.jsonl> until killed
 (SIGTERM / SIGINT): UTC time, the `uptime` load averages, GPU "Device
 Utilization %" (ioreg -r -d 1 -c IOAccelerator), RSS and %CPU of every
-process of the run, and the top 12 processes by %CPU.
+process of the run (with its command line, first ARGS_MAX characters; files
+written before 2026-10-05 have no `args`), and the top 12 processes by %CPU.
 
 The run's processes are <root pid> (the selfplay_gen parent, passed by
-run_6d.sh) and all its descendants: spawned pool workers run `python -c
+run_6d.sh) and all its descendants (the sampler itself excluded): spawned pool workers run `python -c
 "from multiprocessing.spawn import ..."` and do not carry the module name.
 Without a root pid, every process whose command line contains `selfplay_gen`
 is a root (fallback; it would also claim an unrelated concurrent self-play
@@ -25,6 +26,7 @@ import sys
 import time
 
 GPU_RE = re.compile(r'"Device Utilization %"=(\d+)')
+ARGS_MAX = 300  # chars of each run process's command line kept per sample
 
 
 def ps_rows():
@@ -55,8 +57,8 @@ def run_pids(rows, me, root_pid=None):
     found, stack = set(), list(roots)
     while stack:
         pid = stack.pop()
-        if pid in found:
-            continue
+        if pid in found or pid == me:  # run_profile_load.sh passes its own PID as root: the
+            continue                    # sampler (and its ps / ioreg children) are descendants
         found.add(pid)
         stack += children.get(pid, [])
     return found
@@ -83,8 +85,8 @@ def sample(me, root_pid=None):
         "sampler_pid": me,
         "root_pid": root_pid,
         "run": [{"pid": p, "ppid": pp, "rss_mb": round(rss / 1024, 1), "cpu_pct": c,
-                 "comm": name}
-                for p, pp, rss, c, name, _ in rows if p in mine],
+                 "comm": name, "args": args[:ARGS_MAX]}
+                for p, pp, rss, c, name, args in rows if p in mine],
         "top": [{"pid": p, "cpu_pct": c, "rss_mb": round(rss / 1024, 1),
                  "comm": name, "in_run": p in mine}
                 for p, _, rss, c, name, _ in by_cpu],

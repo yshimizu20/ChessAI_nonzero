@@ -2,6 +2,9 @@
 
 Usage: python bench/batched_mcts/profile_md.py <out root> <results dir>
        python bench/batched_mcts/profile_md.py batch <out root> <results dir> <B> <B> ...
+       python bench/batched_mcts/profile_md.py load <out root> <results dir>
+         (every 6d_prof_load_*.meta.json in <results dir> with <out root>/prof_<tag>.prof:
+         profile_load.md + profile_<tag>.pstats.json; see load_report)
 Reads <out root>/prof_<tag>.prof and <out root>/prof_<tag>/meta.json for the
 tags mps_lock and cpu_seq; writes <results dir>/profile_<tag>.md (command,
 git_head, positions / wall, top-20 by tottime) and <results dir>/profile_summary.md.
@@ -22,6 +25,7 @@ Definitions, stated once:
   under it, inflated by cProfile's per-call overhead). Both without the
   .cpu() sync; "with sync" adds .cpu tottime / net calls.
 """
+import glob
 import io
 import json
 import os
@@ -172,7 +176,252 @@ def batch(out_root, res, *bs):
     return 0
 
 
+# ---- load mode: tasks/todo_overnight_2026-10-05.md §4 (P_win / P_other) ----
+SIZES = {(512, 512): "full", (256, 256): "short"}
+LOAD_WORKERS, BUSY_PCT, VARIABLE_SHARE = 7, 50.0, 0.20
+SWEEP_REF = {64: ("sweep_P8_B64", "sweep_P8_B64_r2"), 32: ("sweep_P8_B32",)}  # 8 workers each
+# Exclusive caller-path groups. A seed function's own time and everything it calls
+# (transitively) belong to its group; the nearest seed above a function wins.
+SEEDS = [("net call (forward, input .to, .cpu sync)", "chess_engine/inference.py", "_forward_policy_value_batch"),
+         ("input encoding (createStateObj)", "chess_engine/utils/state.py", "createStateObj"),
+         ("priors (_priors_from_policy, softmax over legal logits)", "chess_engine/inference.py", "_priors_from_policy"),
+         ("_legal_move_indices (incl. its python-chess move generation)", "chess_engine/inference.py",
+          "_legal_move_indices"),
+         ("board.copy path (Board.copy, copy.copy, _reconstruct, __reduce_ex__ ...)", "site-packages/chess/__init__.py",
+          "copy"),
+         ("board.copy path (Board.copy, copy.copy, _reconstruct, __reduce_ex__ ...)", "python3.12/copy.py", "copy"),
+         ("board.copy path (Board.copy, copy.copy, _reconstruct, __reduce_ex__ ...)", "python3.12/copy.py",
+          "_reconstruct")]
+PATH_GROUPS = {g for g, _, _ in SEEDS}
+# Home groups: a function outside every seed's subtree goes to its own file's group;
+# a function with no home (builtins, other files) inherits its callers' groups.
+HOMES = [("python-chess rules (push, outcome, is_repetition, move generation outside the seeds)",
+          "site-packages/chess/"),
+         ("tree ops (search/mcts.py and what it calls directly)", "chess_engine/search/mcts.py"),
+         ("self-play driver (selfplay_gen.py lockstep loop)", "chess_engine/selfplay_gen.py")]
+OTHER = "other"
+ITER_MAX, CONVERGED_MAX = 5000, 1e-9
+
+
+def write_atomic(path, text):
+    """Write to <path>.tmp, then rename: a killed export never leaves a truncated file."""
+    with open(path + ".tmp", "w") as f:
+        f.write(text)
+    os.replace(path + ".tmp", path)
+
+
+def fkey(func):
+    fn, ln, name = func
+    return f"{fn.replace(os.getcwd() + os.sep, '')}:{ln}({re.sub(r' at 0x[0-9a-f]+', '', name)})"
+
+
+def group_shares(stats):
+    """{func: {group: fraction of its tottime}}: the exclusive caller-path grouping.
+    A non-seed function's tottime is split over its callers in proportion to the
+    tottime cProfile recorded per caller (pstats callers), each caller passing on its
+    own groups: a path group as is; a home group is replaced by the function's own
+    home when it has one. Fixed-point iteration (recursion makes the graph cyclic);
+    returns (share, last max change): a change above CONVERGED_MAX is reported.
+    An ESTIMATE (gprof-style): pstats keeps only direct caller -> callee edges, so a
+    shared helper passes its overall caller mix to everything it calls, whichever
+    path actually led there. Exact per-path time needs full stacks (a sampling
+    profiler); the groups rank candidates, they do not measure paths."""
+    seed, home = {}, {}
+    for f in stats.stats:
+        fn, _, name = f
+        for g, suffix, fname in SEEDS:
+            if suffix in fn and name == fname:
+                seed[f] = g
+        home[f] = next((g for g, part in HOMES if part in fn), None)
+    share = {f: {seed[f]: 1.0} if f in seed else {home[f] or OTHER: 1.0} for f in stats.stats}
+    delta = float("inf")
+    for _ in range(ITER_MAX):
+        delta = 0.0
+        for f, (_, _, _, _, callers) in stats.stats.items():
+            if f in seed:
+                continue
+            w = {c: v[2] for c, v in callers.items() if c != f and c in share}
+            tot = sum(w.values())
+            if not tot:
+                w = {c: v[0] for c, v in callers.items() if c != f and c in share}
+                tot = sum(w.values())
+            if not tot:
+                continue  # a root keeps its home (or other)
+            new = {}
+            for c, wc in w.items():
+                for g, x in share[c].items():
+                    g2 = g if g in PATH_GROUPS else (home[f] or g)
+                    new[g2] = new.get(g2, 0.0) + wc / tot * x
+            delta = max(delta, max(abs(new.get(g, 0) - share[f].get(g, 0)) for g in set(new) | set(share[f])))
+            share[f] = new
+        if delta < 1e-12:
+            break
+    return share, delta
+
+
+def load_activity(samples):
+    """Mean cores busy of the load workers (run processes with multiprocessing.spawn in
+    their command line), share of samples with fewer than LOAD_WORKERS of them above
+    BUSY_PCT %CPU, and the profiled process's mean %CPU (the run process running cProfile)."""
+    cores, short, prof = [], 0, []
+    for s in samples:
+        load = [p for p in s["run"] if "multiprocessing.spawn" in p.get("args", "")]
+        cores.append(sum(p["cpu_pct"] for p in load) / 100)
+        short += sum(p["cpu_pct"] > BUSY_PCT for p in load) < LOAD_WORKERS
+        prof += [p["cpu_pct"] for p in s["run"] if "cProfile" in p.get("args", "")]
+    n = len(samples)
+    return {"n": n, "cores": sum(cores) / n if n else None, "short_share": short / n if n else None,
+            "prof_cpu": sum(prof) / len(prof) if prof else None}
+
+
+def evals_of(meta):
+    hist = {int(k): v for k, v in meta["batch_hist"].items()}
+    return sum(b * n for b, n in hist.items()), sum(hist.values()), hist
+
+
+def load_report(out_root, res):
+    """profile_load.md + profile_<tag>.pstats.json for every 6d_prof_load_*.meta.json in <res>."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from summarize_6d import load as load6d, summarize  # noqa: E402
+    tags = sorted(os.path.basename(p)[len("6d_prof_"):-len(".meta.json")]
+                  for p in glob.glob(os.path.join(res, "6d_prof_load_*.meta.json")))
+    out_md = os.path.join(res, "profile_load.md")
+    if not tags:
+        write_atomic(out_md, "# Load profile\n\nNo load profile ran (no `6d_prof_load_*.meta.json` in this directory).\n")
+        print(open(out_md).read())
+        return 0
+    lines = ["# Load profile: one cProfiled worker while 7 unprofiled workers run", "",
+             "Generated by `bench/batched_mcts/profile_md.py load` from `run_profile_load.sh` runs "
+             "(plan `tasks/todo_overnight_2026-10-05.md` §4). Profiled run: `--workers 1 --seed 11` "
+             "(one in-process job); load: `--workers 7 --seed 12` at the same B, started 60 s before.", "",
+             "**Times are cProfile-weighted wall time** of the profiled process: GPU waits and profiler "
+             "overhead included, Python-call-heavy functions inflated against C builtins. They rank "
+             "candidates; their shares are not the unprofiled 0.72 ms per evaluation decomposed. "
+             "µs per evaluation = seconds / evaluations of the profiled run (evaluations = Σ b × steps "
+             "of its batch_hist); share = seconds / total tottime of the profiled process.", ""]
+    # reference: unprofiled worker wall time per evaluation in the sweep cells
+    lines += ["## Reference: unprofiled worker wall time per evaluation (8-worker sweep cells)", "",
+              "ms per evaluation = wall_seconds × 8 / Σ(b × steps).", "",
+              "| cell | B | wall s | evaluations | ms per evaluation | pos/s | pos/s per worker |",
+              "|---|---|---|---|---|---|---|"]
+    ref = {}
+    for b, names in SWEEP_REF.items():
+        for name in names:
+            mp = os.path.join(res, f"6d_{name}.meta.json")
+            if not os.path.exists(mp):
+                lines.append(f"| {name} | {b} | not run | | | | |")
+                continue
+            m, smp = load6d(res, name)
+            ev = evals_of(m)[0]
+            assert m["args"]["lockstep_games"] == b, (name, m["args"]["lockstep_games"])
+            sv = summarize(name, m, smp)["samples"]
+            bad = [w for w in ("contaminated", "unmonitored") if sv[w]]
+            tagname = f"{name} (INVALID: {' and '.join(bad)})" if bad else name
+            ref.setdefault(b, []).append((tagname, m["positions"] / m["wall_seconds"] / 8))
+            lines.append(f"| {tagname} | {b} | {m['wall_seconds']} | {ev} | {m['wall_seconds'] * 8 / ev * 1e3:.4f} | "
+                         f"{m['positions'] / m['wall_seconds']:.1f} | {m['positions'] / m['wall_seconds'] / 8:.2f} |")
+    runs = {}
+    for tag in tags:
+        meta, samples = load6d(res, f"prof_{tag}")
+        row = summarize(f"prof_{tag}", meta, samples)
+        B = meta["args"]["lockstep_games"]
+        size = SIZES.get((meta["args"]["games"], meta["args"]["chunk"]),
+                         f"dry ({meta['args']['games']} games / chunk {meta['args']['chunk']})")
+        ev, calls, hist = evals_of(meta)
+        act = load_activity(samples)
+        s = row["samples"]
+        labels = [size] if size != "full" else []
+        labels += [w for w in ("contaminated", "unmonitored") if s[w]]
+        if act["short_share"] is not None and act["short_share"] > VARIABLE_SHARE:
+            labels.append("variable load")
+        stats = pstats.Stats(os.path.join(out_root, f"prof_{tag}.prof"))
+        total = sum(v[2] for v in stats.stats.values())
+        share, delta = group_shares(stats)
+        if delta > CONVERGED_MAX:
+            labels.append(f"grouping not converged (max change {delta:.1e})")
+        groups = {}
+        for f, (_, _, tt, _, _) in stats.stats.items():
+            for g, x in share[f].items():
+                groups[g] = groups.get(g, 0.0) + tt * x
+        other_top = sorted(((tt * share[f].get(OTHER, 0), f) for f, (_, _, tt, _, _) in stats.stats.items()),
+                           reverse=True)[:5]
+        runs[tag] = dict(meta=meta, B=B, size=size, labels=labels, ev=ev, calls=calls, act=act, row=row,
+                         total=total, groups=groups, stats=stats, other_top=other_top,
+                         lt_b=sum(n for b, n in hist.items() if b < B) / calls)
+        dump = {"tag": tag, "evaluations": ev, "grouping_last_change": delta, "net_calls": calls, "total_tottime": total,
+                "git_head": meta["git_head"], "args": meta["args"],
+                "functions": [{"key": fkey(f), "calls": nc, "prim_calls": cc, "tottime": tt, "cumtime": ct,
+                               "groups": share[f],
+                               "callers": {fkey(c): list(v) for c, v in callers.items()}}
+                              for f, (cc, nc, tt, ct, callers) in sorted(stats.stats.items(), key=lambda kv: -kv[1][2])]}
+        write_atomic(os.path.join(res, f"profile_{tag}.pstats.json"), json.dumps(dump))
+    for tag, r in runs.items():
+        m, s, a = r["meta"], r["row"]["samples"], r["act"]
+        lab = f" [{', '.join(r['labels'])}]" if r["labels"] else ""
+        verdict = ("contaminated" if s["contaminated"] else "") + (" unmonitored" if s["unmonitored"] else "")
+        pos_s = m["positions"] / m["wall_seconds"]
+        cores = "-" if a["cores"] is None else f"{a['cores']:.2f}"
+        short = "-" if a["short_share"] is None else f"{a['short_share']:.1%}"
+        lines += ["", f"## {tag}: B {r['B']}, {r['size']}{lab}", "",
+                  f"- git_head `{m['git_head'][:7]}`; {m['positions']} positions in {m['wall_seconds']} s = "
+                  f"**{pos_s:.2f} pos/s** (profiled); {r['ev']} evaluations in {r['calls']} net calls, "
+                  f"mean batch {r['ev'] / r['calls']:.1f}; share of steps with b < {r['B']}: {r['lt_b']:.1%}.",
+                  f"- summarize_6d verdict: **{verdict.strip() or 'clean'}** (coverage {s['coverage']:.0%}, "
+                  f"flagged share {s['flagged_share']:.1%}, max consecutive {s['max_consecutive_flagged']}).",
+                  f"- profiled worker wall time per evaluation (cProfile on): "
+                  f"{m['wall_seconds'] / r['ev'] * 1e3:.4f} ms; total tottime {r['total']:.1f} s.",
+                  "- throughput ratio (descriptive, not a contention measurement: cProfile overhead and a "
+                  "different game set): " + ("; ".join(f"profiled / ({n} / 8) = {pos_s / w:.3f}"
+                                                       for n, w in ref.get(r["B"], [])) or "no sweep cell at this B"),
+                  f"- load activity over the profile interval ({a['n']} samples): load workers "
+                  f"{cores} cores busy (mean); {short} of samples with fewer than "
+                  f"{LOAD_WORKERS} load workers above {BUSY_PCT:.0f}% CPU"
+                  + (" (> 20%: **variable load**)" if "variable load" in r["labels"] else "")
+                  + f"; profiled process mean {'-' if a['prof_cpu'] is None else round(a['prof_cpu'])}% CPU.",
+                  "", f"### Caller-path groups, exclusive, estimated{lab}", "",
+                  "Estimated by caller-fraction propagation (gprof-style, `group_shares` docstring): a shared "
+                  "helper's time is split by its direct callers' overall group mix, not by the real call path. "
+                  "The groups sum to the total tottime; use them to rank, not as measured path costs.", "",
+                  "| group | seconds | µs per evaluation | share |", "|---|---|---|---|"]
+        for g, t in sorted(r["groups"].items(), key=lambda kv: -kv[1]):
+            lines.append(f"| {g} | {t:.2f} | {t / r['ev'] * 1e6:.1f} | {t / r['total']:.1%} |")
+        lines += ["", f"`other`, largest contributors: " + ", ".join(f"`{fkey(f)}` {t:.2f} s"
+                                                                   for t, f in r["other_top"] if t > 0),
+                  "", f"### Top 20 functions by tottime{lab}", "",
+                  "| function | calls | tottime s | µs per evaluation | share | cumtime s |", "|---|---|---|---|---|---|"]
+        for f, (cc, nc, tt, ct, _) in sorted(r["stats"].stats.items(), key=lambda kv: -kv[1][2])[:20]:
+            lines.append(f"| `{fkey(f)}` | {nc} | {tt:.2f} | {tt / r['ev'] * 1e6:.1f} | {tt / r['total']:.1%} | {ct:.2f} |")
+    if len(runs) == 2:
+        (ta, a), (tb, b) = sorted(runs.items(), key=lambda kv: -kv[1]["B"])
+        same = (a["meta"]["args"]["games"], a["meta"]["args"]["chunk"]) == (b["meta"]["args"]["games"],
+                                                                           b["meta"]["args"]["chunk"])
+        keys = sorted(set(a["groups"]) | set(b["groups"]), key=lambda g: -a["groups"].get(g, 0))
+        rank = lambda r: {g: i for i, (g, _) in enumerate(sorted(r["groups"].items(), key=lambda kv: -kv[1]), 1)}  # noqa: E731
+        ra, rb = rank(a), rank(b)
+        la = f" [{', '.join(a['labels'])}]" if a["labels"] else ""
+        lb = f" [{', '.join(b['labels'])}]" if b["labels"] else ""
+        if same:
+            lines += ["", f"## B {a['B']}{la} vs B {b['B']}{lb}, equal size ({a['size']}), µs per evaluation "
+                      "(estimated groups)", "",
+                      f"| group | B {a['B']} | B {b['B']} | change |", "|---|---|---|---|"]
+            for g in keys:
+                x, y = a["groups"].get(g, 0) / a["ev"] * 1e6, b["groups"].get(g, 0) / b["ev"] * 1e6
+                lines.append(f"| {g} | {x:.1f} | {y:.1f} | {y - x:+.1f} |")
+        else:
+            lines += ["", f"## B {a['B']}{la or ' [full]'} vs B {b['B']}{lb or ' [full]'}: ranks only (sizes differ, "
+                      "so no µs side by side; estimated groups)", "", f"| group | rank at B {a['B']} | rank at B {b['B']} |",
+                      "|---|---|---|"]
+            for g in keys:
+                lines.append(f"| {g} | {ra.get(g, '-')} | {rb.get(g, '-')} |")
+    text = "\n".join(lines).replace(os.getcwd() + os.sep, "") + "\n"
+    write_atomic(out_md, text)
+    print(text)
+    return 0
+
+
 if __name__ == "__main__":
     if sys.argv[1:2] == ["batch"]:
         sys.exit(batch(*sys.argv[2:]))
+    if sys.argv[1:2] == ["load"]:
+        sys.exit(load_report(*sys.argv[2:]))
     sys.exit(main(*sys.argv[1:]))

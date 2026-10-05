@@ -11,3 +11,4 @@ __pycache__
 checkpoint/
 runs/
 tasks/
+!bench/batched_mcts/results/**/*.log
