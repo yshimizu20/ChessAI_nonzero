@@ -304,7 +304,7 @@ def load_report(out_root, res):
               "ms per evaluation = wall_seconds × 8 / Σ(b × steps).", "",
               "| cell | B | wall s | evaluations | ms per evaluation | pos/s | pos/s per worker |",
               "|---|---|---|---|---|---|---|"]
-    ref = {}
+    ref, ref_s = {}, {}  # ref_s: unprofiled worker seconds per evaluation, valid cells only
     for b, names in SWEEP_REF.items():
         for name in names:
             mp = os.path.join(res, f"6d_{name}.meta.json")
@@ -318,6 +318,8 @@ def load_report(out_root, res):
             bad = [w for w in ("contaminated", "unmonitored") if sv[w]]
             tagname = f"{name} (INVALID: {' and '.join(bad)})" if bad else name
             ref.setdefault(b, []).append((tagname, m["positions"] / m["wall_seconds"] / 8))
+            if not bad:
+                ref_s.setdefault(b, []).append(m["wall_seconds"] * 8 / ev)
             lines.append(f"| {tagname} | {b} | {m['wall_seconds']} | {ev} | {m['wall_seconds'] * 8 / ev * 1e3:.4f} | "
                          f"{m['positions'] / m['wall_seconds']:.1f} | {m['positions'] / m['wall_seconds'] / 8:.2f} |")
     runs = {}
@@ -339,14 +341,23 @@ def load_report(out_root, res):
         share, delta = group_shares(stats)
         if delta > CONVERGED_MAX:
             labels.append(f"grouping not converged (max change {delta:.1e})")
-        groups = {}
-        for f, (_, _, tt, _, _) in stats.stats.items():
+        groups, gcalls, gcorr = {}, {}, {}
+        # overhead model: cProfile adds the same time to every call; o = (profiled total -
+        # unprofiled worker time for the same evaluations) / all calls (sweep cells at this B)
+        n_calls = sum(v[1] for v in stats.stats.values())
+        unprof = sum(ref_s[B]) / len(ref_s[B]) * ev if ref_s.get(B) else None
+        o = (total - unprof) / n_calls if unprof is not None and total > unprof else None
+        for f, (_, nc, tt, _, _) in stats.stats.items():
             for g, x in share[f].items():
                 groups[g] = groups.get(g, 0.0) + tt * x
+                gcalls[g] = gcalls.get(g, 0.0) + nc * x
+                if o is not None:
+                    gcorr[g] = gcorr.get(g, 0.0) + max(0.0, tt - nc * o) * x
         other_top = sorted(((tt * share[f].get(OTHER, 0), f) for f, (_, _, tt, _, _) in stats.stats.items()),
                            reverse=True)[:5]
         runs[tag] = dict(meta=meta, B=B, size=size, labels=labels, ev=ev, calls=calls, act=act, row=row,
                          total=total, groups=groups, stats=stats, other_top=other_top,
+                         gcalls=gcalls, gcorr=gcorr, o=o, n_calls=n_calls, unprof=unprof,
                          lt_b=sum(n for b, n in hist.items() if b < B) / calls)
         dump = {"tag": tag, "evaluations": ev, "grouping_last_change": delta, "net_calls": calls, "total_tottime": total,
                 "git_head": meta["git_head"], "args": meta["args"],
@@ -382,9 +393,22 @@ def load_report(out_root, res):
                   "Estimated by caller-fraction propagation (gprof-style, `group_shares` docstring): a shared "
                   "helper's time is split by its direct callers' overall group mix, not by the real call path. "
                   "The groups sum to the total tottime; use them to rank, not as measured path costs.", "",
-                  "| group | seconds | µs per evaluation | share |", "|---|---|---|---|"]
+                  ("Overhead-corrected share (a model, not a measurement): cProfile is assumed to add the "
+                   f"same time to every call, o = (total tottime {r['total']:.0f} s - unprofiled worker time "
+                   f"for the same evaluations {r['unprof']:.0f} s, from the valid sweep cells at B {r['B']}) / "
+                   f"{r['n_calls']} calls = {r['o'] * 1e9:.0f} ns per call; each function keeps "
+                   "max(0, tottime - calls x o), regrouped and renormalized. A different game set and C "
+                   "builtins (cheaper to profile than Python calls) make it a second ranking, not the "
+                   "unprofiled split." if r["o"] is not None else
+                   "Overhead-corrected share: not computed (no valid unprofiled sweep cell at this B, "
+                   "or the profiled total is below it)."), "",
+                  "| group | seconds | µs per evaluation | share | calls per evaluation | share, overhead-corrected |",
+                  "|---|---|---|---|---|---|"]
+        csum = sum(r["gcorr"].values())
         for g, t in sorted(r["groups"].items(), key=lambda kv: -kv[1]):
-            lines.append(f"| {g} | {t:.2f} | {t / r['ev'] * 1e6:.1f} | {t / r['total']:.1%} |")
+            corr = f"{r['gcorr'].get(g, 0) / csum:.1%}" if csum else "-"
+            lines.append(f"| {g} | {t:.2f} | {t / r['ev'] * 1e6:.1f} | {t / r['total']:.1%} | "
+                         f"{r['gcalls'].get(g, 0) / r['ev']:.1f} | {corr} |")
         lines += ["", f"`other`, largest contributors: " + ", ".join(f"`{fkey(f)}` {t:.2f} s"
                                                                    for t, f in r["other_top"] if t > 0),
                   "", f"### Top 20 functions by tottime{lab}", "",
