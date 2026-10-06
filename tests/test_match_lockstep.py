@@ -209,7 +209,7 @@ def test_lockstep_cli_results_independent_of_batch(monkeypatch, paths, tmp_path)
         assert s_lock["args"]["lockstep_games"] == int(b) and s_lock["batch_hist"]
         assert {k: s_lock[k] for k in ("W", "L", "D", "unfinished", "elo")} == \
             {k: s_seq[k] for k in ("W", "L", "D", "unfinished", "elo")}
-    assert s_seq["batch_hist"] == {} and s_seq["args"]["cpu_freeze"] == "off"
+    assert s_seq["batch_hist"] == {} and s_seq["args"]["cpu_freeze"] == "on"  # the default since §12
 
 
 def test_lockstep_workers_keep_game_order(monkeypatch, paths, tmp_path):

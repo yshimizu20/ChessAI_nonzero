@@ -33,6 +33,14 @@ Examples:
     python match.py --model-a 100000 --model-b 50000 --engine mcts --games 500 \
         --device mps --workers 8 --lockstep on --lockstep-games 16
 
+--cpu-freeze on (the default; --device cpu only): every net is loaded with
+play.load_model(inference=True), a frozen channels_last copy (play.freeze_for_cpu).
+A 500-game gen_03 vs gen_00 arena at 5 workers ran 1.79x faster than eager
+(1.116 vs 1.998 s/game, means of two runs each) with the same W-L-D (tasks/todo_cpu_analysis.md §12,
+bench/batched_mcts/results/mcts_speed/arena_s1g2_*_20261006*). The frozen
+nets round differently from eager (~1e-5), so a frozen game can differ from
+an eager one; --cpu-freeze off restores the eager nets.
+
 --lockstep on (mcts on both sides; default off): each worker plays its share
 of the games (every --workers-th job) with up to --lockstep-games of them in
 flight. Every step collects the one position each game's search is waiting
@@ -496,12 +504,12 @@ def main():
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--device", default="cpu", choices=["cpu", "mps", "cuda"],
                         help="cpu is fastest for this small model")
-    parser.add_argument("--cpu-freeze", default="off", choices=["on", "off"],
-                        help="--device cpu: on = play with frozen channels_last nets "
-                             "(play.freeze_for_cpu, ~2.3x faster forwards, rounding "
-                             "differs from eager by ~1e-5 at batch 1); off (default "
-                             "until the arena gate, tasks/todo_cpu_analysis.md §5 "
-                             "step 1 gate 2, passes) = the eager nets")
+    parser.add_argument("--cpu-freeze", default="on", choices=["on", "off"],
+                        help="--device cpu: on (default) = play with frozen "
+                             "channels_last nets (play.freeze_for_cpu, ~2.3x faster "
+                             "forwards, 1.79x faster 500-game arenas at 5 workers; "
+                             "rounding differs from eager by ~1e-5 at batch 1); "
+                             "off = the eager nets. Other devices ignore it")
     parser.add_argument("--workers", type=int, default=1,
                         help="parallel processes; only worth it for many games")
     parser.add_argument("--lockstep", default="off", choices=["on", "off"],

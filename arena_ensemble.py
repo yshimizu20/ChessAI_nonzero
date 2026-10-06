@@ -7,9 +7,10 @@ only swaps in its own pool initializer, which builds the ensemble inside each
 worker. Everything else -- paired openings, colour reversal, the ply cap, the
 tally -- is match.py's code, so results are directly comparable with other
 match.py arenas played under the same rules, with one exception: this driver
-plays eager nets (play.load_model default), as match.py --cpu-freeze off (the
-default) does; with --cpu-freeze on, match.py plays the frozen net, whose
-rounding differs by ~1e-5, so near-tie moves can differ. Since games are adjudicated at
+plays eager nets (play.load_model default), as match.py --cpu-freeze off does;
+match.py's default (--cpu-freeze on, on CPU) plays the frozen net, whose
+rounding differs by ~1e-5, so near-tie moves can differ. Compare against a
+match.py arena run with --cpu-freeze off. Since games are adjudicated at
 threefold repetition (chess_engine/rules.py), arenas from before that change
 (fivefold adjudication) are not comparable.
 

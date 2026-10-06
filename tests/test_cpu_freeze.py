@@ -108,7 +108,7 @@ def test_match_worker_cpu_freeze_flag(chess_model, tmp_path):
         assert plies <= 6
 
 
-@pytest.mark.parametrize("argv, want", [([], False), (["--cpu-freeze", "on"], True),
+@pytest.mark.parametrize("argv, want", [([], True), (["--cpu-freeze", "on"], True),
                                         (["--cpu-freeze", "off"], False)])
 @pytest.mark.parametrize("workers", ["1", "3"])
 def test_match_cli_passes_cpu_freeze(monkeypatch, argv, want, workers):
