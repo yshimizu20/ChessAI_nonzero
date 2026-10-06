@@ -5,7 +5,9 @@ with reversed colors (paired), so the score is not biased by who got White or by
 opening luck. A few random opening plies are injected per pair so the otherwise
 deterministic (argmax) engines produce distinct games.
 
-This is a qualitative comparison, not an Elo rating.
+The printed Elo +/- SE is the paired score's logistic Elo over completed
+games (rl_policy.elo_from_counts), a match statistic between these two
+checkpoints, not a rating on any external scale.
 
 Checkpoints are given by run number (e.g. 100000) or a full .pth path.
 
@@ -25,12 +27,30 @@ Examples:
     # descends it by its own move plus the reply); per-game results to JSON
     python match.py --model-a 100000 --model-b 100000 --engine mcts \
         --tree-reuse-a on --tree-reuse-b off --results-json results.json
+
+    # lockstep: 16 games in flight per worker, batched forwards on the GPU
+    python match.py --model-a 100000 --model-b 50000 --engine mcts --games 500 \
+        --device mps --workers 8 --lockstep on --lockstep-games 16
+
+--lockstep on (mcts on both sides; default off): each worker plays its share
+of the games (every --workers-th job) with up to --lockstep-games of them in
+flight. Every step collects the one position each game's search is waiting
+on and evaluates them in at most TWO batched forwards, one per model
+(inference.policy_value_eval_batch). Each game's searches are the sequential
+ones (mcts.search_coroutine), so with identical evaluator outputs the games
+equal --lockstep off move for move (bench/batched_mcts/gate_arena_identity.py).
+A batched forward rounds differently from batch-1 forwards, so real lockstep
+games can differ. Refused with --temperature or --dirichlet-eps above 0 (they
+draw from the global torch RNG, whose order lockstep would change), with
+--value-model-a/-b, and with non-mcts engines. Game order, openings and
+seeds do not depend on --lockstep-games or --workers.
 """
 
 import argparse
 import json
 import random
 import time
+from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 
 import chess
@@ -38,10 +58,11 @@ import torch
 
 from play import load_model
 from chess_engine import rules
-from chess_engine.inference import select_policy_move, select_policy_topk_value_move
+from chess_engine.inference import (policy_value_eval_batch, select_policy_move,
+                                    select_policy_topk_value_move)
 from chess_engine.rl_policy import elo_from_counts
 from chess_engine.search import select_mcts_move
-from chess_engine.search.mcts import pick_move, run_search, subtree
+from chess_engine.search.mcts import pick_move, run_search, search_coroutine, subtree
 
 ENGINES = ["policy", "topk-value", "mcts"]
 
@@ -87,29 +108,39 @@ def select_move(model, board, device, engine, temperature, mcts_opts,
     return select_policy_move(model, board, device, temperature=temperature)
 
 
+def _search_kwargs(mcts_opts, reuse_root):
+    """search_coroutine keyword arguments from a side's mcts options
+    (run_search takes these plus prior_temp and value_model)."""
+    return dict(num_simulations=mcts_opts["sims"], c_puct=mcts_opts["c_puct"],
+                dirichlet_eps=mcts_opts["dirichlet_eps"],
+                dirichlet_alpha=mcts_opts["dirichlet_alpha"],
+                repetition_draws=mcts_opts["repetition_draws"],
+                reuse_root=reuse_root)
+
+
+def _reuse_root(tree, board):
+    """The subtree of this side's previous search to start from, or None.
+
+    `tree` is (root, plies at that search) or None on the side's first move.
+    The kept subtree is the one under every move played since (its own move
+    and the reply); subtree() returning None means a fresh search.
+    """
+    if tree is None:
+        return None
+    root, plies_at_search = tree
+    return subtree(root, board.move_stack[plies_at_search:])
+
+
 def select_mcts_move_reusing(model, board, device, temperature, mcts_opts,
                              value_model, tree):
     """MCTS move that reuses this side's previous tree. -> (move, new tree).
 
     `tree` is (root, plies at that search) from this side's previous call, or
-    None on its first move. The kept subtree is the one under every move played
-    since (its own move and the reply); subtree() returning None means a fresh
-    search.
+    None on its first move (_reuse_root).
     """
-    reuse = None
-    if tree is not None:
-        root, plies_at_search = tree
-        reuse = subtree(root, board.move_stack[plies_at_search:])
-    root = run_search(
-        model, board, device,
-        num_simulations=mcts_opts["sims"], c_puct=mcts_opts["c_puct"],
-        prior_temp=mcts_opts["prior_temp"],
-        dirichlet_eps=mcts_opts["dirichlet_eps"],
-        dirichlet_alpha=mcts_opts["dirichlet_alpha"],
-        value_model=value_model,
-        repetition_draws=mcts_opts["repetition_draws"],
-        reuse_root=reuse,
-    )
+    root = run_search(model, board, device, prior_temp=mcts_opts["prior_temp"],
+                      value_model=value_model,
+                      **_search_kwargs(mcts_opts, _reuse_root(tree, board)))
     return pick_move(root, temperature), (root, len(board.move_stack))
 
 
@@ -140,21 +171,52 @@ def play_game_ending(model_white, model_black, device, opening, max_plies,
 
     `ending` is the rules.outcome termination name (e.g. "CHECKMATE",
     "THREEFOLD_REPETITION") or "UNFINISHED" for a game that hit the ply cap.
+    """
+    return play_game_moves(model_white, model_black, device, opening, max_plies,
+                           white_engine, black_engine, temperature, mcts_opts,
+                           value_white, value_black, mcts_opts_black)[:3]
+
+
+def _game_flow(opening, max_plies):
+    """One game's course as a generator: yields the live board whenever a
+    move is due and receives that move; returns (result_str, total_plies,
+    ending, uci moves from the start position, opening included).
+
     The opening is replayed move by move with the game-over check after each
     one, so an opening that finishes the game (e.g. reaches a threefold) ends
-    it there instead of playing on.
+    it there instead of playing on. Shared by the sequential games
+    (play_game_moves) and the lockstep ones (play_jobs_lockstep).
     """
     board = chess.Board()
     for move in opening:
         board.push(move)
         if rules.outcome(board) is not None:
             break
+    plies = len(board.move_stack)
+    while rules.outcome(board) is None and plies < max_plies:
+        board.push((yield board))
+        plies += 1
+    outcome = rules.outcome(board)  # threefold repetition is an automatic draw
+    uci = [m.uci() for m in board.move_stack]
+    if outcome is None:
+        return "*", plies, "UNFINISHED", uci  # '*' = hit ply cap
+    return outcome.result(), plies, outcome.termination.name, uci
 
+
+def play_game_moves(model_white, model_black, device, opening, max_plies,
+                    white_engine, black_engine, temperature, mcts_opts,
+                    value_white=None, value_black=None, mcts_opts_black=None):
+    """play_game_ending plus the game's moves: -> (result_str, total_plies,
+    ending, uci moves from the start position)."""
     if mcts_opts_black is None:
         mcts_opts_black = mcts_opts
-    plies = len(board.move_stack)
     trees = {chess.WHITE: None, chess.BLACK: None}  # colour -> (root, plies at search)
-    while rules.outcome(board) is None and plies < max_plies:
+    game, move = _game_flow(opening, max_plies), None
+    while True:
+        try:
+            board = game.send(move)  # the first send(None) starts it
+        except StopIteration as done:
+            return done.value
         if board.turn == chess.WHITE:
             model, engine, opts, value = model_white, white_engine, mcts_opts, value_white
         else:
@@ -165,13 +227,6 @@ def play_game_ending(model_white, model_black, device, opening, max_plies,
                 model, board, device, temperature, opts, value, trees[board.turn])
         else:
             move = select_move(model, board, device, engine, temperature, opts, value)
-        board.push(move)
-        plies += 1
-
-    outcome = rules.outcome(board)  # threefold repetition is an automatic draw
-    if outcome is None:
-        return "*", plies, "UNFINISHED"  # '*' = hit ply cap
-    return outcome.result(), plies, outcome.termination.name
 
 
 def score_for_a(result, a_is_white):
@@ -218,6 +273,8 @@ def _init_worker(path_a, path_b, device_str, max_plies, engine_a, engine_b,
 
 
 def _play_job(job):
+    """One game of the match. -> (game_idx, a_is_white, result, plies, ending,
+    uci moves)."""
     game_idx, a_is_white, pair_seed = job
     opening = random_opening(pair_seed, _CFG["open_plies"])
     if a_is_white:
@@ -230,12 +287,114 @@ def _play_job(job):
         # search options follow the MODEL across the colour swap, like the
         # model/engine/value triples above -- never the colour
         opts_white, opts_black = _CFG["mcts_opts_b"], _CFG["mcts_opts_a"]
-    result, plies, ending = play_game_ending(
+    result, plies, ending, uci = play_game_moves(
         white, black, _CFG["device"], opening, _CFG["max_plies"],
         white_engine, black_engine, _CFG["temperature"], opts_white,
         value_white, value_black, opts_black,
     )
-    return game_idx, a_is_white, result, plies, ending
+    return game_idx, a_is_white, result, plies, ending, uci
+
+
+class _LockstepGame:
+    """One game in flight in play_jobs_lockstep: its course (_game_flow), each
+    colour's kept tree, and the search of the move now due: which model
+    ("a" / "b") it uses and the position it waits on."""
+
+    __slots__ = ("job", "flow", "trees", "board", "side", "search", "pending")
+
+    def __init__(self, job, flow):
+        self.job, self.flow = job, flow
+        self.trees = {chess.WHITE: None, chess.BLACK: None}
+        self.board = self.side = self.search = self.pending = None
+
+
+def play_jobs_lockstep(jobs, batch_games, batch_hist=None):
+    """Play `jobs` (build_jobs tuples) with up to `batch_games` games in
+    flight, on this process's _CFG. -> _play_job's tuples, in `jobs` order.
+    `batch_hist` (a Counter) counts the sizes of the batched forwards.
+
+    Every step evaluates the waiting position of every game in flight in at
+    most two batched forwards, one per model, then hands each search its
+    result; a finished game is replaced from the queue at once. Each move's
+    search is a search_coroutine with _play_job's options (_search_kwargs,
+    tree reuse through _reuse_root), and each game's course is _game_flow,
+    so the games are the sequential ones when the batched evaluator returns
+    what the per-board one does. mcts only, temperature and Dirichlet noise 0
+    (main refuses the rest). StopIteration is caught only around
+    next()/send(), never around the evaluator.
+    """
+    cfg = _CFG
+    device, temperature = cfg["device"], cfg["temperature"]
+    models = {"a": cfg["model_a"], "b": cfg["model_b"]}
+    opts = {"a": cfg["mcts_opts_a"], "b": cfg["mcts_opts_b"]}
+    prior_temp = opts["a"]["prior_temp"]
+    if opts["b"]["prior_temp"] != prior_temp:  # a statement: python -O keeps it
+        raise ValueError("lockstep needs one prior_temp for both models")
+    queue, results, live = list(jobs), {}, {}
+
+    def finish_search(game, root):
+        """The move from a finished search; keep its tree for the next one."""
+        if opts[game.side].get("tree_reuse", False):
+            game.trees[game.board.turn] = (root, len(game.board.move_stack))
+        return pick_move(root, temperature)
+
+    def advance(game, move):
+        """Send `move` (None = start) to the game and park its next search's
+        first request in `live`, or record the finished game. A loop: a
+        search that ends without a request hands its move straight back."""
+        game_idx, a_is_white, _ = game.job
+        while True:
+            try:
+                board = game.flow.send(move)
+            except StopIteration as done:
+                results[game_idx] = (game_idx, a_is_white, *done.value)
+                return
+            side = "a" if (board.turn == chess.WHITE) == a_is_white else "b"
+            reuse = (_reuse_root(game.trees[board.turn], board)
+                     if opts[side].get("tree_reuse", False) else None)
+            game.board, game.side = board, side
+            game.search = search_coroutine(board, **_search_kwargs(opts[side], reuse))
+            try:
+                game.pending = next(game.search)[0]
+                live[game_idx] = game
+                return
+            except StopIteration as done:
+                move = finish_search(game, done.value)
+
+    def fill():
+        while queue and len(live) < batch_games:
+            job = queue.pop(0)
+            advance(_LockstepGame(job, _game_flow(random_opening(job[2], cfg["open_plies"]),
+                                                  cfg["max_plies"])), None)
+
+    fill()
+    while live:
+        groups = {"a": [], "b": []}
+        for game in live.values():
+            groups[game.side].append(game)
+        outs = {}
+        for side, games in groups.items():
+            if games:
+                if batch_hist is not None:
+                    batch_hist[len(games)] += 1
+                outs[side] = policy_value_eval_batch(
+                    models[side], [g.pending for g in games], device, prior_temp)
+        for side, games in groups.items():
+            for game, out in zip(games, outs.get(side, ())):
+                try:
+                    game.pending = game.search.send(out)[0]
+                except StopIteration as done:
+                    del live[game.job[0]]
+                    advance(game, finish_search(game, done.value))
+        fill()
+    return [results[job[0]] for job in jobs]
+
+
+def _play_lockstep_chunk(task):
+    """Worker entry: (jobs, batch_games) -> (results, batch-size Counter)."""
+    jobs, batch_games = task
+    hist = Counter()
+    return play_jobs_lockstep(jobs, batch_games, hist), hist
 
 
 def build_jobs(games, seed):
@@ -255,7 +414,8 @@ def format_endings(results):
     """'CHECKMATE 312, THREEFOLD_REPETITION 41, ...': game endings by
     termination, most common first (ties by name), from _play_job results."""
     counts = {}
-    for *_, ending in results:
+    for row in results:
+        ending = row[4]
         counts[ending] = counts.get(ending, 0) + 1
     return ", ".join(f"{name} {k}" for name, k in
                      sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])))
@@ -322,12 +482,24 @@ def main():
     parser.add_argument("--cpu-freeze", default="on", choices=["on", "off"],
                         help="--device cpu: play with frozen channels_last nets "
                              "(play.freeze_for_cpu, ~2.3x faster forwards, rounding "
-                             "differs from eager by ~1e-5); off = the eager nets")
+                             "differs from eager by ~1e-5 at batch 1); off = the "
+                             "eager nets")
     parser.add_argument("--workers", type=int, default=1,
                         help="parallel processes; only worth it for many games")
+    parser.add_argument("--lockstep", default="off", choices=["on", "off"],
+                        help="mcts: each worker plays --lockstep-games games at once "
+                             "with batched forwards (module docstring); off = one "
+                             "game per worker, one forward per position")
+    parser.add_argument("--lockstep-games", type=int, default=16,
+                        help="--lockstep on: games in flight per worker (each "
+                             "step's two forwards get about half of them each)")
     parser.add_argument("--results-json", default=None,
                         help="write the per-game results, in game order, as a JSON "
-                             "list of [game_idx, a_is_white, result, plies, ending]")
+                             "list of [game_idx, a_is_white, result, plies, ending, "
+                             "uci moves from the start position]")
+    parser.add_argument("--summary-json", default=None,
+                        help="write the run's totals (W-L-D, Elo, seconds per game, "
+                             "options) as one JSON object")
     args = parser.parse_args()
 
     engine_a = args.engine_a or args.engine
@@ -338,6 +510,17 @@ def main():
     rep_b = args.repetition_draws_b or args.repetition_draws
     reuse_a = args.tree_reuse_a or args.tree_reuse
     reuse_b = args.tree_reuse_b or args.tree_reuse
+    lockstep = args.lockstep == "on"
+    if lockstep:
+        if engine_a != "mcts" or engine_b != "mcts":
+            parser.error("--lockstep on needs the mcts engine on both sides")
+        if args.temperature > 0 or args.dirichlet_eps > 0:
+            parser.error("--lockstep on needs --temperature 0 and --dirichlet-eps 0 "
+                         "(both draw from the global torch RNG)")
+        if args.value_model_a or args.value_model_b:
+            parser.error("--lockstep on does not support --value-model-a/-b")
+        if args.lockstep_games < 1:
+            parser.error("--lockstep-games must be >= 1")
 
     def _opts(c_puct, rep, reuse):
         return {
@@ -368,21 +551,35 @@ def main():
     print(f"Model A: {args.model_a}  (engine={engine_a}){va}{ca}{ra}{ta}")
     print(f"Model B: {args.model_b}  (engine={engine_b}){vb}{cb}{rb}{tb}")
     freeze = f" | cpu_freeze={args.cpu_freeze}" if args.device == "cpu" else ""
+    ls = f" | lockstep_games={args.lockstep_games}" if lockstep else ""
     print(f"{args.games} games | device={args.device}{freeze} | "
-          f"workers={args.workers}{rep}{reuse}\n")
+          f"workers={args.workers}{ls}{rep}{reuse}\n")
 
+    init_args = (args.model_a, args.model_b, args.device, args.max_plies,
+                 engine_a, engine_b, args.temperature, args.open_plies, mcts_opts_a,
+                 args.value_model_a, args.value_model_b, mcts_opts_b, cpu_freeze)
+    hist = Counter()
     t0 = time.time()
-    if args.workers > 1:
-        init_args = (args.model_a, args.model_b, args.device, args.max_plies,
-                     engine_a, engine_b, args.temperature, args.open_plies, mcts_opts_a,
-                     args.value_model_a, args.value_model_b, mcts_opts_b, cpu_freeze)
+    if lockstep:
+        # every --workers-th job per worker: each gets both colours of most pairs
+        tasks = [(jobs[i::args.workers], args.lockstep_games)
+                 for i in range(min(args.workers, len(jobs)))]
+        if args.workers > 1:
+            with ProcessPoolExecutor(max_workers=args.workers,
+                                     initializer=_init_worker, initargs=init_args) as ex:
+                chunks = list(ex.map(_play_lockstep_chunk, tasks))
+        else:
+            _init_worker(*init_args)
+            chunks = [_play_lockstep_chunk(task) for task in tasks]
+        results = sorted((r for rows, _ in chunks for r in rows), key=lambda r: r[0])
+        for _, h in chunks:
+            hist.update(h)
+    elif args.workers > 1:
         with ProcessPoolExecutor(max_workers=args.workers,
                                  initializer=_init_worker, initargs=init_args) as ex:
             results = list(ex.map(_play_job, jobs))
     else:
-        _init_worker(args.model_a, args.model_b, args.device, args.max_plies,
-                     engine_a, engine_b, args.temperature, args.open_plies, mcts_opts_a,
-                     args.value_model_a, args.value_model_b, mcts_opts_b, cpu_freeze)
+        _init_worker(*init_args)
         results = [_play_job(job) for job in jobs]
     dt = time.time() - t0
     if args.results_json:
@@ -391,7 +588,7 @@ def main():
 
     tally = {"A": 0, "B": 0, "draw": 0, "unfinished": 0}
     total_plies = 0
-    for _, a_is_white, result, plies, _ in results:
+    for _, a_is_white, result, plies, *_ in results:
         tally[score_for_a(result, a_is_white)] += 1
         total_plies += plies
 
@@ -403,13 +600,27 @@ def main():
     print(f"  B wins:     {tally['B']:>3}  {bar(tally['B'], n)}")
     print(f"  draws:      {tally['draw']:>3}  {bar(tally['draw'], n)}")
     print(f"  unfinished: {tally['unfinished']:>3}  {bar(tally['unfinished'], n)}  (hit {args.max_plies}-ply cap)")
+    _, elo, se = elo_from_counts(tally["A"], tally["B"], tally["draw"])
     if decisive:
         print(f"\n  A score: {a_points:.1f}/{decisive} completed ({tally['A']}-{tally['B']}-{tally['draw']} W-L-D)")
-        _, elo, se = elo_from_counts(tally["A"], tally["B"], tally["draw"])
         if elo is not None:
             print(f"  Elo(A vs B): {elo:+.1f} +/- {se:.1f} (SE, completed games)")
     print(f"  avg length {total_plies / n:.0f} plies | {dt:.1f}s total | {dt / n:.2f}s/game")
     print(f"  endings: {format_endings(results)}")
+    forwards = sum(hist.values())
+    if lockstep:
+        print(f"  lockstep: {forwards} batched forwards, mean batch "
+              f"{sum(b * k for b, k in hist.items()) / max(forwards, 1):.1f}")
+    if args.summary_json:
+        summary = {"args": vars(args), "games": n, "seconds": round(dt, 2),
+                   "s_per_game": round(dt / n, 4), "avg_plies": round(total_plies / n, 2),
+                   "W": tally["A"], "L": tally["B"], "D": tally["draw"],
+                   "unfinished": tally["unfinished"],
+                   "elo": None if elo is None else round(elo, 2),
+                   "elo_se": None if se is None else round(se, 2),
+                   "batch_hist": {str(b): hist[b] for b in sorted(hist)}}
+        with open(args.summary_json, "w") as f:
+            json.dump(summary, f, indent=1)
 
 
 if __name__ == "__main__":

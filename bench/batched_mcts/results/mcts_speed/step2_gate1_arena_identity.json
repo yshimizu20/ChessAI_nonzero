@@ -1,0 +1,24 @@
+{
+ "gate": "step2_gate1_arena_identity",
+ "runs": {
+  "reuse_off": {
+   "identical": true,
+   "games": 32,
+   "moves": 3491,
+   "sha256": {
+    "seq": "671308fbed0d2368",
+    "lock": "671308fbed0d2368"
+   }
+  },
+  "reuse_a_on": {
+   "identical": true,
+   "games": 32,
+   "moves": 3491,
+   "sha256": {
+    "seq": "671308fbed0d2368",
+    "lock": "671308fbed0d2368"
+   }
+  }
+ },
+ "identical": true
+}

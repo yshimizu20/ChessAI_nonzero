@@ -820,7 +820,7 @@ def test_match_tree_reuse_follows_the_model_across_colours(monkeypatch, a_is_whi
 
     monkeypatch.setattr(match, "select_mcts_move_reusing", fake_reuse)
     monkeypatch.setattr(match, "select_move", fake_select)
-    _, _, result, plies, _ = match._play_job((0, a_is_white, 0))
+    _, _, result, plies, _, _ = match._play_job((0, a_is_white, 0))
     assert (result, plies) == ("1/2-1/2", 8)
     a_colour = chess.WHITE if a_is_white else chess.BLACK
     assert {(m, t) for m, t, _ in reused} == {("A", a_colour)}

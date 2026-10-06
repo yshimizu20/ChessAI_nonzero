@@ -64,6 +64,13 @@ def summarize(name, meta, samples):
                         "mean": sum(b * n for b, n in hist.items()) / steps,
                         "share_lt32": sum(n for b, n in hist.items() if b < 32) / steps,
                         "share_lt8": sum(n for b, n in hist.items() if b < 8) / steps}
+    row["samples"] = sample_verdict(samples, wall, cpu_only(name))
+    return row
+
+
+def sample_verdict(samples, wall, cpu_only_run):
+    """The load-sample statistics and verdicts of the module docstring for one
+    run of `wall` seconds (also used by summarize_arena.py)."""
     foreign, gpu_hot, rss = [], [], {}
     n_flagged = streak = max_streak = 0
     for s in samples:
@@ -73,7 +80,7 @@ def summarize(name, meta, samples):
         streak = streak + 1 if hits else 0
         n_flagged += bool(hits)
         max_streak = max(max_streak, streak)
-        if cpu_only(name) and (s["gpu_util_pct"] or 0) > GPU_IDLE_MAX:
+        if cpu_only_run and (s["gpu_util_pct"] or 0) > GPU_IDLE_MAX:
             gpu_hot.append((s["utc"], s["gpu_util_pct"]))
         for p in s["run"]:
             rss[p["pid"]] = max(rss.get(p["pid"], 0), p["rss_mb"])
@@ -82,18 +89,17 @@ def summarize(name, meta, samples):
     missing_gpu = len(samples) - len(gpu)
     coverage = len(samples) / (wall / INTERVAL_S)
     flagged_share = n_flagged / len(samples) if samples else 0.0
-    row["samples"] = {"n": len(samples), "foreign_cpu_gt100": foreign, "gpu_gt20_cpu_run": gpu_hot,
-                      "flagged_share": flagged_share, "max_consecutive_flagged": max_streak,
-                      "contaminated": bool(flagged_share > FLAGGED_SHARE_MAX
-                                           or max_streak >= CONSECUTIVE_MAX or gpu_hot),
-                      "missing_gpu": missing_gpu, "coverage": coverage,
-                      "unmonitored": bool(missing_gpu or coverage < COVERAGE_MIN),
-                      "gpu_util_mean": sum(gpu) / len(gpu) if gpu else None,
-                      "gpu_util_max": max(gpu) if gpu else None,
-                      "load1_min_max": [min(loads), max(loads)] if loads else None,
-                      "run_procs_max": max((len(s["run"]) for s in samples), default=0),
-                      "sampler_max_rss_mb": sorted(rss.values(), reverse=True)}
-    return row
+    return {"n": len(samples), "foreign_cpu_gt100": foreign, "gpu_gt20_cpu_run": gpu_hot,
+            "flagged_share": flagged_share, "max_consecutive_flagged": max_streak,
+            "contaminated": bool(flagged_share > FLAGGED_SHARE_MAX
+                                 or max_streak >= CONSECUTIVE_MAX or gpu_hot),
+            "missing_gpu": missing_gpu, "coverage": coverage,
+            "unmonitored": bool(missing_gpu or coverage < COVERAGE_MIN),
+            "gpu_util_mean": sum(gpu) / len(gpu) if gpu else None,
+            "gpu_util_max": max(gpu) if gpu else None,
+            "load1_min_max": [min(loads), max(loads)] if loads else None,
+            "run_procs_max": max((len(s["run"]) for s in samples), default=0),
+            "sampler_max_rss_mb": sorted(rss.values(), reverse=True)}
 
 
 def main(res, *names):

@@ -77,10 +77,12 @@ def freeze_for_cpu(model):
 
     2.3x faster per batch-1 forward than eager on this Mac, 1 thread
     (bench/batched_mcts/results/mcts_speed/step1_gate1_freeze.json). Not
-    bit-identical to eager: outputs differ by rounding (max abs diff ~1e-5). Inference only: no
-    gradients, no state_dict to train, and forward takes the input alone (a
-    ChessModel's apply_tanh=True default is baked in). Any batch size works.
-    `model` itself is not changed.
+    bit-identical to eager: outputs differ by rounding (max abs diff 1.3e-5 at
+    batch 1 over 256 positions; a reviewer saw up to 7e-5 at batch 256).
+    Inference only: no gradients, no state_dict to train, and forward takes
+    the input alone (a ChessModel's apply_tanh=True default is baked in). Any
+    batch size runs (the trace has no shape-dependent control flow). `model`
+    itself is not changed.
     """
     net = copy.deepcopy(model).to(memory_format=torch.channels_last)
     net = _ChannelsLastInput(net).eval()

@@ -102,7 +102,7 @@ def test_match_options_follow_the_model_across_colours(monkeypatch, a_is_white):
         return _shuffle_move(board)
 
     monkeypatch.setattr(match, "select_move", fake_select)
-    _, _, result, plies, ending = match._play_job((0, a_is_white, 0))
+    _, _, result, plies, ending, _ = match._play_job((0, a_is_white, 0))
     assert (result, plies, ending) == ("1/2-1/2", 8, "THREEFOLD_REPETITION")
     assert set(calls) == {("A", True), ("B", False)}
     white = calls[0][0]

@@ -106,3 +106,51 @@ def test_match_worker_cpu_freeze_flag(chess_model, tmp_path):
         assert isinstance(match._CFG["model_b"], kind)
         idx, a_white, result, plies, ending = match._play_job((0, True, 0))[:5]
         assert plies <= 6
+
+
+@pytest.mark.parametrize("argv, want", [([], True), (["--cpu-freeze", "off"], False)])
+@pytest.mark.parametrize("workers", ["1", "3"])
+def test_match_cli_passes_cpu_freeze(monkeypatch, argv, want, workers):
+    got = []
+
+    class FakePool:  # the workers > 1 branch: initargs is the same 13-tuple
+        def __init__(self, max_workers, initializer, initargs):
+            initializer(*initargs)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def map(self, fn, jobs):
+            return [fn(j) for j in jobs]
+
+    monkeypatch.setattr(match, "ProcessPoolExecutor", FakePool)
+    monkeypatch.setattr(match, "_init_worker", lambda *args: got.append(args[12]))
+    monkeypatch.setattr(match, "_play_job",
+                        lambda job: (job[0], job[1], "1/2-1/2", 8, "THREEFOLD_REPETITION", []))
+    monkeypatch.setattr("sys.argv", ["match.py", "--model-a", "x", "--model-b", "y",
+                                     "--games", "2", "--workers", workers] + argv)
+    match.main()
+    assert got == [want]
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="no MPS")
+def test_load_model_inference_keeps_eager_on_mps(chess_model, tmp_path):
+    path = tmp_path / "m.pth"
+    torch.save(chess_model.state_dict(), path)
+    for device in (torch.device("mps"), "mps"):
+        assert type(play.load_model(str(path), device, inference=True)) is ChessModel
+
+
+def test_match_worker_freezes_value_models(chess_model, tmp_path):
+    path = str(tmp_path / "m.pth")
+    torch.save(chess_model.state_dict(), path)
+    opts = {"sims": 4, "c_puct": 1.5, "prior_temp": 1.0, "dirichlet_eps": 0.0,
+            "dirichlet_alpha": 0.3, "repetition_draws": True, "tree_reuse": False}
+    match._init_worker(path, path, "cpu", 4, "mcts", "mcts", 0.0, 2, opts,
+                       value_path_a=path, value_path_b=path, cpu_freeze=True)
+    for key in ("value_a", "value_b"):
+        assert isinstance(match._CFG[key], torch.jit.ScriptModule)
+    assert match._play_job((0, True, 0))[3] <= 4
