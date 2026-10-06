@@ -19,7 +19,8 @@ import torch.nn.functional as F
 import play
 from chess_engine import expert_train, selfplay_gen
 from chess_engine.model.model import ChessModel
-from chess_engine.rl_policy import N_MOVES, legal_flat_indices, state_int8
+from chess_engine.utils.moves import (N_MOVES, flatten_logits, legal_flat_indices,
+                                      state_int8)
 
 CPU = torch.device("cpu")
 
@@ -143,7 +144,7 @@ def test_policy_loss_is_cross_entropy_for_one_hot_pi_and_value_is_mse():
     T = torch.zeros(B, N_MOVES)
     T[torch.arange(B), target] = 1.0
     policy_loss, value_loss, flat = expert_train.expert_loss(policy, value, T, M, z)
-    logits = expert_train.flatten_logits(policy).masked_fill(~M, float("-inf"))
+    logits = flatten_logits(policy).masked_fill(~M, float("-inf"))
     assert float(policy_loss) == pytest.approx(float(F.cross_entropy(logits, target)), rel=1e-5)
     assert float(value_loss) == pytest.approx(float(F.mse_loss(value.squeeze(1), z)), rel=1e-6)
     # soft pi: -sum(pi log p) over legal moves
@@ -168,11 +169,11 @@ def test_loss_gradient_matches_cross_entropy_and_is_zero_off_mask():
     policy_loss, value_loss, _ = expert_train.expert_loss(p1, torch.tanh(v1), T, M, z)
     (policy_loss + value_loss).backward()
     p2, v2 = base.clone().requires_grad_(), v0.clone().requires_grad_()
-    logits = expert_train.flatten_logits(p2).masked_fill(~M, float("-inf"))
+    logits = flatten_logits(p2).masked_fill(~M, float("-inf"))
     (F.cross_entropy(logits, target) + F.mse_loss(torch.tanh(v2).squeeze(1), z)).backward()
     assert torch.allclose(p1.grad, p2.grad, atol=1e-7)
     assert torch.allclose(v1.grad, v2.grad, atol=1e-7)
-    g = expert_train.flatten_logits(p1.grad)
+    g = flatten_logits(p1.grad)
     assert float(g[~M].abs().max()) == 0.0 and float(g[M].abs().max()) > 0.0
 
 
@@ -204,7 +205,7 @@ def test_evaluate_metrics_on_hand_built_batch():
     for b in range(3):
         flat[b, pick[b]] = 2.0
     policy = flat.reshape(3, 8, 8, 73).permute(0, 3, 1, 2).contiguous()
-    assert torch.equal(expert_train.flatten_logits(policy), flat)
+    assert torch.equal(flatten_logits(policy), flat)
     value = torch.tensor([[0.5], [0.0], [-0.5]])
     m = expert_train.evaluate(_FixedNet(policy, value), data, torch.arange(3), 3, CPU)
     assert m["holdout_top1_vs_pi"] == pytest.approx(2 / 3)

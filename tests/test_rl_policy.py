@@ -19,6 +19,8 @@ import play
 from chess_engine import rl_policy
 from chess_engine.detach_policy import random_positions
 from chess_engine.model.model import PolicyModel
+from chess_engine.policy_metrics import elo_from_counts, masked_log_probs, policy_drift
+from chess_engine.utils.moves import N_MOVES, flatten_logits, legal_flat_indices, state_int8
 from chess_engine.utils.state import create_legal_mask, createStateObj
 
 
@@ -38,7 +40,7 @@ def test_legal_flat_indices_match_legal_mask():
     boards = random_positions(20, seed=3)
     assert {b.turn for b in boards} == {chess.WHITE, chess.BLACK}
     for board in boards:
-        moves, idx = rl_policy.legal_flat_indices(board)
+        moves, idx = legal_flat_indices(board)
         assert moves == list(board.legal_moves)
         assert len(set(idx.tolist())) == len(idx)
         expected = create_legal_mask(board).reshape(-1).nonzero().squeeze(1)
@@ -70,9 +72,9 @@ def _learner_boards(learner, opponents, rec, seed):
         while not board.is_game_over() and len(board.move_stack) < rec.plies:
             learner_to_move = (board.turn == chess.WHITE) == rec.learner_white
             net = learner if learner_to_move else opponents[rec.opponent_id]
-            x = torch.from_numpy(rl_policy.state_int8(board)[None]).float()
-            moves, idx = rl_policy.legal_flat_indices(board)
-            move, _ = rl_policy.sample_move(rl_policy.flatten_logits(net(x))[0],
+            x = torch.from_numpy(state_int8(board)[None]).float()
+            moves, idx = legal_flat_indices(board)
+            move, _ = rl_policy.sample_move(flatten_logits(net(x))[0],
                                             moves, idx, 1.0, gen)
             if learner_to_move:
                 boards.append(board.copy())
@@ -92,9 +94,9 @@ def test_sampled_moves_are_legal(nets):
             if board.is_game_over():
                 break
             net = learner if ply % 2 == 0 else opponents[7]
-            x = torch.from_numpy(rl_policy.state_int8(board)[None]).float()
-            logits = rl_policy.flatten_logits(net(x))[0]
-            moves, idx = rl_policy.legal_flat_indices(board)
+            x = torch.from_numpy(state_int8(board)[None]).float()
+            logits = flatten_logits(net(x))[0]
+            moves, idx = legal_flat_indices(board)
             move, action = rl_policy.sample_move(logits, moves, idx, 1.0, gen)
             assert move in board.legal_moves
             assert action == idx[moves.index(move)]
@@ -109,7 +111,7 @@ def test_int8_states_lossless():
     for board in random_positions(100, seed=4):
         x = createStateObj(board)
         assert torch.equal(x.to(torch.int8).float(), x)
-        assert torch.equal(torch.from_numpy(rl_policy.state_int8(board)).float(), x)
+        assert torch.equal(torch.from_numpy(state_int8(board)).float(), x)
 
 
 # 4. z sign ------------------------------------------------------------------
@@ -133,7 +135,7 @@ def test_only_learner_positions_recorded(nets):
         assert len(rec.actions) == len(rec.states) == len(rec.masks) == expected
         assert rec.opponent_id == opp and rec.learner_white == white
         assert rec.states.dtype == np.int8 and rec.states.shape[1:] == (21, 8, 8)
-        assert rec.masks.shape == (expected, rl_policy.N_MOVES)
+        assert rec.masks.shape == (expected, N_MOVES)
         assert rec.plies <= 40
         assert rec.z == rl_policy.z_for_learner(rec.result, white)
         assert rec.result in ("1-0", "0-1", "1/2-1/2", "*")
@@ -147,7 +149,7 @@ def _fixed_batch(n=16, seed=6):
     gen = torch.Generator().manual_seed(seed)
     states, actions, masks = [], [], []
     for board in boards:
-        _, idx = rl_policy.legal_flat_indices(board)
+        _, idx = legal_flat_indices(board)
         states.append(createStateObj(board))
         actions.append(int(idx[torch.randint(len(idx), (1,), generator=gen)]))
         masks.append(create_legal_mask(board).reshape(-1))
@@ -155,7 +157,7 @@ def _fixed_batch(n=16, seed=6):
 
 
 def _mean_logp(model, states, actions, masks):
-    logp = rl_policy.masked_log_probs(model, states, masks)
+    logp = masked_log_probs(model, states, masks)
     return logp.gather(1, actions[:, None]).mean().item()
 
 
@@ -258,12 +260,12 @@ def test_update_uses_the_policy_that_played(nets):
     assert len(boards) >= 32
     states, _, _, _ = rl_policy.collate([rec], torch.device("cpu"))
     learner.eval()
-    batched = rl_policy.flatten_logits(learner(states[:32]))
+    batched = flatten_logits(learner(states[:32]))
     assert batched.requires_grad
     for i, board in enumerate(boards[:32]):
-        x = torch.from_numpy(rl_policy.state_int8(board)[None]).float()
+        x = torch.from_numpy(state_int8(board)[None]).float()
         with torch.no_grad():
-            at_play = rl_policy.flatten_logits(learner(x))[0]
+            at_play = flatten_logits(learner(x))[0]
         assert torch.allclose(batched[i].detach(), at_play, atol=1e-5)
 
 
@@ -303,8 +305,8 @@ def test_mps_update_matches_cpu_player(nets):
     mps_model.eval()
     mps = rl_policy.collate(records, torch.device("mps"))
     with torch.no_grad():
-        a = rl_policy.flatten_logits(learner(cpu[0]))
-        b = rl_policy.flatten_logits(mps_model(mps[0])).cpu()
+        a = flatten_logits(learner(cpu[0]))
+        b = flatten_logits(mps_model(mps[0])).cpu()
     assert torch.allclose(a, b, atol=1e-4)
     opt = torch.optim.Adam(mps_model.parameters(), lr=1e-4)
     loss, grad_norm = rl_policy.update_step(mps_model, opt, mps, 1.0)
@@ -454,19 +456,19 @@ def test_launcher_files_do_not_block_a_fresh_start(sl_path, tmp_path, stub_probe
 
 def test_policy_drift_is_zero_against_itself():
     states, _, masks = _fixed_batch(n=8, seed=9)
-    logp = rl_policy.masked_log_probs(_net(6), states, masks)
-    d = rl_policy.policy_drift(logp, logp, masks)
+    logp = masked_log_probs(_net(6), states, masks)
+    d = policy_drift(logp, logp, masks)
     assert abs(d["kl_sl"]) < 1e-6 and d["top1_agree"] == 1.0 and d["entropy"] > 0
-    other = rl_policy.masked_log_probs(_net(7), states, masks)
-    assert rl_policy.policy_drift(other, logp, masks)["kl_sl"] > 0
+    other = masked_log_probs(_net(7), states, masks)
+    assert policy_drift(other, logp, masks)["kl_sl"] > 0
 
 
 def test_elo_from_counts():
-    score, elo, se = rl_policy.elo_from_counts(250, 250, 0)
+    score, elo, se = elo_from_counts(250, 250, 0)
     assert score == 0.5 and abs(elo) < 1e-9 and 15 < se < 20
-    assert rl_policy.elo_from_counts(5, 0, 0)[1:] == (None, None)
-    assert rl_policy.elo_from_counts(0, 0, 0) == (None, None, None)
-    assert rl_policy.elo_from_counts(320, 180, 0)[1] > 90
+    assert elo_from_counts(5, 0, 0)[1:] == (None, None)
+    assert elo_from_counts(0, 0, 0) == (None, None, None)
+    assert elo_from_counts(320, 180, 0)[1] > 90
 
 
 def test_abort_reason():
@@ -628,7 +630,7 @@ def test_loss_uses_the_sampling_temperature():
     model = _net(11)
     with torch.no_grad():
         logits = model(states)
-        flat = rl_policy.flatten_logits(logits)
+        flat = flatten_logits(logits)
         for t in (0.5, 1.0, 2.0):
             loss = rl_policy.reinforce_loss(logits, actions, masks, torch.ones(4), t)
             ref = -torch.stack([

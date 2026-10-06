@@ -41,8 +41,8 @@ shuffled the same way) but it does mean a dataset is reproducible as a set of
 samples, not byte for byte. Fixing it would mean keying part files by chunk
 index instead of by worker, which is a change to v1's plumbing this module
 deliberately does not make. Everything that does not depend on the protocol is
-imported from `value_data_gen` rather than copied: `z_from_result` and
-`resolve_latest_model`. The part-file merge is NOT: v1's writes through the
+imported rather than copied: `z_from_result` (from `utils.moves`) and
+`resolve_latest_model` (from `value_data_gen`). The part-file merge is NOT: v1's writes through the
 pathname, and this module's has to write through the locked descriptor. Read a
 generated CSV back with
 `value_data_gen.load_samples`; this module does not redefine it.
@@ -116,13 +116,13 @@ import torch
 from chess_engine.inference import select_policy_move
 from chess_engine.model.model import ChessModel
 from chess_engine.utils import run_config
+from chess_engine.utils.moves import z_from_result
 from chess_engine.value_data_gen import (
     MAX_PLIES,
     PLAYOUT_TEMP,
     SAMPLE_TEMP,
     U_MAX,
     resolve_latest_model,
-    z_from_result,
 )
 
 GENERATOR_ID = "value_data_gen_v2"
@@ -165,6 +165,7 @@ def source_manifest():
     from chess_engine import inference as _inference
     from chess_engine import value_data_gen as _v1
     from chess_engine.model import model as _model
+    from chess_engine.utils import moves as _moves
     from chess_engine.utils import state as _state
     from chess_engine.utils import utils as _utils
 
@@ -178,6 +179,7 @@ def source_manifest():
         ("chess_engine.value_data_gen", _v1),
         ("chess_engine.inference", _inference),
         ("chess_engine.model.model", _model),
+        ("chess_engine.utils.moves", _moves),
         ("chess_engine.utils.state", _state),
         ("chess_engine.utils.utils", _utils),
     )

@@ -16,7 +16,6 @@ a foreign file would hijack supervised training) and never overwrites.
 
 import argparse
 import datetime
-import hashlib
 import json
 import os
 import random
@@ -30,6 +29,7 @@ import torch
 from chess_engine.model.model import (ChessModel, PolicyModel, is_policy_only,
                                       policy_state_dict, value_head_shape)
 from chess_engine.utils import run_config
+from chess_engine.utils.fileio import _under_saved_models, sha256_file
 from chess_engine.utils.state import createStateObj
 from chess_engine.value_data_gen import resolve_latest_model
 
@@ -56,23 +56,8 @@ def random_positions(n, seed=0, max_plies=60):
     return boards
 
 
-def sha256_file(path):
-    digest = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def sidecar_path(out):
     return os.path.splitext(out)[0] + ".meta.json"
-
-
-def _under_saved_models(path):
-    """True if `path`, as given or with symlinks resolved, passes through a
-    directory named saved_models."""
-    return any("saved_models" in os.path.normpath(p).split(os.sep)
-               for p in (path, os.path.realpath(path)))
 
 
 def _resolve_source(run, step):
