@@ -47,8 +47,10 @@ if [ "$LOAD" = selfplay ]; then
     --lockstep-games 64 --seed 12 --device mps --lockstep on > "$LOAD_DIR.log" 2>&1 & LPID=$!
   PAT='multiprocessing\.spawn'
 elif [ "$LOAD" = forward ]; then
-  $PY "$HERE/pgroup.py" run --grace 10 -- env PYTHONPATH=. sh -c \
-    'i=0; while [ $i -lt '$NLOAD' ]; do '"$PY $HERE/forward_load.py $MODEL"' & i=$((i + 1)); done; wait' \
+  # the command goes in through FL, so the group leader's own command line does not
+  # match the count pattern below (env execs sh; only the 7 pythons carry the name)
+  $PY "$HERE/pgroup.py" run --grace 10 -- env PYTHONPATH=. FL="$PY $HERE/forward_load.py $MODEL" \
+    sh -c 'i=0; while [ $i -lt '$NLOAD' ]; do $FL & i=$((i + 1)); done; wait' \
     > "$LOAD_DIR.log" 2>&1 & LPID=$!
   PAT='forward_load\.py'
 fi

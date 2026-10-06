@@ -27,11 +27,13 @@ for arm in off on; do
   echo "arm tree-reuse $arm: python -m chess_engine.selfplay_gen --model <model> --out-dir <out>/$arm/<rev> $ARGS" >> "$LOG"
   for c in "$BASE:$RB" "$CAND:$RC"; do
     (cd "${c%%:*}" && PYTHONPATH=. $PY -m chess_engine.selfplay_gen --model "$MODEL" \
-       --out-dir "$OUT/$arm/${c##*:}" $ARGS > "$OUT/$arm/${c##*:}.log" 2>&1) &
+       --out-dir "$OUT/$arm/${c##*:}" $ARGS > "$OUT/$arm/${c##*:}.log" 2>&1
+     echo $? > "$OUT/$arm/${c##*:}.exit") &
   done
   wait
   for r in "$RB" "$RC"; do
-    echo "  $r: $(tail -1 "$OUT/$arm/$r.log")" >> "$LOG"
+    x=$(cat "$OUT/$arm/$r.exit"); [ "$x" = 0 ] || RC_ALL=1
+    echo "  $r (exit $x): $(tail -1 "$OUT/$arm/$r.log")" >> "$LOG"
     for f in "$OUT/$arm/$r"/part_*; do echo "    $(basename "$f") sha256 $(shasum -a 256 "$f" | cut -c1-16)"; done >> "$LOG"
   done
   $PY "$HERE/compare_parts.py" "$OUT/$arm" "$RB" "$RC" >> "$LOG" 2>&1; rc=$?
