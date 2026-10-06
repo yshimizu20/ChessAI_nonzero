@@ -594,7 +594,8 @@ class TestMetaSidecar:
         want_modules = {}
         for name in ("chess_engine.value_data_gen_v2", "chess_engine.value_data_gen",
                      "chess_engine.inference", "chess_engine.model.model",
-                     "chess_engine.utils.state", "chess_engine.utils.utils"):
+                     "chess_engine.utils.moves", "chess_engine.utils.state",
+                     "chess_engine.utils.utils"):
             with open(importlib.import_module(name).__file__, "rb") as fp:
                 want_modules[name] = hashlib.sha256(fp.read()).hexdigest()
         assert got["modules"] == want_modules

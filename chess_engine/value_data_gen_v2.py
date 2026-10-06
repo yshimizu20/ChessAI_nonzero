@@ -165,6 +165,7 @@ def source_manifest():
     from chess_engine import inference as _inference
     from chess_engine import value_data_gen as _v1
     from chess_engine.model import model as _model
+    from chess_engine.utils import moves as _moves
     from chess_engine.utils import state as _state
     from chess_engine.utils import utils as _utils
 
@@ -178,6 +179,7 @@ def source_manifest():
         ("chess_engine.value_data_gen", _v1),
         ("chess_engine.inference", _inference),
         ("chess_engine.model.model", _model),
+        ("chess_engine.utils.moves", _moves),
         ("chess_engine.utils.state", _state),
         ("chess_engine.utils.utils", _utils),
     )
