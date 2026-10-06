@@ -1,0 +1,5 @@
+# micro_cpu.py --concurrent 1 (alone reference), 157726d, 2026-10-05 22:16:37
+# before: load averages: { 1.65 2.01 2.68 }; power:  -InternalBattery-0 (id=35979363)	11%; discharging; 1:00 remaining present: true
+mps B=64 x1: calls 3067 wall/call 4.89 ms cpu/call 2.45 ms cpu-busy 50%
+# exit 0
+# after: load averages: { 2.38 2.16 2.72 }
