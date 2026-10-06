@@ -12,7 +12,8 @@
 #
 # Pre-flight (on AC): besides the checks, one `micro` item first: run_micro.sh = gate_freeze.py
 # (step 1 gate 1) and micro_cpu.py single / --concurrent 1 / --concurrent 8 (§2b), ~3 min, so
-# those numbers exist from a clean, plugged-in machine. Its failure stops the night.
+# those numbers exist from a clean, plugged-in machine. A tool failure stops the night; a gate 1
+# FAIL (gate_freeze 'passed' false) only skips s1g2 (§5: stop at a step's first failed gate).
 #
 # Items (ITEMS, run in the order given; default 's4 s3g2 s1g2 s2rec s3g3'; each name is also its
 # evidence prefix). s4, if present, must be first, and the pre-flight refuses a launch whose budget
@@ -21,7 +22,8 @@
 #         arm's seconds per position are >= 1.3x the alone arm's, a third arm under 7 forward_load.py
 #   s3g2  step 3 gate 2: run_6d.sh 8 x 64 cells, 4096 games, chunk 512, seed 11: base then cand;
 #         pos/s ratio in [1.02, 1.05) -> at once one more pair in reversed order (s3g2r: cand, base)
-#   s1g2  step 1 gate 2: CPU arena --workers 5, --cpu-freeze off / on / on / off (A B B A);
+#   s1g2  step 1 gate 2 (skipped if micro's step 1 gate 1 rerun failed): CPU arena --workers 5,
+#         --cpu-freeze off / on / on / off (A B B A);
 #         ratio >= 1.3 with clean samples (exit 0) and elo_band (eager_1 vs frozen_1) inside ->
 #         the later sequential CPU arms (s3g3) run --cpu-freeze on, else off (§5 step 1
 #         fallback); not run, incomplete or after s3g3 -> CPU_FREEZE (env, default off = the
@@ -331,6 +333,11 @@ item_s3g2() {
 S1G2_DONE=0
 item_s1g2() {
   S1G2_DONE=1
+  if ! $PY -c "import json, sys; sys.exit(0 if json.load(open(sys.argv[1]))['passed'] else 1)" \
+      "$RES/micro_${TAG}_freeze.json"; then
+    CPU_FREEZE=off
+    status "s1g2 SKIPPED: step 1 gate 1 failed on AC (micro_${TAG}_freeze.json); --cpu-freeze off"; return 0
+  fi
   if ! gate s1g2 $(( 2 * (EST_EAGER + EST_FROZEN) + 4 * CM )); then
     log "s1g2 not run: sequential CPU arms use --cpu-freeze $CPU_FREEZE (env)"; return 0
   fi
