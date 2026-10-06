@@ -19,6 +19,6 @@ $PY "$HERE/sampler.py" "$SAMPLES" 5 $RPID & SPID=$!  # this run's parent and its
 trap 'kill $SPID 2>/dev/null || true' EXIT
 wait $RPID || { tail -20 "$OUTDIR.log" >&2; exit 1; }
 tail -1 "$OUTDIR.log"
-kill $SPID; wait $SPID 2>/dev/null || true
+kill $SPID 2>/dev/null || true; wait $SPID 2>/dev/null || true  # a dead sampler shows as unmonitored
 $PY -c "import json,sys; m=json.load(open(sys.argv[1])); m['source_rev']=sys.argv[3]; json.dump(m, open(sys.argv[2], 'w'), indent=1)" "$OUTDIR/meta.json" "$RES/6d_$NAME.meta.json" "$REV"
 $PY -c "import json,sys; m=json.load(open(sys.argv[1])); assert m['jobs_skipped']==0, m['jobs_skipped']; print('run_6d: %s: %d positions, %.1f s, %.0f pos/s' % (sys.argv[2], m['positions'], m['wall_seconds'], m['positions']/m['wall_seconds']))" "$OUTDIR/meta.json" "$NAME"

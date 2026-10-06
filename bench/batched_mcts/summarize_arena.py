@@ -31,6 +31,9 @@ games, seed, models, sims or max plies (not one comparison).
 elo_band: §5 step 2 gate 3: |Elo_1 - Elo_2| <= 2 * sqrt(SE_1^2 + SE_2^2), Elo
 and SE as match.py prints them (summary.json). Exit 0 inside, 1 outside or
 no Elo, 2 if the runs differ in games, seed or models.
+
+Any crash (a missing file, a bad JSON) exits 4, so a caller can tell it from
+a FAIL.
 """
 import math
 import json
@@ -210,4 +213,8 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--test"]:
         self_test()
         sys.exit(0)
-    sys.exit(main(*sys.argv[1:]))
+    try:
+        sys.exit(main(*sys.argv[1:]))
+    except Exception as e:  # not a verdict: a missing run or a broken file
+        print(f"summarize_arena: ERROR {type(e).__name__}: {e}", file=sys.stderr)
+        sys.exit(4)
