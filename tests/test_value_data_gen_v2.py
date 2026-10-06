@@ -53,6 +53,20 @@ def checkpoint(tmp_path_factory):
     return str(path)
 
 
+@pytest.fixture
+def spawn_pool(monkeypatch):
+    """Run generate()'s worker pool with spawn, as macOS does. Under fork (the
+    Linux default before Python 3.14) a worker inherits the parent's memory --
+    monkeypatches and module globals included -- so a test of what reaches
+    the workers would pass on Linux without testing it."""
+    import functools
+    import multiprocessing
+    from concurrent.futures import ProcessPoolExecutor
+
+    monkeypatch.setattr(v2, "ProcessPoolExecutor", functools.partial(
+        ProcessPoolExecutor, mp_context=multiprocessing.get_context("spawn")))
+
+
 def _play(module, seed, model, **kwargs):
     """Play one game and return (sample, python RNG state, torch RNG state).
 
@@ -185,6 +199,7 @@ class TestDefaultsMatchV1:
         assert got == want
 
 
+@pytest.mark.usefixtures("spawn_pool")
 class TestProtocolReachesWorkers:
     """The variant flags must survive the trip into the spawned workers."""
 
@@ -508,8 +523,18 @@ class TestGenerate:
         import sys
 
         out = tmp_path / "values.csv"
+        # `python -m` with the pool forced to spawn. Under fork (the Linux
+        # default before Python 3.14) the worker inherits the parent's
+        # `__main__` and the bug above cannot show. run_module with
+        # run_name="__main__" and alter_sys=True is what -m does: the worker
+        # re-imports the module by its spec name, exactly as under -m.
+        launch_as_m_with_spawn = (
+            "import multiprocessing, runpy; "
+            "multiprocessing.set_start_method('spawn'); "
+            "runpy.run_module('chess_engine.value_data_gen_v2', "
+            "run_name='__main__', alter_sys=True)")
         proc = subprocess.run(
-            [sys.executable, "-m", "chess_engine.value_data_gen_v2",
+            [sys.executable, "-c", launch_as_m_with_spawn,
              "--games", "4", "--run", "default", "--workers", "1",
              "--seed", "0", "--model", checkpoint, "--out", str(out),
              "--no-random-move"],
@@ -1136,23 +1161,16 @@ class TestOutputGuard:
 
     def test_a_worker_refuses_code_that_changed_mid_run(self, tmp_path,
                                                         checkpoint,
-                                                        monkeypatch):
+                                                        monkeypatch,
+                                                        spawn_pool):
         """Spawned workers import this code fresh, minutes after the parent
         hashed it."""
         # A well-formed manifest with a wrong aggregate: the parent still gets
         # its own generator hash from it, and the worker recomputes the real
-        # one and rejects the mismatch.
-        import functools
-        import multiprocessing
-        from concurrent.futures import ProcessPoolExecutor
-
+        # one and rejects the mismatch. spawn_pool: under fork the worker
+        # would inherit this patch and agree with the fake.
         fake = dict(v2.source_manifest(), manifest_sha256="c" * 64)
         monkeypatch.setattr(v2, "source_manifest", lambda: fake)
-        # Under fork (the Linux default before Python 3.14) the worker would
-        # inherit the patch above and agree with the fake; spawn it as macOS
-        # does, so it imports the module fresh and computes the real manifest.
-        monkeypatch.setattr(v2, "ProcessPoolExecutor", functools.partial(
-            ProcessPoolExecutor, mp_context=multiprocessing.get_context("spawn")))
         with pytest.raises(BrokenProcessPool):
             v2.generate(4, run_name="default",
                         out_csv=str(tmp_path / "values.csv"),
