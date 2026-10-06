@@ -1,6 +1,9 @@
 {
  "gate": "6b",
  "tree_reuse": "off",
+ "source_rev": "a8941aa",
+ "model": "/Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_03/model.pth",
+ "model_sha256": "1ab412b3cbaed2ed",
  "identical": true,
  "sha256": {
   "sequential": "35b827e7fe566f2b",
@@ -16,8 +19,8 @@
   "L": 5
  },
  "seconds": {
-  "sequential": 253.5,
-  "lockstep": 246.0
+  "sequential": 373.7,
+  "lockstep": 229.5
  },
  "steps": 17842,
  "batch_hist": {

@@ -2,16 +2,16 @@
  "gate": "step2_gate1_arena_identity",
  "pairs": {
   "reuse_off": [
-   "/private/tmp/claude-501/-Users-yukohshimizu-Desktop-ChessAI-nonzero-rl/6e9cb244-a388-4ad1-9dbb-f5abd33486e8/scratchpad/g1v2/reuse_off_seq.json",
-   "/private/tmp/claude-501/-Users-yukohshimizu-Desktop-ChessAI-nonzero-rl/6e9cb244-a388-4ad1-9dbb-f5abd33486e8/scratchpad/g1v2/reuse_off_lock.json"
+   "step2_gate1/reuse_off_seq.json",
+   "step2_gate1/reuse_off_lock.json"
   ],
   "reuse_a_on": [
-   "/private/tmp/claude-501/-Users-yukohshimizu-Desktop-ChessAI-nonzero-rl/6e9cb244-a388-4ad1-9dbb-f5abd33486e8/scratchpad/g1v2/reuse_a_on_seq.json",
-   "/private/tmp/claude-501/-Users-yukohshimizu-Desktop-ChessAI-nonzero-rl/6e9cb244-a388-4ad1-9dbb-f5abd33486e8/scratchpad/g1v2/reuse_a_on_lock.json"
+   "step2_gate1/reuse_a_on_seq.json",
+   "step2_gate1/reuse_a_on_lock.json"
   ],
   "split_opts": [
-   "/private/tmp/claude-501/-Users-yukohshimizu-Desktop-ChessAI-nonzero-rl/6e9cb244-a388-4ad1-9dbb-f5abd33486e8/scratchpad/g1v2/split_opts_seq.json",
-   "/private/tmp/claude-501/-Users-yukohshimizu-Desktop-ChessAI-nonzero-rl/6e9cb244-a388-4ad1-9dbb-f5abd33486e8/scratchpad/g1v2/split_opts_lock.json"
+   "step2_gate1/split_opts_seq.json",
+   "step2_gate1/split_opts_lock.json"
   ]
  },
  "runs": {
@@ -23,11 +23,12 @@
     "same_setup": true,
     "evaluations_equal": true,
     "reused_equal": true,
+    "paths_taken": true,
     "reuse_exercised": true
    },
    "games": 32,
    "moves": 3491,
-   "source_rev": "ea2d753",
+   "source_rev": "a8941aa",
    "models": {
     "a": [
      "/Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_03/model.pth",
@@ -66,6 +67,10 @@
     "seq": 318299,
     "lock": 318299
    },
+   "batched": {
+    "seq": 0,
+    "lock": 318299
+   },
    "reused_searches": {
     "seq": 0,
     "lock": 0
@@ -83,11 +88,12 @@
     "same_setup": true,
     "evaluations_equal": true,
     "reused_equal": true,
+    "paths_taken": true,
     "reuse_exercised": true
    },
    "games": 32,
    "moves": 3491,
-   "source_rev": "ea2d753",
+   "source_rev": "a8941aa",
    "models": {
     "a": [
      "/Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_03/model.pth",
@@ -126,6 +132,10 @@
     "seq": 276790,
     "lock": 276790
    },
+   "batched": {
+    "seq": 0,
+    "lock": 276790
+   },
    "reused_searches": {
     "seq": 1605,
     "lock": 1605
@@ -143,11 +153,12 @@
     "same_setup": true,
     "evaluations_equal": true,
     "reused_equal": true,
+    "paths_taken": true,
     "reuse_exercised": true
    },
    "games": 32,
    "moves": 3078,
-   "source_rev": "ea2d753",
+   "source_rev": "a8941aa",
    "models": {
     "a": [
      "/Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_03/model.pth",
@@ -188,6 +199,10 @@
    ],
    "evaluations": {
     "seq": 203616,
+    "lock": 203616
+   },
+   "batched": {
+    "seq": 0,
     "lock": 203616
    },
    "reused_searches": {
