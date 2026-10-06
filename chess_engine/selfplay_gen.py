@@ -71,6 +71,7 @@ import time
 import zipfile
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from functools import partial
 
 import chess
 import numpy as np
@@ -83,8 +84,8 @@ from chess_engine.inference import policy_value_eval_batch
 from chess_engine.model.model import is_policy_only
 from chess_engine.rl_policy import (_atomic_write, git_head, legal_flat_indices,
                                     save_json, state_int8)
-from chess_engine.search.mcts import (root_visit_policy, run_search, search_coroutine,
-                                      subtree)
+from chess_engine.search.lockstep import run_lockstep
+from chess_engine.search.mcts import root_visit_policy, run_search, subtree
 from chess_engine.value_data_gen import z_from_result
 
 GAME_SEED_STRIDE = 1_000_003
@@ -123,21 +124,21 @@ def play_one_game(model, device, game_seed, cfg):
     """
     game = _game_coroutine(game_seed, cfg)
     try:
-        board, kwargs = next(game)
+        board, kwargs, _ = next(game)
     except StopIteration as done:
         return done.value
     while True:
         root = run_search(model, board, device, **kwargs)  # outside the try
         try:
-            board, kwargs = game.send(root)
+            board, kwargs, _ = game.send(root)
         except StopIteration as done:
             return done.value
 
 
 def _game_coroutine(game_seed, cfg):
     """play_one_game's game as a generator: yields a search request (board,
-    run_search kwargs), receives the searched root, returns (records, result,
-    fens). The board is the game's live board (full move_stack); nothing
+    run_search kwargs, model index 0), receives the searched root, returns
+    (records, result, fens). The board is the game's live board (full move_stack); nothing
     touches it while the game waits, and the search copies it."""
     board = chess.Board(cfg["start_fen"]) if cfg.get("start_fen") else chess.Board()
     gen = torch.Generator().manual_seed(game_seed)
@@ -149,7 +150,7 @@ def _game_coroutine(game_seed, cfg):
                                  prior_temp=1.0, dirichlet_eps=cfg["dirichlet_eps"],
                                  dirichlet_alpha=cfg["dirichlet_alpha"], generator=gen,
                                  repetition_draws=cfg["repetition_draws"],
-                                 reuse_root=reuse)
+                                 reuse_root=reuse), 0
         pi = root_visit_policy(root)
         moves, idx = legal_flat_indices(board)
         probs = np.array([pi.get(m, 0.0) for m in moves], dtype=np.float32)
@@ -208,59 +209,21 @@ def play_chunk_lockstep(model, device, games, seed, cfg, batch_games, batch_hist
     arrays, assembled in `games` order. `batch_hist` (a Counter) counts the
     batch sizes of the steps.
 
-    Each game is a _game_coroutine, each of its searches a search_coroutine;
-    `live` maps a game to (game, its current search, the board that search
-    is waiting on). A finished game is replaced from the queue right away.
-    StopIteration is caught only around next()/send(), never around the
-    evaluator.
+    Each game is a _game_coroutine (model index 0, prior_temp 1.0) played by
+    the shared driver, search.lockstep.run_lockstep: a finished game is
+    replaced from the queue after the step.
     """
-    prior_temp = 1.0
     games = list(games)  # iterated twice: the queue, then assemble
-    queue, results, live = list(games), {}, {}
-
-    def park(g, game, root):
-        """Deliver `root` to game g (None = start it), then park its next
-        search's first request in `live`, or record the finished game. A
-        loop: a search that finishes without a request (every simulation hit
-        a terminal) hands its root straight back to the game."""
-        while True:
-            try:
-                board, kwargs = next(game) if root is None else game.send(root)
-            except StopIteration as done:
-                results[g] = _kept(done.value)
-                return
-            # A statement, not an assert: python -O would strip the pop.
-            if kwargs.pop("prior_temp") != prior_temp:
-                raise ValueError("lockstep batches share one prior_temp")
-            search = search_coroutine(board, **kwargs)
-            try:
-                live[g] = (game, search, next(search)[0])
-                return
-            except StopIteration as done:
-                root = done.value
-
-    def fill():
-        """Top `live` up from the queue (a loop: games may end at once)."""
-        while queue and len(live) < batch_games:
-            g = queue.pop(0)
-            park(g, _game_coroutine(seed * GAME_SEED_STRIDE + g, cfg), None)
-
-    fill()
-    while live:
-        order = list(live)
-        if batch_hist is not None:
-            batch_hist[len(order)] += 1
-        outs = policy_value_eval_batch(model, [live[g][2] for g in order], device,
-                                       prior_temp)
-        for g, out in zip(order, outs):
-            game, search, _ = live[g]
-            try:
-                live[g] = (game, search, search.send(out)[0])
-            except StopIteration as done:
-                del live[g]
-                park(g, game, done.value)
-        fill()
+    starts = [(g, partial(_lockstep_game, seed * GAME_SEED_STRIDE + g, cfg)) for g in games]
+    results = run_lockstep(starts, (model,), device, 1.0, batch_games, batch_hist,
+                           evaluate=policy_value_eval_batch)
     return _assemble(games, results)
+
+
+def _lockstep_game(game_seed, cfg):
+    """_game_coroutine for run_lockstep, returning _kept's (records, result):
+    a capped game's records are dropped as soon as it ends."""
+    return _kept((yield from _game_coroutine(game_seed, cfg)))
 
 
 def _assemble(games, results):

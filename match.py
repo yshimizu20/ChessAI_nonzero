@@ -68,6 +68,7 @@ import random
 import time
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
+from functools import partial
 
 import chess
 import torch
@@ -78,7 +79,8 @@ from chess_engine.inference import (policy_value_eval_batch, select_policy_move,
                                     select_policy_topk_value_move)
 from chess_engine.rl_policy import elo_from_counts
 from chess_engine.search import select_mcts_move
-from chess_engine.search.mcts import pick_move, run_search, search_coroutine, subtree
+from chess_engine.search.lockstep import run_lockstep
+from chess_engine.search.mcts import pick_move, run_search, subtree
 
 ENGINES = ["policy", "topk-value", "mcts"]
 
@@ -311,17 +313,28 @@ def _play_job(job):
     return game_idx, a_is_white, result, plies, ending, uci
 
 
-class _LockstepGame:
-    """One game in flight in play_jobs_lockstep: its course (_game_flow), each
-    colour's kept tree, and the search of the move now due: which model
-    ("a" / "b") it uses and the position it waits on."""
-
-    __slots__ = ("job", "flow", "trees", "board", "side", "search", "pending")
-
-    def __init__(self, job, flow):
-        self.job, self.flow = job, flow
-        self.trees = {chess.WHITE: None, chess.BLACK: None}
-        self.board = self.side = self.search = self.pending = None
+def _lockstep_game(job, opts, open_plies, max_plies, temperature):
+    """One arena game for search.lockstep.run_lockstep: _game_flow from the
+    job's opening, each move searched by its side's net (model index 0 = "a",
+    1 = "b") with that side's options (_search_kwargs), each colour keeping
+    its own tree when its side reuses trees (_reuse_root), the move picked by
+    pick_move. Returns _play_job's tuple."""
+    game_idx, a_is_white, pair_seed = job
+    flow = _game_flow(random_opening(pair_seed, open_plies), max_plies)
+    trees = {chess.WHITE: None, chess.BLACK: None}  # colour -> (root, plies at search)
+    move = None
+    while True:
+        try:
+            board = flow.send(move)  # the first send(None) starts it
+        except StopIteration as done:
+            return (game_idx, a_is_white, *done.value)
+        side = 0 if (board.turn == chess.WHITE) == a_is_white else 1
+        reuse_on = opts[side].get("tree_reuse", False)
+        reuse = _reuse_root(trees[board.turn], board) if reuse_on else None
+        root = yield board, _search_kwargs(opts[side], reuse), side
+        if reuse_on:
+            trees[board.turn] = (root, len(board.move_stack))
+        move = pick_move(root, temperature)
 
 
 def play_jobs_lockstep(jobs, batch_games, batch_hist=None):
@@ -329,15 +342,15 @@ def play_jobs_lockstep(jobs, batch_games, batch_hist=None):
     flight, on this process's _CFG. -> _play_job's tuples, in `jobs` order.
     `batch_hist` (a Counter) counts the sizes of the batched forwards.
 
-    Every step evaluates the waiting position of every game in flight in at
-    most two batched forwards, one per model, then hands each search its
-    result; a finished game is replaced from the queue at once. Each move's
-    search is a search_coroutine with _play_job's options (_search_kwargs,
-    tree reuse through _reuse_root), and each game's course is _game_flow,
-    so the games are the sequential ones when the batched evaluator returns
-    what the per-board one does. mcts only, temperature and Dirichlet noise 0,
-    no value models: refused here and by main. StopIteration is caught only
-    around next()/send(), never around the evaluator.
+    Each game is a _lockstep_game played by the shared driver
+    (search.lockstep.run_lockstep): every step evaluates the waiting position
+    of every game in flight in at most two batched forwards, "a" then "b",
+    then hands each search its result; a finished game is replaced from the
+    queue after the step. Each move's search is a search_coroutine with
+    _play_job's options and each game's course is _game_flow, so the games
+    are the sequential ones when the batched evaluator returns what the
+    per-board one does. mcts only, temperature and Dirichlet noise 0, no
+    value models: refused here and by main.
     """
     cfg = _CFG
     if batch_games < 1:
@@ -349,69 +362,15 @@ def play_jobs_lockstep(jobs, batch_games, batch_hist=None):
     if cfg["temperature"] > 0 or any(cfg[k]["dirichlet_eps"] > 0
                                      for k in ("mcts_opts_a", "mcts_opts_b")):
         raise ValueError("lockstep needs temperature 0 and Dirichlet eps 0")
-    device, temperature = cfg["device"], cfg["temperature"]
-    models = {"a": cfg["model_a"], "b": cfg["model_b"]}
-    opts = {"a": cfg["mcts_opts_a"], "b": cfg["mcts_opts_b"]}
-    prior_temp = opts["a"]["prior_temp"]
-    if opts["b"]["prior_temp"] != prior_temp:  # a statement: python -O keeps it
+    opts = (cfg["mcts_opts_a"], cfg["mcts_opts_b"])
+    prior_temp = opts[0]["prior_temp"]
+    if opts[1]["prior_temp"] != prior_temp:  # a statement: python -O keeps it
         raise ValueError("lockstep needs one prior_temp for both models")
-    queue, results, live = list(jobs), {}, {}
-
-    def finish_search(game, root):
-        """The move from a finished search; keep its tree for the next one."""
-        if opts[game.side].get("tree_reuse", False):
-            game.trees[game.board.turn] = (root, len(game.board.move_stack))
-        return pick_move(root, temperature)
-
-    def advance(game, move):
-        """Send `move` (None = start) to the game and park its next search's
-        first request in `live`, or record the finished game. A loop: a
-        search that ends without a request hands its move straight back."""
-        game_idx, a_is_white, _ = game.job
-        while True:
-            try:
-                board = game.flow.send(move)
-            except StopIteration as done:
-                results[game_idx] = (game_idx, a_is_white, *done.value)
-                return
-            side = "a" if (board.turn == chess.WHITE) == a_is_white else "b"
-            reuse = (_reuse_root(game.trees[board.turn], board)
-                     if opts[side].get("tree_reuse", False) else None)
-            game.board, game.side = board, side
-            game.search = search_coroutine(board, **_search_kwargs(opts[side], reuse))
-            try:
-                game.pending = next(game.search)[0]
-                live[game_idx] = game
-                return
-            except StopIteration as done:
-                move = finish_search(game, done.value)
-
-    def fill():
-        while queue and len(live) < batch_games:
-            job = queue.pop(0)
-            advance(_LockstepGame(job, _game_flow(random_opening(job[2], cfg["open_plies"]),
-                                                  cfg["max_plies"])), None)
-
-    fill()
-    while live:
-        groups = {"a": [], "b": []}
-        for game in live.values():
-            groups[game.side].append(game)
-        outs = {}
-        for side, games in groups.items():
-            if games:
-                if batch_hist is not None:
-                    batch_hist[len(games)] += 1
-                outs[side] = policy_value_eval_batch(
-                    models[side], [g.pending for g in games], device, prior_temp)
-        for side, games in groups.items():
-            for game, out in zip(games, outs.get(side, ())):
-                try:
-                    game.pending = game.search.send(out)[0]
-                except StopIteration as done:
-                    del live[game.job[0]]
-                    advance(game, finish_search(game, done.value))
-        fill()
+    starts = [(job[0], partial(_lockstep_game, job, opts, cfg["open_plies"],
+                               cfg["max_plies"], cfg["temperature"])) for job in jobs]
+    results = run_lockstep(starts, (cfg["model_a"], cfg["model_b"]), cfg["device"],
+                           prior_temp, batch_games, batch_hist,
+                           evaluate=policy_value_eval_batch)
     return [results[job[0]] for job in jobs]
 
 

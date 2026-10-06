@@ -24,7 +24,7 @@ import torch
 import match
 from chess_engine.inference import policy_value_eval
 from chess_engine.model.model import ChessModel
-from chess_engine.search import mcts
+from chess_engine.search import lockstep, mcts
 
 CPU = torch.device("cpu")
 OPTS = dict(sims=8, c_puct=1.5, prior_temp=1.0, dirichlet_eps=0.0, dirichlet_alpha=0.3,
@@ -173,7 +173,7 @@ def test_lockstep_search_without_request(monkeypatch, paths):
             out += match.play_jobs_lockstep([job], b)
         return out
 
-    monkeypatch.setattr(match, "search_coroutine", search)
+    monkeypatch.setattr(lockstep, "search_coroutine", search)
     assert play(jobs, 2) == want
 
 
