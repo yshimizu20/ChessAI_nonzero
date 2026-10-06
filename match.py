@@ -38,9 +38,11 @@ of the games (every --workers-th job) with up to --lockstep-games of them in
 flight. Every step collects the one position each game's search is waiting
 on and evaluates them in at most TWO batched forwards, one per model
 (inference.policy_value_eval_batch). Pairs are jobs (2k, 2k+1), so with an
-even --workers each worker gets one colour assignment only, and its games,
-all White to move after the opening, stay in phase: most steps send one
-near-full forward to one model, not two half-size ones. Each game's searches are the sequential
+even --workers each worker gets one colour assignment only. Its games do not
+stay in phase (searches yield different numbers of requests), so each step's
+two forwards carry about half the games each: mean batch 4.0 at
+--lockstep-games 8, 8 workers (bench/batched_mcts/results/mcts_speed/
+arena_step2_gate2_day_B8.summary.json, batch_hist). Each game's searches are the sequential
 ones (mcts.search_coroutine), so with identical evaluator outputs the games
 equal --lockstep off move for move (bench/batched_mcts/gate_arena_identity.py).
 A batched forward rounds differently from batch-1 forwards, so real lockstep
@@ -330,6 +332,8 @@ def play_jobs_lockstep(jobs, batch_games, batch_hist=None):
     around next()/send(), never around the evaluator.
     """
     cfg = _CFG
+    if batch_games < 1:
+        raise ValueError("lockstep needs batch_games >= 1")
     if cfg["engine_a"] != "mcts" or cfg["engine_b"] != "mcts":
         raise ValueError("lockstep needs the mcts engine on both sides")
     if cfg["value_a"] is not None or cfg["value_b"] is not None:
@@ -504,10 +508,9 @@ def main():
                              "with batched forwards (module docstring); off = one "
                              "game per worker, one forward per position")
     parser.add_argument("--lockstep-games", type=int, default=16,
-                        help="--lockstep on: games in flight per worker (with an "
-                             "even --workers, a worker's games are all one colour "
-                             "assignment, so most steps make one forward of about "
-                             "this size)")
+                        help="--lockstep on: games in flight per worker (each "
+                             "step's two forwards, one per model, carry about half "
+                             "of them each)")
     parser.add_argument("--results-json", default=None,
                         help="write the per-game results, in game order, as a JSON "
                              "list of [game_idx, a_is_white, result, plies, ending, "
@@ -580,7 +583,7 @@ def main():
     t0 = time.time()
     if lockstep:
         # every --workers-th job per worker; pairs are (2k, 2k+1), so with an
-        # even --workers a worker gets one colour assignment only (docstring)
+        # even --workers a worker gets one colour assignment only
         tasks = [(jobs[i::args.workers], args.lockstep_games)
                  for i in range(min(args.workers, len(jobs)))]
         if args.workers > 1:

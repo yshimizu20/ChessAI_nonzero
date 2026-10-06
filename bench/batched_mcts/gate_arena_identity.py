@@ -7,8 +7,10 @@ batched evaluator calls the per-board one, as gate_6b.py does for self-play)
 and runs match.main in-process (--device cpu, --workers 1, seed 0) for one
 arm, writing its --results-json (per game: result, plies, ending and the UCI
 move list) and <results.json>.meta.json: source revision, model paths and
-sha256, the match.py arguments, and two counts, evaluations (positions sent
-to the net) and reused searches (searches that started from a kept subtree).
+sha256, the match.py arguments, and counts: evaluations (positions sent to
+the net), split into batched (the lockstep stub) and single (the sequential
+per-board evaluator), and reused searches (searches that started from a kept
+subtree).
 At Dirichlet eps 0 a reused search can return the fresh search's move, so
 equal moves alone do not show that lockstep reuses trees; equal evaluation
 counts do (a search topped up from a kept subtree evaluates fewer leaves).
@@ -16,7 +18,9 @@ counts do (a search topped up from a kept subtree evaluates fewer leaves).
 `compare` passes a pair only when both files exist, hold the expected number
 of games and are byte-identical, the two runs share revision, models and
 every match.py argument except the lockstep ones, the evaluation and reuse
-counts are equal, and an arm with tree reuse on reused at least one search.
+counts are equal, the lock arm evaluated only through the batched stub and
+the seq arm only per board (so a lockstep that fell back to the sequential
+path fails), and an arm with tree reuse on reused at least one search.
 It prints one JSON line, writes it to <out_json>, exit 0 pass / 1 not.
 
 Usage (checkout root, PYTHONPATH=.):
@@ -43,13 +47,13 @@ LOCKSTEP_ARGS = ("--lockstep", "--lockstep-games")
 
 
 def stub(model, boards, device, prior_temp):
-    COUNT["evaluations"] += len(boards)
+    COUNT["batched"] += len(boards)
     return [policy_value_eval(model, b, device, prior_temp) for b in boards]
 
 
 def counting_eval(model, board, device, prior_temp=1.0):
     """The sequential path's per-board evaluator (mcts module global), counted."""
-    COUNT["evaluations"] += 1
+    COUNT["single"] += 1
     return policy_value_eval(model, board, device, prior_temp=prior_temp)
 
 
@@ -85,7 +89,8 @@ def run(model_a, model_b, arm, out, games="32", lockstep_games="8", *extra):
     match.main()
     meta = {"arm": arm, "source_rev": _rev(), "games": int(games),
             "models": {"a": [model_a, _sha(model_a)], "b": [model_b, _sha(model_b)]},
-            "match_args": args, "evaluations": COUNT["evaluations"],
+            "match_args": args, "evaluations": COUNT["batched"] + COUNT["single"],
+            "batched": COUNT["batched"], "single": COUNT["single"],
             "reused_searches": COUNT["reused_searches"]}
     with open(out + ".meta.json", "w") as f:
         json.dump(meta, f, indent=1)
@@ -127,12 +132,15 @@ def compare_pairs(pairs):
                   == (mb["source_rev"], mb["models"], _shared_args(mb["match_args"])),
                   "evaluations_equal": ma["evaluations"] == mb["evaluations"] > 0,
                   "reused_equal": ma["reused_searches"] == mb["reused_searches"],
+                  "paths_taken": ma["batched"] == 0 < ma["single"]
+                  and mb["single"] == 0 < mb["batched"],
                   "reuse_exercised": not reuse_on or ma["reused_searches"] > 0}
         row.update(identical=all(checks.values()), checks=checks, games=len(games),
                    moves=sum(len(g[5]) for g in games), source_rev=ma["source_rev"],
                    models=ma["models"], match_args=_shared_args(ma["match_args"]),
                    lockstep_args=mb["match_args"][len(_shared_args(mb["match_args"])):],
                    evaluations={"seq": ma["evaluations"], "lock": mb["evaluations"]},
+                   batched={"seq": ma["batched"], "lock": mb["batched"]},
                    reused_searches={"seq": ma["reused_searches"], "lock": mb["reused_searches"]},
                    sha256={"seq": hashlib.sha256(a).hexdigest()[:16],
                            "lock": hashlib.sha256(b).hexdigest()[:16]})
@@ -145,13 +153,15 @@ def self_test():
         game = [[0, True, "1-0", 3, "CHECKMATE", ["e2e4", "e7e5", "d1h5"]]]
         base = {"source_rev": "r", "games": 1, "models": {"a": ["x", "1"], "b": ["y", "2"]},
                 "match_args": ["--games", "1", "--tree-reuse-a", "on"], "evaluations": 9,
-                "reused_searches": 2}
+                "batched": 0, "single": 9, "reused_searches": 2}
         lock_args = base["match_args"] + ["--lockstep", "on", "--lockstep-games", "8"]
 
         def write(k, data, **meta):
             p = os.path.join(d, f"{k}.json")
             open(p, "w").write(data)
             m = dict(base, match_args=lock_args if k.startswith("L") else base["match_args"])
+            if k.startswith("L"):
+                m.update(batched=9, single=0)
             json.dump(dict(m, **meta), open(p + ".meta.json", "w"))
             return p
 
@@ -162,7 +172,8 @@ def self_test():
                  "evals": write("Levals", good, evaluations=10),
                  "reuse_count": write("Lreuse", good, reused_searches=0),
                  "rev": write("Lrev", good, source_rev="s"),
-                 "games": write("Lgames", good, games=2)}
+                 "games": write("Lgames", good, games=2),
+                 "bypass": write("Lbypass", good, batched=0, single=9)}
         rows = compare_pairs({k: (seq, p) for k, p in cases.items()})
         rows.update(compare_pairs({
             "missing": (seq, seq + ".x"),
@@ -170,11 +181,12 @@ def self_test():
             "no_reuse": (write("n", good, reused_searches=0),
                          write("Ln", good, reused_searches=0))}))
         assert rows["same"]["identical"], rows["same"]
-        for k in ("flip", "evals", "reuse_count", "rev", "games", "missing", "empty", "no_reuse"):
+        for k in ("flip", "evals", "reuse_count", "rev", "games", "bypass", "missing", "empty",
+                  "no_reuse"):
             assert not rows[k]["identical"], (k, rows[k])
     print("gate_arena_identity self-test: identical passes; flipped move, unequal evaluation "
-          "or reuse counts, other revision, wrong game count, missing file, empty list and "
-          "reuse on without a reused search fail")
+          "or reuse counts, other revision, wrong game count, a lock arm that never batched, "
+          "missing file, empty list and reuse on without a reused search fail")
 
 
 def compare(out_json, *specs):
@@ -183,7 +195,9 @@ def compare(out_json, *specs):
         name, paths = spec.split("=", 1)
         pairs[name] = tuple(paths.split(","))
     rows = compare_pairs(pairs)
-    row = {"gate": "step2_gate1_arena_identity", "pairs": {k: list(v) for k, v in pairs.items()},
+    here = os.path.dirname(os.path.abspath(out_json))  # paths relative to the gate JSON
+    row = {"gate": "step2_gate1_arena_identity",
+           "pairs": {k: [os.path.relpath(p, here) for p in v] for k, v in pairs.items()},
            "runs": rows,
            "identical": all(r["identical"] for r in rows.values())}
     print(json.dumps(row))

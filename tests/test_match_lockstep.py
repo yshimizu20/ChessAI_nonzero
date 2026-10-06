@@ -134,6 +134,12 @@ def test_play_jobs_lockstep_refusals(paths, cfg):
         match.play_jobs_lockstep(match.build_jobs(2, 0), 2)
 
 
+def test_play_jobs_lockstep_refuses_no_games_in_flight(paths):
+    _init(paths)
+    with pytest.raises(ValueError):
+        match.play_jobs_lockstep(match.build_jobs(2, 0), 0)
+
+
 def test_play_jobs_lockstep_refuses_dirichlet(paths):
     _init(paths)
     match._CFG["mcts_opts_b"] = dict(match._CFG["mcts_opts_b"], dirichlet_eps=0.25)

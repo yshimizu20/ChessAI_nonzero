@@ -47,7 +47,9 @@ PER_RUN_ARGS = {"lockstep_games", "results_json", "summary_json"}  # may differ 
 def load(res, name):
     base = os.path.join(res, f"arena_{name}")
     summary = json.load(open(base + ".summary.json"))
-    samples = [json.loads(line) for line in open(base + ".samples.jsonl") if line.strip()]
+    path = base + ".samples.jsonl"  # absent or empty: no samples, the run shows as unmonitored
+    samples = ([json.loads(line) for line in open(path) if line.strip()]
+               if os.path.exists(path) else [])
     rev = open(base + ".log").readline().split("source ")[-1].split(":")[0]
     return summary, samples, rev
 
@@ -127,6 +129,17 @@ def _same(res, names, keys):
     return len(got) == 1
 
 
+def flags(rows):
+    """pick_b's flags: ' PROVISIONAL (...)' for runs not clean, ' INVALID (...)'
+    for runs that differ in revision or match.py arguments; '' = clean pick."""
+    bad = [r["name"] for r in rows if r["verdict"]["contaminated"] or r["verdict"]["unmonitored"]]
+    flag = " PROVISIONAL (not clean: " + ", ".join(bad) + ")" if bad else ""
+    if len({r["setup"] for r in rows}) > 1:
+        flag += (" INVALID (source revision or match.py arguments differ: "
+                 + "; ".join(f"{r['name']}={r['setup'][0]} {r['setup'][1]}" for r in rows) + ")")
+    return flag
+
+
 def self_test():
     def r(b, s):
         return {"B": b, "s_per_game": s}
@@ -144,8 +157,15 @@ def self_test():
     e = lambda elo, se: {"elo": elo, "elo_se": se}  # noqa: E731
     assert elo_band(e(10, 14), e(-28, 14))[2] and not elo_band(e(10, 14), e(-30, 14))[2]
     assert elo_band(e(None, None), e(0, 1)) is None
+    clean = {"contaminated": False, "unmonitored": False}
+    f = lambda name, setup, v=clean: {"name": name, "setup": setup, "verdict": v}  # noqa: E731
+    assert flags([f("a", ("r", "{}")), f("b", ("r", "{}"))]) == ""
+    assert "INVALID" in flags([f("a", ("r", "{}")), f("b", ("s", "{}"))])  # other revision
+    assert "INVALID" in flags([f("a", ("r", '{"seed": 0}')), f("b", ("r", '{"seed": 1}'))])
+    assert flags([f("a", ("r", "{}"), v), f("b", ("r", "{}"))]).startswith(" PROVISIONAL")
     print("summarize_arena self-test: pick_b keeps the smaller B within 2%, else the fastest; "
-          "a run without samples prints as unmonitored; ratio and elo_band at their edges")
+          "a run without samples prints as unmonitored; ratio and elo_band at their edges; "
+          "other revision or arguments -> INVALID, a run not clean -> PROVISIONAL")
 
 
 def main(cmd, res, *names):
@@ -180,13 +200,8 @@ def main(cmd, res, *names):
     if any(r["B"] is None for r in rows):
         print("pick_b: every run must be a lockstep run")
         return 1
-    setups = {r["setup"] for r in rows}
-    bad = [r["name"] for r in rows if r["verdict"]["contaminated"] or r["verdict"]["unmonitored"]]
     b, reason = pick(rows)
-    flag = " PROVISIONAL (not clean: " + ", ".join(bad) + ")" if bad else ""
-    if len(setups) > 1:
-        flag += (" INVALID (source revision or match.py arguments differ: "
-                 + "; ".join(f"{r['name']}={r['setup'][0]} {r['setup'][1]}" for r in rows) + ")")
+    flag = flags(rows)
     print(f"B={b} {reason}{flag}")
     return 1 if flag else 0
 
