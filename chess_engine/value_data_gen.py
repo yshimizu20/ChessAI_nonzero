@@ -47,24 +47,14 @@ import torch
 from chess_engine.inference import select_policy_move
 from chess_engine.model.model import ChessModel
 from chess_engine.utils import run_config
+from chess_engine.utils.moves import z_from_result
 
 SAMPLE_TEMP = 1.0     # plies 1..U-1: sample from the policy distribution
 PLAYOUT_TEMP = 0.2    # plies U+1..: near-greedy (0 would loop mirror games)
 U_MAX = 100           # random ply U ~ uniform(1, U_MAX)
 MAX_PLIES = 400       # games still unfinished here are discarded
 
-_RESULT_W = {"1-0": 1.0, "0-1": -1.0, "1/2-1/2": 0.0}
 _MODEL_RE = re.compile(r"^model_(\d+)\.pth$")
-
-
-def z_from_result(result, stm_white):
-    """Value label for the recorded position: result from its side-to-move view."""
-    w = _RESULT_W.get(result)
-    if w is None:
-        return None
-    if w == 0.0:
-        return 0.0  # not -0.0 for Black draws: keep one textual encoding
-    return w if stm_white else -w
 
 
 def resolve_latest_model(run_name=None):

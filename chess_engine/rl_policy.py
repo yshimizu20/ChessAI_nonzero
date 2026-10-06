@@ -43,9 +43,7 @@ import json
 import math
 import os
 import re
-import subprocess
 import sys
-import tempfile
 import time
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
@@ -54,16 +52,15 @@ import chess
 import numpy as np
 import torch
 
-from chess_engine.detach_policy import _under_saved_models, sha256_file
 from chess_engine.model.model import PolicyModel, is_policy_only
-from chess_engine.utils.state import createStateObj
-from chess_engine.utils.utils import _MOVE_ENCODING_TABLE
+from chess_engine.policy_metrics import (build_probe, elo_from_counts,
+                                         masked_log_probs, policy_drift)
+from chess_engine.utils.fileio import (_atomic_write, _under_saved_models,
+                                       cpu_state_dict, git_head, save_json,
+                                       sha256_file)
+from chess_engine.utils.moves import (N_MOVES, flatten_logits, legal_flat_indices,
+                                      state_int8)
 
-N_MOVES = 64 * 73  # flat index = from_sq * 73 + plane
-
-PROBE_PGN = "data/validation/lichess_elite_2020-06.pgn"
-PROBE_SKIP_GAMES = 300    # the repo's held-out convention skips the first 300 games
-PROBE_POSITIONS = 2048
 ARENA_MAX_PLIES = 300
 ARENA_OPEN_PLIES = 6
 ARENA_SEED = 1_000_000    # openings disjoint from match.py's gate seeds 0, 1, 2
@@ -90,26 +87,6 @@ _LAUNCHER_FILES = {"train.log", "train.pid", ".lock"}  # nohup launcher + run lo
 # Encoding helpers
 # ---------------------------------------------------------------------------
 
-def legal_flat_indices(board):
-    """(legal moves, int64 array of their flat policy indices), same order.
-
-    Canonicalizes Black-to-move moves exactly like create_legal_mask. A legal
-    move that does not encode is impossible in the 73-plane space: raise.
-    """
-    rotate = board.turn == chess.BLACK
-    moves = list(board.legal_moves)
-    idx = np.empty(len(moves), dtype=np.int64)
-    for i, move in enumerate(moves):
-        from_sq = 63 - move.from_square if rotate else move.from_square
-        to_sq = 63 - move.to_square if rotate else move.to_square
-        encoding = _MOVE_ENCODING_TABLE.get((from_sq, to_sq, move.promotion))
-        if encoding is None:
-            raise ValueError(f"legal move {move.uci()} has no 73-plane encoding "
-                             f"in {board.fen()}")
-        idx[i] = encoding[0] * 73 + encoding[1]
-    return moves, idx
-
-
 def sample_move(logits_flat, moves, idx, temperature, gen):
     """Sample over the legal moves only; returns (chess.Move, flat index).
 
@@ -119,16 +96,6 @@ def sample_move(logits_flat, moves, idx, temperature, gen):
     probs = torch.softmax(logits_flat[torch.from_numpy(idx)] / temperature, dim=0)
     k = int(torch.multinomial(probs, 1, generator=gen))
     return moves[k], int(idx[k])
-
-
-def state_int8(board):
-    """createStateObj(board) as int8 (lossless: every entry is -1, 0 or 1)."""
-    return createStateObj(board).to(torch.int8).numpy()
-
-
-def flatten_logits(logits):
-    """(B, 73, 8, 8) -> (B, 4672) in the from_sq * 73 + plane layout."""
-    return logits.permute(0, 2, 3, 1).reshape(logits.shape[0], N_MOVES)
 
 
 def z_for_learner(result, learner_white):
@@ -347,61 +314,6 @@ def iteration_stats(records):
 # Monitor (plan §7)
 # ---------------------------------------------------------------------------
 
-def build_probe(path=PROBE_PGN, n=PROBE_POSITIONS):
-    """(X (n,21,8,8) float32, masks (n,4672) bool): held-out human positions."""
-    from chess_engine.utils.dataloader import DataLoader
-
-    loader = DataLoader(path, training_mode=False)
-    loader.get_data(PROBE_SKIP_GAMES)  # discard: the held-out convention
-    xs, ms = [], []
-    while len(xs) < n:
-        X, _, _, legal_masks = loader.get_data(30)
-        if len(X) != len(legal_masks):
-            raise RuntimeError(f"probe: {len(X)} states vs {len(legal_masks)} masks")
-        if not X:
-            raise RuntimeError(f"probe: {path} yielded no positions")
-        xs.extend(X)
-        ms.extend(legal_masks)
-    X = torch.stack(xs[:n]).float()
-    masks = torch.stack(ms[:n]).reshape(n, N_MOVES)
-    if not bool(masks.any(dim=1).all()):
-        raise RuntimeError("probe: a position has no legal move")
-    return X, masks
-
-
-def masked_log_probs(model, X, masks):
-    """log p over legal moves (-inf elsewhere), eval mode, no grad."""
-    with torch.no_grad():
-        flat = flatten_logits(model(X)).masked_fill(~masks, float("-inf"))
-        return torch.log_softmax(flat, dim=1)
-
-
-def policy_drift(logp, logp_sl, masks):
-    """kl_sl = KL(p || p_SL), entropy of p, top1 agreement; legal moves only."""
-    p = logp.exp()  # exactly 0 off the legal set
-    lp = logp.masked_fill(~masks, 0.0)
-    lq = logp_sl.masked_fill(~masks, 0.0)
-    return {
-        "kl_sl": float((p * (lp - lq)).sum(dim=1).mean()),
-        "entropy": float(-(p * lp).sum(dim=1).mean()),
-        "top1_agree": float((logp.argmax(dim=1) == logp_sl.argmax(dim=1)).float().mean()),
-    }
-
-
-def elo_from_counts(wins, losses, draws):
-    """(score, Elo, SE) over completed games, plan §8; Elo/SE None at 0 or 1."""
-    n = wins + losses + draws
-    if n == 0:
-        return None, None, None
-    p = (wins + 0.5 * draws) / n
-    if p <= 0.0 or p >= 1.0:
-        return p, None, None
-    elo = -400.0 * math.log10(1.0 / p - 1.0)
-    var = max((wins + 0.25 * draws) / n - p * p, 0.0)
-    se = math.sqrt(var / n) * 400.0 / (math.log(10) * p * (1.0 - p))
-    return p, elo, se
-
-
 def mini_arena(learner, sl, games, seed=ARENA_SEED):
     """Learner vs SL, argmax on both sides, paired openings, CPU, in-process."""
     import match
@@ -468,41 +380,8 @@ class Monitor:
 # Files
 # ---------------------------------------------------------------------------
 
-def cpu_state_dict(model):
-    return {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-
-
-def _atomic_write(write, path):
-    """write(fileobj) to a fresh temp file beside `path`, then os.replace it in."""
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), suffix=".tmp")
-    try:
-        os.fchmod(fd, 0o644)
-        with os.fdopen(fd, "wb") as f:
-            write(f)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-        _fsync_dir(os.path.dirname(path))
-    except BaseException:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-        raise
-
-
-def _fsync_dir(directory):
-    fd = os.open(directory, os.O_RDONLY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
 def save_torch(obj, path):
     _atomic_write(lambda f: torch.save(obj, f), path)
-
-
-def save_json(obj, path):
-    _atomic_write(lambda f: f.write((json.dumps(obj, indent=2) + "\n").encode()), path)
 
 
 def append_jsonl(path, obj):
@@ -539,14 +418,6 @@ def truncate_jsonl(path, iteration_next):
 def pool_ids_on_disk(pool_dir):
     return sorted(int(m.group(1)) for name in os.listdir(pool_dir)
                   if (m := _POOL_RE.match(name)))
-
-
-def git_head():
-    try:
-        return subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True,
-                              text=True, check=True).stdout.strip()
-    except (OSError, subprocess.CalledProcessError):
-        return None
 
 
 # ---------------------------------------------------------------------------

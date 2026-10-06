@@ -13,9 +13,9 @@ from chess_engine.value_data_gen import (
     load_samples,
     play_one_game,
     resolve_latest_model,
-    z_from_result,
 )
 from chess_engine.model.model import ChessModel
+from chess_engine.utils.moves import z_from_result
 
 
 @pytest.fixture(scope="module")

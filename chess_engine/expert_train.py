@@ -42,11 +42,11 @@ import torch
 import torch.nn.functional as F
 
 import play
-from chess_engine.detach_policy import _under_saved_models, sha256_file
 from chess_engine.model.model import is_policy_only
-from chess_engine.rl_policy import (N_MOVES, _fsync_dir, build_probe,
-                                    cpu_state_dict, flatten_logits, git_head,
-                                    masked_log_probs, policy_drift)
+from chess_engine.policy_metrics import build_probe, masked_log_probs, policy_drift
+from chess_engine.utils.fileio import (_fsync_dir, _under_saved_models, cpu_state_dict,
+                                       git_head, sha256_file)
+from chess_engine.utils.moves import N_MOVES, flatten_logits
 
 HOLDOUT_BUCKETS = 10_000
 
