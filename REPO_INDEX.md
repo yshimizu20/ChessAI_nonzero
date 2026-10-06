@@ -16,7 +16,7 @@ A chess engine trained with an AlphaZero-style approach. A CNN with a shared Res
 ## Directory map
 
 ```
-run.py                          # entry: resume SL training for +10k steps from latest checkpoint
+run.py                          # entry: resume SL training for +100k steps from latest checkpoint
 chess_engine/
   supervised_learning.py        # MAIN training loop, eval, profiling, error-checkpoint; build_data(run_name)
   losses.py                     # masked_label_smoothing_loss, LABEL_SMOOTHING
@@ -106,7 +106,7 @@ The policy target space. `get_73_plane_move_encoding(move) -> (from_square 0-63,
 - `PRINT_MAX_LOGITS` flag → per-step ASCII board dump of the most-confident sample (uses `debug_visualization`).
 
 ### `run.py` — entry point
-Finds latest `checkpoint/saved_models/model_{step}.pth`, resumes training for **+10000 steps**. Flags: `--run <name>`, `--debug` (board viz), `--err-checkpoint` (resume from the run's own `error_checkpoint/`). `main(argv)` resolves the run once and passes it to `supervised_learning.build_data(run_name)`; importing the trainer does no work.
+Finds latest `checkpoint/saved_models/model_{step}.pth`, resumes training for **+100000 steps**. Flags: `--run <name>`, `--debug` (board viz), `--err-checkpoint` (resume from the run's own `error_checkpoint/`). `main(argv)` resolves the run once and passes it to `supervised_learning.build_data(run_name)`; importing the trainer does no work.
 
 ### Data loading — `chess_engine/utils/dataloader.py`
 - `DataLoader` — one PGN file; tracks byte position (`get_position`/`seek_to_position`) + `game_count`; wraps to start on EOF.

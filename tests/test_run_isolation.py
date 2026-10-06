@@ -100,10 +100,12 @@ def run_main(tiny_corpus, monkeypatch):
     only train() and the device choice are replaced. Returns a function that
     runs main(argv) and returns the kwargs train() was called with.
     """
-    # run.main writes both variables straight into os.environ. monkeypatch.delenv
-    # records nothing for a variable that is absent, so save and restore by hand.
-    names = ("CHESS_RUN", run_config.ERR_CHECKPOINT_ENV)
-    saved = {name: os.environ.pop(name, None) for name in names}
+    # run.main writes both variables straight into os.environ. setenv records the
+    # original value (present or absent) for teardown; delenv alone records
+    # nothing when the variable is absent, and run.main's write would then leak.
+    for name in ("CHESS_RUN", run_config.ERR_CHECKPOINT_ENV):
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
     monkeypatch.setattr(run, "select_device", lambda: torch.device("cpu"))
     built = []
 
@@ -118,11 +120,6 @@ def run_main(tiny_corpus, monkeypatch):
     yield _main
     for data in built:
         close_training_data(data)
-    for name, value in saved.items():
-        if value is None:
-            os.environ.pop(name, None)
-        else:
-            os.environ[name] = value
 
 
 def test_run_py_trains_the_flag_run_whatever_the_environment_says(run_main, monkeypatch):
