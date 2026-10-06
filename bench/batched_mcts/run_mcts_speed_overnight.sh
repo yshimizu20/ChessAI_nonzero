@@ -10,42 +10,45 @@
 # before the log opens (bad env, OUT exists, pre-flight) is in mcts_speed_launch.err
 # (the morning after the launch; the pre-flight refuses an ITEM_END more than MAX_LEAD_S away)
 #
-# Items (ITEMS, default all, in this order; each name is also its evidence prefix):
-#   s1g2  step 1 gate 2: CPU arena --workers 5, --cpu-freeze off / on / on / off (A B B A);
-#         ratio >= 1.3 with clean samples (exit 0) and elo_band (eager_1 vs frozen_1) inside ->
-#         later sequential CPU arms keep --cpu-freeze on, else --cpu-freeze off (§5 step 1
-#         fallback: step 2 vs eager); not run or incomplete -> CPU_FREEZE (env, default on)
-#   s2g2  step 2 gate 2: lockstep MPS arena --workers 8 at B 8 / 16 / 32; B = summarize_arena pick_b
-#   s2g4  step 2 gates 4 + 3: sequential CPU --workers 8 / lockstep MPS B / B / sequential (A B B A);
-#         ratio >= 1.5 with clean samples (exit 0) and elo_band inside -> the arena path for s3g3
-#         is lockstep, else sequential
-#   s3g2  step 3 gate 2: run_6d.sh 8 x 64 cells, 4096 games, chunk 512, seed 11: base then cand;
-#         pos/s ratio in [1.02, 1.05) -> at once one more pair in reversed order (s3g2r: cand, base)
-#   s3g3  step 3 gate 3: one arena on that path, base then cand (report only); the sequential
-#         path is --workers 8 (as s2g4), not the 5 of tasks/run_arenas.sh
+# Pre-flight (on AC): besides the checks, one `micro` item first: run_micro.sh = gate_freeze.py
+# (step 1 gate 1) and micro_cpu.py single / --concurrent 1 / --concurrent 8 (§2b), ~3 min, so
+# those numbers exist from a clean, plugged-in machine. Its failure stops the night.
+#
+# Items (ITEMS, run in the order given; default 's4 s3g2 s1g2 s2rec s3g3'; each name is also its
+# evidence prefix). s4, if present, must be first, and the pre-flight refuses a launch whose budget
+# cannot hold micro + all three s4 arms: the budget-skip rule never drops s4.
 #   s4    step 4: run_h5.sh 512 games alone, then under the 7-worker self-play load; if the loaded
 #         arm's seconds per position are >= 1.3x the alone arm's, a third arm under 7 forward_load.py
+#   s3g2  step 3 gate 2: run_6d.sh 8 x 64 cells, 4096 games, chunk 512, seed 11: base then cand;
+#         pos/s ratio in [1.02, 1.05) -> at once one more pair in reversed order (s3g2r: cand, base)
+#   s1g2  step 1 gate 2: CPU arena --workers 5, --cpu-freeze off / on / on / off (A B B A);
+#         ratio >= 1.3 with clean samples (exit 0) and elo_band (eager_1 vs frozen_1) inside ->
+#         the later sequential CPU arms (s3g3) run --cpu-freeze on, else off (§5 step 1
+#         fallback); not run, incomplete or after s3g3 -> CPU_FREEZE (env, default off = the
+#         match.py default until s1g2 passes)
+#   s2rec step 2 record cell (§12: step 2 is decided by arithmetic, not by a gate): one lockstep
+#         MPS arena, --workers 8 --lockstep-games 64 (report only)
+#   s3g3  step 3 gate 3: one sequential CPU arena --workers 8, base then cand (report only;
+#         --workers 8, not the 5 of tasks/run_arenas.sh)
 # Every arena: 500 games, seed 0, gen_03 vs gen_00, mcts, defaults otherwise (run_arena.sh).
 # base = HEAD with chess_engine/search/mcts.py from STEP3_BASE (no step 3), cand = HEAD; both are
 # git-archive snapshots under $OUT with .source_rev, so no item reads the checkout. The driver
 # itself (sh reads it as it goes) and the decision tools do: never edit the checkout while it runs.
-# s1g2, s2g2, s2g4 run from cand (they change flags, not code).
+# micro, s1g2, s2rec and s4 run from cand (they change flags, not code).
 #
 # Every item runs under `pgroup.py run --deadline ITEM_END --grace 60`; exit 124 = KILLED (budget):
 # its RES files are deleted and the queue stops. Budget is checked per gate, before its first arm:
 # a gate whose arms' upper estimates do not all fit before ITEM_END is SKIPPED whole (no half
-# pair), and so is a gate whose input (B, arena path) is missing; later gates still try. If an
-# arm inside a gate still does not fit (the earlier arms ran long), the rest of that gate is
-# skipped and its decision is not made (a decision needs every arm's evidence). Any other failure quarantines its RES files to
-# $OUT/failed_<name>/ and stops the queue. Exit 0 = finished or budget stop, 1 = hard failure, 143 = signal.
+# pair); later gates still try. If an arm inside a gate still does not fit (the earlier arms ran
+# long), the rest of that gate is skipped and its decision is not made (a decision needs every
+# arm's evidence). Any other failure quarantines its RES files to $OUT/failed_<name>/ and stops
+# the queue. Exit 0 = finished or budget stop, 1 = hard failure, 143 = signal.
 #
 # Env: ITEM_END_AT / DRIVER_END_AT ('YYYY-mm-dd HH:MM', required; DRIVER_END bounds the teardown);
-#   ITEMS; TAG (evidence suffix, default the ITEM_END date, e.g. 20261006); B (needed when s2g2 is
-#   not in ITEMS but s2g4/s3g3 are); ARENA_PATH lockstep|sequential (needed when s2g4 is not in
-#   ITEMS but s3g3 is); CPU_FREEZE on|off (sequential CPU arms when s1g2 is not in ITEMS; default
-#   on); OUT, RES; dry runs only: STUB=1 (16-game arenas, 64-game cells, 8-game H5 arms with a
-#   small load), COOL_S (120), MIN_LEAD_S (3600), MAX_LEAD_S (43200), DRY=1 (dirty tree,
-#   HEAD != origin, battery: warnings only).
+#   ITEMS; TAG (evidence suffix, default the ITEM_END date, e.g. 20261007); CPU_FREEZE on|off
+#   (s3g3 when s1g2 has not decided; default off); OUT, RES; dry runs only: STUB=1 (16-game
+#   arenas, 64-game cells, 8-game H5 arms with a small load), COOL_S (120), MIN_LEAD_S (3600),
+#   MAX_LEAD_S (43200), DRY=1 (dirty tree, HEAD != origin, battery: warnings only).
 # The teardown kills leftover processes (LEFT_RE, machine-wide) only if an item was still
 # running when the driver stopped; otherwise it only checks and reports them.
 set -u
@@ -57,7 +60,7 @@ MODEL_A=$EI/gen_03/model.pth; MODEL_A_SHA=1ab412b3cbaed2ed
 MODEL_B=$EI/gen_00/model.pth; MODEL_B_SHA=8ab599c0fc96071c
 STEP3_BASE=f6394fb  # the commit before step 3; HEAD may differ from it in chess_engine only by mcts.py
 BRANCH=research/mcts-speed
-LEFT_RE='chess_engine\.selfplay_gen|multiprocessing\.|match\.py|forward_load\.py'
+LEFT_RE='chess_engine\.selfplay_gen|multiprocessing\.|match\.py|forward_load\.py|micro_cpu\.py|gate_freeze\.py'
 OUT=${OUT:-$HOME/Desktop/mcts_speed_overnight_out}
 RES=${RES:-$NEW/bench/batched_mcts/results/mcts_speed}
 LOG=$OUT/overnight.log
@@ -67,22 +70,23 @@ ITEM_END=$(date -j -f '%Y-%m-%d %H:%M:%S' "$ITEM_END_AT:00" +%s) || exit 2
 DRIVER_END=$(date -j -f '%Y-%m-%d %H:%M:%S' "$DRIVER_END_AT:00" +%s) || exit 2
 [ "$DRIVER_END" -gt "$ITEM_END" ] || { echo "DRIVER_END_AT must be after ITEM_END_AT" >&2; exit 2; }
 TAG=${TAG:-$(date -j -f %s "$ITEM_END" +%Y%m%d)}
-ITEMS=${ITEMS:-s1g2 s2g2 s2g4 s3g2 s3g3 s4}
+ITEMS=${ITEMS:-s4 s3g2 s1g2 s2rec s3g3}
 STUB=${STUB:-0}; COOL_S=${COOL_S:-120}; MIN_LEAD_S=${MIN_LEAD_S:-3600}; MAX_LEAD_S=${MAX_LEAD_S:-43200}; DRY=${DRY:-0}
-B=${B:-}; ARENA_PATH=${ARENA_PATH:-}; CPU_FREEZE=${CPU_FREEZE:-on}
+CPU_FREEZE=${CPU_FREEZE:-off}
 case $CPU_FREEZE in on|off) ;; *) echo "CPU_FREEZE must be on or off" >&2; exit 2 ;; esac
-case $ARENA_PATH in ''|lockstep|sequential) ;; *) echo "ARENA_PATH must be lockstep or sequential" >&2; exit 2 ;; esac
-case $B in '') ;; *[!0-9]*|0*) echo "B must be a positive integer" >&2; exit 2 ;; esac
 RUNNING=0  # 1 while an item's supervisor runs: the teardown kills leftovers only then
 GATE_SKIP=0  # 1 once an arm of the current gate did not fit: its later arms are skipped too
 TEARDOWN_S=120
 T0=$(date +%s)
 PREFLIGHT_OK=0; IPID=; STOP=; STATUS=; CODE=0; FIRST=1
 case "$RES" in "$NEW"/*) RES_REL=${RES#"$NEW"/} ;; *) echo "RES must be inside $NEW" >&2; exit 2 ;; esac
-for it in $ITEMS; do case $it in s1g2|s2g2|s2g4|s3g2|s3g3|s4) ;; *) echo "unknown item $it" >&2; exit 2 ;; esac; done
+SEEN=
+for it in $ITEMS; do
+  case $it in s4|s3g2|s1g2|s2rec|s3g3) ;; *) echo "unknown item $it" >&2; exit 2 ;; esac
+  case " $SEEN " in *" $it "*) echo "item $it twice" >&2; exit 2 ;; esac; SEEN="$SEEN $it"
+done
 has() { case " $ITEMS " in *" $1 "*) return 0 ;; esac; return 1; }
-if has s2g4 || has s3g3; then has s2g2 || [ -n "$B" ] || { echo "set B: s2g2 is not in ITEMS" >&2; exit 2; }; fi
-if has s3g3; then has s2g4 || [ -n "$ARENA_PATH" ] || { echo "set ARENA_PATH: s2g4 is not in ITEMS" >&2; exit 2; }; fi
+if has s4; then set -- $ITEMS; [ "$1" = s4 ] || { echo "s4 must be the first item (it is never dropped)" >&2; exit 2; }; fi
 if [ "$STUB" = 1 ]; then
   GAMES=16; CELL="--games 64 --chunk 8"; H5_GAMES=8; H5_ENV="LOAD_GAMES=56 LOAD_CHUNK=8 SETTLE_S=20"
 else
@@ -90,8 +94,9 @@ else
 fi
 ARENA="--model-a $MODEL_A --model-b $MODEL_B --engine mcts --games $GAMES --seed 0"
 # upper estimates in minutes (day runs under heavy load: lockstep B 8 34 min; see §11)
-EST_EAGER=40; EST_FROZEN=30; EST_LOCK=45; EST_SEQ8=30; EST_CELL=60; EST_H5=70
-[ "$STUB" = 1 ] && { EST_EAGER=5; EST_FROZEN=5; EST_LOCK=5; EST_SEQ8=5; EST_CELL=10; EST_H5=10; }
+EST_MICRO=10; EST_EAGER=40; EST_FROZEN=30; EST_LOCK=45; EST_SEQ8=30; EST_CELL=60; EST_H5=70
+[ "$STUB" = 1 ] && { EST_MICRO=10; EST_EAGER=5; EST_FROZEN=5; EST_LOCK=5; EST_SEQ8=5; EST_CELL=10; EST_H5=10; }
+CM=$(( (COOL_S + 59) / 60 ))  # one cool-down in whole minutes, for the gate budgets
 
 exec 3>&2
 log() { echo "[$(date '+%F %T')] $*"; }
@@ -132,7 +137,7 @@ mkdir -p "$OUT" || { CODE=1; exit; }
 exec >> "$LOG" 2>&1 || { CODE=1; exit; }
 caffeinate -i -w $$ &
 cd "$NEW" || fail_preflight "no checkout $NEW"
-log "launch: ITEM_END $ITEM_END_AT ($ITEM_END), DRIVER_END $DRIVER_END_AT ($DRIVER_END); ITEMS '$ITEMS'; TAG $TAG; STUB=$STUB COOL_S=$COOL_S DRY=$DRY B=${B:-auto} ARENA_PATH=${ARENA_PATH:-auto} CPU_FREEZE=$CPU_FREEZE"
+log "launch: ITEM_END $ITEM_END_AT ($ITEM_END), DRIVER_END $DRIVER_END_AT ($DRIVER_END); ITEMS '$ITEMS'; TAG $TAG; STUB=$STUB COOL_S=$COOL_S DRY=$DRY CPU_FREEZE=$CPU_FREEZE"
 log "OUT $OUT; RES $RES"
 snapshot() { git status --porcelain --untracked-files=all | grep -v "^?? $RES_REL/" ; git diff HEAD | shasum; }
 if [ -n "$(git status --porcelain --untracked-files=all)" ]; then
@@ -161,6 +166,11 @@ for f in "$RES"/*_"$TAG"[._]* "$RES/overnight_$TAG.log"; do  # tonight's names m
 done
 [ $((ITEM_END - $(date +%s))) -ge "$MIN_LEAD_S" ] || fail_preflight "ITEM_END - now < $MIN_LEAD_S s; the user decides"
 [ $((ITEM_END - $(date +%s))) -le "$MAX_LEAD_S" ] || fail_preflight "ITEM_END - now > $MAX_LEAD_S s: wrong date in ITEM_END_AT?"
+if has s4; then  # s4 is never dropped: micro + its three arms must fit now
+  need_min=$(( EST_MICRO + CM + 3 * (EST_H5 + CM) ))
+  [ $(( $(date +%s) + COOL_S + need_min * 60 + TEARDOWN_S )) -le "$ITEM_END" ] \
+    || fail_preflight "micro + s4 need $need_min min + teardown before ITEM_END"
+fi
 for t in summarize_arena.py compare_parts.py pgroup.py; do  # the decision and kill tools work
   $PY "$HERE/$t" --test > /dev/null 2>&1 || fail_preflight "$t --test failed"
 done
@@ -188,11 +198,7 @@ gate() {  # gate <name> <total upper est. min, all arms + cool-downs>: 0 = run i
   fits "$2" && return 0
   status "$1 SKIPPED (budget): its arms need $2 min + teardown before ITEM_END"; return 1
 }
-need() {  # need <gate> <value> <what>: 0 = present, 1 = gate skipped (later gates still try)
-  [ -n "$2" ] && return 0
-  status "$1 SKIPPED: no $3"; return 1
-}
-files_of() { ls "$RES/arena_$1".* "$RES/6d_$1".* "$RES/6d_h5_$1".* 2>/dev/null; }
+files_of() { ls "$RES/arena_$1".* "$RES/6d_$1".* "$RES/6d_h5_$1".* "$RES/$1"_* 2>/dev/null; }
 quarantine() {  # a failed item is not evidence: its RES files move to $OUT/failed_<name>/
   status "$name FAILED ($1): queue stops"
   mkdir -p "$OUT/failed_$name" && for f in $(files_of "$name"); do mv "$f" "$OUT/failed_$name/"; done
@@ -202,6 +208,14 @@ quarantine() {  # a failed item is not evidence: its RES files move to $OUT/fail
 }
 validate() {  # validate <kind> <name> <snapshot>: the item's evidence names its source and is complete
   case $1 in
+    micro) $PY -c "
+import json, sys
+g = json.load(open(sys.argv[1] + '_freeze.json'))
+for arm in ('single', 'concurrent1', 'concurrent8'):
+    t = open(sys.argv[1] + '_' + arm + '.log').read()
+    assert '# exit 0' in t and sys.argv[2] in t.splitlines()[0], arm
+print('  step 1 gate 1: frozen %.2fx vs eager, max abs diff %.1e / %.1e, passed %s; %s' % (g['speedup_frozen_vs_eager'], g['policy_max_abs_diff'], g['value_max_abs_diff'], g['passed'], g['power'].strip()))
+" "$RES/$2" "$(cat "$3/.source_rev")" ;;
     arena) $PY -c "
 import json, sys
 s = json.load(open(sys.argv[1] + '.summary.json'))
@@ -282,65 +296,21 @@ verdict_rc() {  # verdict_rc <what> <rc>: 0-3 are verdicts; anything else is a t
 in_range() { $PY -c "import sys; sys.exit(0 if float(sys.argv[2]) <= float(sys.argv[1]) < float(sys.argv[3]) else 1)" "$@"; }
 SA="$PY $HERE/summarize_arena.py"
 
-CM=$(( (COOL_S + 59) / 60 ))  # one cool-down in whole minutes, for the gate budgets
-
-if has s1g2 && gate s1g2 $(( 2 * (EST_EAGER + EST_FROZEN) + 4 * CM )); then
-  arena "s1g2_eager_1_$TAG" "$CAND" $EST_EAGER --device cpu --workers 5 --cpu-freeze off; after $? && exit
-  arena "s1g2_frozen_1_$TAG" "$CAND" $EST_FROZEN --device cpu --workers 5 --cpu-freeze on; after $? && exit
-  arena "s1g2_frozen_2_$TAG" "$CAND" $EST_FROZEN --device cpu --workers 5 --cpu-freeze on; after $? && exit
-  arena "s1g2_eager_2_$TAG" "$CAND" $EST_EAGER --device cpu --workers 5 --cpu-freeze off; after $? && exit
-  if have "$RES"/arena_s1g2_eager_1_$TAG.summary.json "$RES"/arena_s1g2_frozen_1_$TAG.summary.json \
-      "$RES"/arena_s1g2_frozen_2_$TAG.summary.json "$RES"/arena_s1g2_eager_2_$TAG.summary.json; then
-    $SA ratio "$RES" "s1g2_eager_1_$TAG,s1g2_eager_2_$TAG" "s1g2_frozen_1_$TAG,s1g2_frozen_2_$TAG" 1.3; rrc=$?
-    $SA elo_band "$RES" "s1g2_eager_1_$TAG" "s1g2_frozen_1_$TAG"; erc=$?
-    verdict_rc "s1g2 ratio" $rrc; verdict_rc "s1g2 elo_band" $erc
-    # frozen only on a clean pass (§5 step 1 gate 2: clean samples); exit 3 = pass, not clean
-    if [ $rrc -eq 0 ] && [ $erc -eq 0 ]; then CPU_FREEZE=on; else CPU_FREEZE=off; fi
-    log "s1g2 ratio exit $rrc (0 pass clean, 3 pass not clean, 1 fail, 2 not comparable), elo_band exit $erc -> sequential CPU arms --cpu-freeze $CPU_FREEZE"
-  else
-    log "s1g2 incomplete: sequential CPU arms keep --cpu-freeze $CPU_FREEZE (env)"
+item_s4() {
+  gate s4 $(( 3 * (EST_H5 + CM) )) || return 0  # three arms reserved; the pre-flight checked them
+  h5 "s4_alone_$TAG" alone; after $? && exit
+  h5 "s4_loaded_$TAG" selfplay; after $? && exit
+  if have "$RES/6d_h5_s4_alone_$TAG.meta.json" "$RES/6d_h5_s4_loaded_$TAG.meta.json"; then
+    R4=$(pos_ratio "s4_alone_$TAG" "s4_loaded_$TAG" 6d_h5) || { log "s4 pos_ratio FAILED"; R4=; bad; }
+    log "s4 loaded / alone seconds per position = ${R4:-?} (>= 1.3 -> forward-load arm)"  # = alone pos/s / loaded pos/s
+    if [ -n "$R4" ] && in_range "$R4" 1.3 1000000; then
+      h5 "s4_fwdload_$TAG" forward; after $? && exit
+    fi
   fi
-else
-  log "s1g2 not run: sequential CPU arms use --cpu-freeze $CPU_FREEZE (env)"
-fi
-SEQ="--device cpu --workers 8 --cpu-freeze $CPU_FREEZE"
+}
 
-if has s2g2 && gate s2g2 $(( 3 * (EST_LOCK + CM) )); then
-  for b in 8 16 32; do arena "s2g2_B${b}_$TAG" "$CAND" $EST_LOCK --device mps --workers 8 --lockstep on --lockstep-games $b; after $? && exit; done
-  if have "$RES"/arena_s2g2_B8_$TAG.summary.json "$RES"/arena_s2g2_B16_$TAG.summary.json \
-      "$RES"/arena_s2g2_B32_$TAG.summary.json; then
-    PICK=$($SA pick_b "$RES" "s2g2_B8_$TAG" "s2g2_B16_$TAG" "s2g2_B32_$TAG"); prc=$?
-    [ $prc -le 1 ] || { STOP="pick_b TOOL ERROR (exit $prc)"; CODE=1; exit; }
-    echo "$PICK"; line=$(echo "$PICK" | tail -1)
-    case $line in *INVALID*) STOP="pick_b: $line"; CODE=1; exit ;; esac
-    B=$(echo "$line" | sed -n 's/^B=\([0-9]*\) .*/\1/p')
-    [ -n "$B" ] || { STOP="cannot parse pick_b output: $line"; CODE=1; exit; }
-    log "B $B from pick_b (exit $prc; 1 = PROVISIONAL, a run not clean)"
-  else
-    log "s2g2 incomplete: B stays '${B:-}'"
-  fi
-fi
-
-if has s2g4 && need s2g4 "$B" "B (s2g2 did not finish and B is not set)" \
-    && gate s2g4 $(( 2 * (EST_SEQ8 + EST_LOCK) + 4 * CM )); then
-  arena "s2g4_seq_1_$TAG" "$CAND" $EST_SEQ8 $SEQ; after $? && exit
-  arena "s2g4_lock_1_$TAG" "$CAND" $EST_LOCK --device mps --workers 8 --lockstep on --lockstep-games "$B"; after $? && exit
-  arena "s2g4_lock_2_$TAG" "$CAND" $EST_LOCK --device mps --workers 8 --lockstep on --lockstep-games "$B"; after $? && exit
-  arena "s2g4_seq_2_$TAG" "$CAND" $EST_SEQ8 $SEQ; after $? && exit
-  if have "$RES"/arena_s2g4_seq_1_$TAG.summary.json "$RES"/arena_s2g4_lock_1_$TAG.summary.json \
-      "$RES"/arena_s2g4_lock_2_$TAG.summary.json "$RES"/arena_s2g4_seq_2_$TAG.summary.json; then
-    $SA ratio "$RES" "s2g4_seq_1_$TAG,s2g4_seq_2_$TAG" "s2g4_lock_1_$TAG,s2g4_lock_2_$TAG" 1.5; rrc=$?
-    $SA elo_band "$RES" "s2g4_seq_1_$TAG" "s2g4_lock_1_$TAG"; erc=$?
-    verdict_rc "s2g4 ratio" $rrc; verdict_rc "s2g4 elo_band" $erc
-    # lockstep only on a clean pass: a ratio from contaminated samples (exit 3) is rerun, not used
-    if [ $rrc -eq 0 ] && [ $erc -eq 0 ]; then ARENA_PATH=lockstep; else ARENA_PATH=sequential; fi
-    log "s2g4 ratio exit $rrc, elo_band exit $erc -> arena path $ARENA_PATH"
-  else
-    log "s2g4 incomplete: arena path stays '${ARENA_PATH:-}'"
-  fi
-fi
-
-if has s3g2 && gate s3g2 $(( 2 * (EST_CELL + CM) )); then
+item_s3g2() {
+  gate s3g2 $(( 2 * (EST_CELL + CM) )) || return 0
   cell "s3g2_base_$TAG" "$BASE"; after $? && exit
   cell "s3g2_cand_$TAG" "$CAND"; after $? && exit
   R3=
@@ -356,31 +326,48 @@ if has s3g2 && gate s3g2 $(( 2 * (EST_CELL + CM) )); then
       log "s3g2r pos/s cand / base = ${R3R:-?}"
     fi
   fi
-fi
+}
 
-if has s3g3 && need s3g3 "$ARENA_PATH" "arena path (s2g4 did not finish and ARENA_PATH is not set)"; then
-  if [ "$ARENA_PATH" = lockstep ]; then
-    P="--device mps --workers 8 --lockstep on --lockstep-games $B"; e=$EST_LOCK
-    ok=0; need s3g3 "$B" "B for the lockstep path" && ok=1
+S1G2_DONE=0
+item_s1g2() {
+  S1G2_DONE=1
+  if ! gate s1g2 $(( 2 * (EST_EAGER + EST_FROZEN) + 4 * CM )); then
+    log "s1g2 not run: sequential CPU arms use --cpu-freeze $CPU_FREEZE (env)"; return 0
+  fi
+  arena "s1g2_eager_1_$TAG" "$CAND" $EST_EAGER --device cpu --workers 5 --cpu-freeze off; after $? && exit
+  arena "s1g2_frozen_1_$TAG" "$CAND" $EST_FROZEN --device cpu --workers 5 --cpu-freeze on; after $? && exit
+  arena "s1g2_frozen_2_$TAG" "$CAND" $EST_FROZEN --device cpu --workers 5 --cpu-freeze on; after $? && exit
+  arena "s1g2_eager_2_$TAG" "$CAND" $EST_EAGER --device cpu --workers 5 --cpu-freeze off; after $? && exit
+  if have "$RES"/arena_s1g2_eager_1_$TAG.summary.json "$RES"/arena_s1g2_frozen_1_$TAG.summary.json \
+      "$RES"/arena_s1g2_frozen_2_$TAG.summary.json "$RES"/arena_s1g2_eager_2_$TAG.summary.json; then
+    $SA ratio "$RES" "s1g2_eager_1_$TAG,s1g2_eager_2_$TAG" "s1g2_frozen_1_$TAG,s1g2_frozen_2_$TAG" 1.3; rrc=$?
+    $SA elo_band "$RES" "s1g2_eager_1_$TAG" "s1g2_frozen_1_$TAG"; erc=$?
+    verdict_rc "s1g2 ratio" $rrc; verdict_rc "s1g2 elo_band" $erc
+    # frozen only on a clean pass (§5 step 1 gate 2: clean samples); exit 3 = pass, not clean
+    if [ $rrc -eq 0 ] && [ $erc -eq 0 ]; then CPU_FREEZE=on; else CPU_FREEZE=off; fi
+    log "s1g2 ratio exit $rrc (0 pass clean, 3 pass not clean, 1 fail, 2 not comparable), elo_band exit $erc -> sequential CPU arms --cpu-freeze $CPU_FREEZE"
   else
-    P=$SEQ; e=$EST_SEQ8; ok=1
+    log "s1g2 incomplete: sequential CPU arms keep --cpu-freeze $CPU_FREEZE (env)"
   fi
-  if [ $ok = 1 ] && gate s3g3 $(( 2 * (e + CM) )); then
-    arena "s3g3_base_$TAG" "$BASE" $e $P; after $? && exit
-    arena "s3g3_cand_$TAG" "$CAND" $e $P; after $? && exit
-    have "$RES/arena_s3g3_base_$TAG.summary.json" "$RES/arena_s3g3_cand_$TAG.summary.json" && $SA table "$RES" "s3g3_base_$TAG" "s3g3_cand_$TAG"
-  fi
-fi
+}
 
-if has s4 && gate s4 $(( 2 * (EST_H5 + CM) )); then
-  h5 "s4_alone_$TAG" alone; after $? && exit
-  h5 "s4_loaded_$TAG" selfplay; after $? && exit
-  if have "$RES/6d_h5_s4_alone_$TAG.meta.json" "$RES/6d_h5_s4_loaded_$TAG.meta.json"; then
-    R4=$(pos_ratio "s4_alone_$TAG" "s4_loaded_$TAG" 6d_h5) || { log "s4 pos_ratio FAILED"; R4=; bad; }
-    log "s4 loaded / alone seconds per position = ${R4:-?} (>= 1.3 -> forward-load arm)"  # = alone pos/s / loaded pos/s
-    if [ -n "$R4" ] && in_range "$R4" 1.3 1000000 && gate s4_fwdload $(( EST_H5 + CM )); then
-      h5 "s4_fwdload_$TAG" forward; after $? && exit
-    fi
-  fi
-fi
+item_s2rec() {
+  gate s2rec $(( EST_LOCK + CM )) || return 0
+  arena "s2rec_B64_$TAG" "$CAND" $EST_LOCK --device mps --workers 8 --lockstep on --lockstep-games 64; after $? && exit
+  have "$RES/arena_s2rec_B64_$TAG.summary.json" && $SA table "$RES" "s2rec_B64_$TAG"
+}
+
+item_s3g3() {
+  [ $S1G2_DONE = 1 ] || log "s3g3 before or without s1g2: --cpu-freeze $CPU_FREEZE (env)"
+  SEQ="--device cpu --workers 8 --cpu-freeze $CPU_FREEZE"
+  gate s3g3 $(( 2 * (EST_SEQ8 + CM) )) || return 0
+  arena "s3g3_base_$TAG" "$BASE" $EST_SEQ8 $SEQ; after $? && exit
+  arena "s3g3_cand_$TAG" "$CAND" $EST_SEQ8 $SEQ; after $? && exit
+  have "$RES/arena_s3g3_base_$TAG.summary.json" "$RES/arena_s3g3_cand_$TAG.summary.json" && $SA table "$RES" "s3g3_base_$TAG" "s3g3_cand_$TAG"
+}
+
+# micro first (pre-flight measurement on AC; a failure stops the night), then ITEMS in order
+run_item micro "micro_$TAG" "$CAND" "$EST_MICRO" -- sh "$CAND/bench/batched_mcts/run_micro.sh" "$CAND" "$MODEL_A" "$RES" "$TAG"
+after $? && exit
+for it in $ITEMS; do "item_$it"; done
 exit 0  # CODE (set by after / quarantine / bad) decides the final status in teardown

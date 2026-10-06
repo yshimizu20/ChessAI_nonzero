@@ -496,11 +496,12 @@ def main():
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--device", default="cpu", choices=["cpu", "mps", "cuda"],
                         help="cpu is fastest for this small model")
-    parser.add_argument("--cpu-freeze", default="on", choices=["on", "off"],
-                        help="--device cpu: play with frozen channels_last nets "
+    parser.add_argument("--cpu-freeze", default="off", choices=["on", "off"],
+                        help="--device cpu: on = play with frozen channels_last nets "
                              "(play.freeze_for_cpu, ~2.3x faster forwards, rounding "
-                             "differs from eager by ~1e-5 at batch 1); off = the "
-                             "eager nets")
+                             "differs from eager by ~1e-5 at batch 1); off (default "
+                             "until the arena gate, tasks/todo_cpu_analysis.md §5 "
+                             "step 1 gate 2, passes) = the eager nets")
     parser.add_argument("--workers", type=int, default=1,
                         help="parallel processes; only worth it for many games")
     parser.add_argument("--lockstep", default="off", choices=["on", "off"],
