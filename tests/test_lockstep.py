@@ -768,7 +768,8 @@ def test_cli_lockstep_flags_reach_the_job(model_path, tmp_path, monkeypatch):
     cfgs.clear()
     out = tmp_path / "default"
     assert selfplay_gen.main(_argv(model_path, out)) == 0
-    assert all(c["lockstep"] is False and c["lockstep_games"] == 64 for c in cfgs)
+    default_b = selfplay_gen.parse_args(_argv(model_path, out)).lockstep_games
+    assert all(c["lockstep"] is False and c["lockstep_games"] == default_b for c in cfgs)
 
 
 def test_cli_lockstep_on_cpu_with_real_batches_runs(model_path, tmp_path):
