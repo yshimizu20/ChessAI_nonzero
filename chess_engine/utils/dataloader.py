@@ -7,14 +7,6 @@ from chess_engine.utils.state import createData
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-# Frozen at import: run.py sets CHESS_RUN before importing anything here, and
-# freezing means a later change to the variable cannot send this module's writes
-# to a different run than the one its loaders are reading for. supervised_learning
-# imports this name rather than resolving its own, so the two cannot disagree.
-# An unknown name raises here rather than falling back to the default run: with a
-# misconfigured environment, failing every entry point is the safe outcome.
-RUN_NAME = run_config.resolve_run_name()
-
 # Safety cap on games consumed by a single refill. Reads normally stop as soon as
 # the requested position count is met, so this only bounds the work done when
 # positions are scarce (e.g. a long run of games dropped for unencodable moves).
@@ -109,14 +101,23 @@ class DataLoader:
 
 
 class DataLoaderCluster:
-    def __init__(self, training_mode=True):
+    def __init__(self, run_name, training_mode=True):
+        # The run is a required argument, fixed for the cluster's lifetime. Every
+        # path this cluster writes (cursor, training state, EOF marker) derives
+        # from self.run_name, so a later change to CHESS_RUN cannot send its
+        # writes to a different run than the one its loaders are reading for.
+        # None is refused rather than read from CHESS_RUN: the entry point must
+        # name the run. An unknown name raises rather than falling back.
+        if run_name is None:
+            raise ValueError("DataLoaderCluster needs an explicit run_name")
+        self.run_name = run_config.resolve_run_name(run_name)
         # training_mode controls whether legal masks are generated
         # True = skip legal mask generation (faster)
         # False = generate legal masks for illegal move masking during training
         self.training_mode = training_mode
         # Every run reads the same corpus in the same order; a run differs only
         # in which games it keeps (run_config.RUNS) and which directory it writes.
-        min_tc = run_config.min_tc_seconds(RUN_NAME)
+        min_tc = run_config.min_tc_seconds(self.run_name)
         self.loaders = [
             DataLoader(
                 f"data/training/lichess_elite_{yr}-{mo:02d}.pgn",
@@ -130,7 +131,7 @@ class DataLoaderCluster:
         # Create checkpoint directory if it doesn't exist. Resolves to
         # runs/<run>/checkpoint; CHESS_CHECKPOINT_DIR overrides it so run.py can
         # redirect an --err-checkpoint resume at runs/<run>/error_checkpoint.
-        checkpoint_dir = run_config.checkpoint_dir(RUN_NAME)
+        checkpoint_dir = run_config.checkpoint_dir(self.run_name)
         os.makedirs(checkpoint_dir, exist_ok=True)
         self.checkpoint_file = os.path.join(checkpoint_dir, "pgn_checkpoint.log")
         self.idx, self.training_checkpoint = self._load_checkpoint()
@@ -271,7 +272,7 @@ class DataLoaderCluster:
             # cluster knows the wrapped file belongs to a training run. A bare
             # DataLoader (tests) or a TestLoader (validation) reaching EOF must
             # not append to the run's log.
-            with open(run_config.log_path("log_training.txt", RUN_NAME), "a") as tfp:
+            with open(run_config.log_path("log_training.txt", self.run_name), "a") as tfp:
                 tfp.write(f"reached end of {loader.filename}\n")
             # File exhausted: advance to the next file for the next read.
             # (loader has already reopened its own file to the top.)

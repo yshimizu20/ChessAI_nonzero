@@ -143,6 +143,7 @@ from chess_engine.utils.dataloader import DataLoader
 
 def _cluster_writing_to(directory, pgn_path):
     cluster = DataLoaderCluster.__new__(DataLoaderCluster)
+    cluster.run_name = "default"
     cluster.training_mode = True
     cluster.loaders = [DataLoader(str(pgn_path), training_mode=True)]
     cluster.idx = 0
@@ -204,25 +205,30 @@ def test_save_checkpoint_creates_a_missing_target_dir(tmp_path):
     assert (target / "pgn_checkpoint.log").exists()
 
 
-def test_model_save_path_is_not_hardcoded():
+def test_model_save_follows_the_cursor_into_the_error_checkpoint(tiny_corpus, monkeypatch):
     """
-    H6, train-loop half: the periodic model save must use the resolved directory.
-
-    Asserted against the source because importing supervised_learning builds a
-    DataLoaderCluster and a TestLoader, both of which need data/ that CI lacks.
+    H6, train-loop half: under --err-checkpoint the periodic model save must land
+    beside the cursor and optimizer state in error_checkpoint/, not in
+    checkpoint/. Otherwise a later plain run pairs new weights with a stale
+    optimizer. One real training step, saving at its end.
     """
-    src = (Path(__file__).parent.parent / "chess_engine" / "supervised_learning.py").read_text()
+    from chess_engine import supervised_learning as sl
+    from chess_engine.utils import run_config
+    from tests.conftest import close_training_data
 
-    assert 'f"checkpoint/saved_models/model_' not in src, \
-        "periodic model save is hardcoded to checkpoint/ again"
-    assert "saved_models_dir" in src, "resolved model-save directory is missing"
-    assert "os.path.join(saved_models_dir" in src, \
-        "model save does not join the resolved directory"
+    monkeypatch.setenv(run_config.ERR_CHECKPOINT_ENV, "1")
+    monkeypatch.setattr(sl, "batch_size", 8)
+    monkeypatch.setattr(sl, "SAVE_EVERY_STEPS", 1)
+    data = sl.build_data("default")
+    try:
+        sl.train(data, start_step=0, end_step=1, device=torch.device("cpu"))
+    finally:
+        close_training_data(data)
 
-    # The assertions above only pin the variable name and the join, so assigning
-    # saved_models_dir = "checkpoint/saved_models" would reintroduce the bug and
-    # still pass. Pin the derivation itself, and the absence of the literal.
-    assert "os.path.dirname(cluster.checkpoint_file)" in src, \
-        "saved_models_dir is no longer derived from the cluster's checkpoint file"
-    for literal in ('"checkpoint/saved_models"', "'checkpoint/saved_models'"):
-        assert literal not in src, f"model-save directory hardcoded as {literal}"
+    err = tiny_corpus / "runs" / "default" / "error_checkpoint"
+    assert data.saved_models_dir == os.path.join("runs", "default", "error_checkpoint", "saved_models")
+    assert (err / "saved_models" / "model_1.pth").exists()
+    assert {"pgn_checkpoint.log", "optimizer.pth", "scheduler.pth"} <= set(os.listdir(err))
+    for stray in (tiny_corpus / "runs" / "default" / "checkpoint", tiny_corpus / "checkpoint",
+                  tiny_corpus / "saved_models"):
+        assert not stray.exists(), f"model save leaked into {stray}"

@@ -36,6 +36,38 @@ def isolate_run_logs(request, tmp_path, monkeypatch):
     monkeypatch.setattr(run_config, "log_path", _tmp_log_path)
 
 
+TINY_GAME = (
+    '[Result "1-0"]\n[TimeControl "600+0"]\n\n'
+    "1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 4. Ba4 Nf6 1-0\n\n"
+)
+
+
+@pytest.fixture
+def tiny_corpus(tmp_path, monkeypatch):
+    """A cwd laid out like the repo root, with a few games instead of the corpus.
+
+    chdir's into tmp_path and writes data/training and data/validation PGNs at
+    the paths the trainer reads, so build_data and run.main can run for real.
+    Every relative write (runs/, checkpoint/) lands under tmp_path, never in the
+    repo. The games carry a 600+0 clock, so both runs (default, and 10m with its
+    300s floor) keep all of them.
+    """
+    monkeypatch.chdir(tmp_path)
+    training = tmp_path / "data" / "training"
+    validation = tmp_path / "data" / "validation"
+    training.mkdir(parents=True)
+    validation.mkdir(parents=True)
+    (training / "lichess_elite_2020-01.pgn").write_text(TINY_GAME * 4)
+    (validation / "lichess_elite_2020-06.pgn").write_text(TINY_GAME * 2)
+    return tmp_path
+
+
+def close_training_data(data):
+    """Close the PGN handles a build_data() result holds open."""
+    for loader in data.cluster.loaders:
+        loader.fp.close()
+
+
 @pytest.fixture(params=[0.99, 0.95, 1.0])
 def gamma_values(request):
     """Parameterized fixture with different gamma values for testing."""
