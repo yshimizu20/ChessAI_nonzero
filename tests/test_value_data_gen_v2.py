@@ -128,11 +128,25 @@ class TestDefaultsMatchV1:
         assert torch.equal(got[2], want[2])   # same torch RNG draws
 
     def test_the_compared_seeds_are_not_all_vacuous(self, model):
-        """Guard against the class above degenerating into None == None."""
-        samples = [_play(v2, s, model, u_max=10)[0] for s in self.SEEDS]
-        kept = [s for s in samples if s is not None]
-        assert len(kept) >= 4, f"only {len(kept)}/{len(self.SEEDS)} seeds kept"
-        assert {z for _, z in kept} != {0.0}, "every compared seed was a draw"
+        """Guard against the class above degenerating into None == None.
+
+        Which seeds keep a sample depends on the float stream of the random
+        net (it differs between macOS arm64 and Linux x86_64), so SEEDS alone
+        can be mostly discards. Past SEEDS this test compares v1 and v2 itself,
+        seed by seed, until at least 4 kept samples, one of them decisive, have
+        been compared.
+        """
+        kept, seed = [], 0
+        while len(kept) < 4 or {z for _, z in kept} == {0.0}:
+            assert seed < 64, f"64 seeds gave only {len(kept)} kept: {kept}"
+            got = _play(v2, seed, model, u_max=10)
+            if seed not in self.SEEDS:  # SEEDS are compared by the test above
+                want = _play(v1, seed, model, u_max=10)
+                assert got[0] == want[0] and got[1] == want[1]
+                assert torch.equal(got[2], want[2])
+            if got[0] is not None:
+                kept.append(got[0])
+            seed += 1
 
     def test_defaults_are_v1s_constants(self):
         import inspect
@@ -1128,8 +1142,17 @@ class TestOutputGuard:
         # A well-formed manifest with a wrong aggregate: the parent still gets
         # its own generator hash from it, and the worker recomputes the real
         # one and rejects the mismatch.
+        import functools
+        import multiprocessing
+        from concurrent.futures import ProcessPoolExecutor
+
         fake = dict(v2.source_manifest(), manifest_sha256="c" * 64)
         monkeypatch.setattr(v2, "source_manifest", lambda: fake)
+        # Under fork (the Linux default before Python 3.14) the worker would
+        # inherit the patch above and agree with the fake; spawn it as macOS
+        # does, so it imports the module fresh and computes the real manifest.
+        monkeypatch.setattr(v2, "ProcessPoolExecutor", functools.partial(
+            ProcessPoolExecutor, mp_context=multiprocessing.get_context("spawn")))
         with pytest.raises(BrokenProcessPool):
             v2.generate(4, run_name="default",
                         out_csv=str(tmp_path / "values.csv"),
