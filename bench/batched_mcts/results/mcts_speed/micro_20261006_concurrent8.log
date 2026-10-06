@@ -1,0 +1,12 @@
+# micro_cpu.py --concurrent 8, 84ee8a3, 2026-10-06 01:55:56, model sha 1ab412b3cbaed2ed
+# before: load averages: { 1.23 1.78 3.33 }; power:  -InternalBattery-0 (id=35979363)	42%; charging; 1:35 remaining present: true
+mps B=64 x8: calls 1606 wall/call 9.34 ms cpu/call 3.39 ms cpu-busy 36%
+mps B=64 x8: calls 1619 wall/call 9.27 ms cpu/call 3.40 ms cpu-busy 37%
+mps B=64 x8: calls 1612 wall/call 9.31 ms cpu/call 3.40 ms cpu-busy 36%
+mps B=64 x8: calls 1615 wall/call 9.29 ms cpu/call 3.41 ms cpu-busy 37%
+mps B=64 x8: calls 1620 wall/call 9.26 ms cpu/call 3.40 ms cpu-busy 37%
+mps B=64 x8: calls 1618 wall/call 9.27 ms cpu/call 3.39 ms cpu-busy 37%
+mps B=64 x8: calls 1598 wall/call 9.39 ms cpu/call 3.45 ms cpu-busy 37%
+mps B=64 x8: calls 1608 wall/call 9.33 ms cpu/call 3.41 ms cpu-busy 37%
+# exit 0
+# after: load averages: { 2.75 2.12 3.42 }

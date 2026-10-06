@@ -1,0 +1,246 @@
+[2026-10-06 01:54:55] launch: ITEM_END 2026-10-06 09:40 (1791294000), DRIVER_END 2026-10-06 09:50 (1791294600); ITEMS 's4 s3g2 s1g2 s2rec s3g3'; TAG 20261006; STUB=0 COOL_S=120 DRY=0 CPU_FREEZE=off
+[2026-10-06 01:54:55] OUT /Users/yukohshimizu/Desktop/mcts_speed_overnight_out; RES /Users/yukohshimizu/Desktop/ChessAI_nonzero_main-research-mcts-speed/bench/batched_mcts/results/mcts_speed
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|forward_load\\.py|micro_cpu\\.py|gate_freeze\\.py'
+[2026-10-06 01:55:29] HEAD 84ee8a3e061f255bc006d735a2e57098a5d03639; models 1ab412b3cbaed2ed / 8ab599c0fc96071c; cand 84ee8a3, base 84ee8a3-mcts@f6394fb; top processes:
+  PID  %CPU COMM
+32463  20.7 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+  605  19.4 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+32471  16.6 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+32472  16.5 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+32464  16.4 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+  563  11.1 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds
+ 1098  10.1 /System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter
+[2026-10-06 01:55:29] pre-flight passed
+[2026-10-06 01:55:29] ---- micro_20261006 (micro, 84ee8a3)
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|forward_load\\.py|micro_cpu\\.py|gate_freeze\\.py'
+[2026-10-06 01:55:29] ITEM micro_20261006 START (upper est. 10 min)
+{"gate": "step1_gate1_freeze", "us_per_position_median": {"eager": 688.3, "channels_last": 418.3, "frozen": 291.9}, "rounds_us": {"eager": [688.3, 683.2, 688.9, 687.8, 689.4], "channels_last": [418.3, 430.1, 416.3, 417.2, 419.0], "frozen": [291.9, 302.6, 291.9, 291.7, 294.7]}, "speedup_frozen_vs_eager": 2.358, "speedup_channels_last_vs_eager": 1.645, "policy_max_abs_diff": 1.3202428817749023e-05, "value_max_abs_diff": 2.7418136596679688e-06, "positions": 256, "thresholds": {"min_speedup": 1.5, "max_abs_diff": 0.0001}, "torch": "2.5.1", "loadavg": "{ 1.30 1.83 3.38 }", "power": "Now drawing from 'AC Power'", "passed": true}
+run_micro: gate_freeze exit 0 (0 pass, 1 fail)
+run_micro: micro_cpu single exit 0
+run_micro: micro_cpu concurrent1 exit 0
+run_micro: micro_cpu concurrent8 exit 0
+  step 1 gate 1: frozen 2.36x vs eager, max abs diff 1.3e-05 / 2.7e-06, passed True; Now drawing from 'AC Power'
+[2026-10-06 01:56:15] ITEM micro_20261006 OK
+[2026-10-06 01:56:15] ---- s4_alone_20261006 (h5, 84ee8a3)
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|forward_load\\.py|micro_cpu\\.py|gate_freeze\\.py'
+[2026-10-06 01:56:15] cool-down 120 s
+[2026-10-06 01:58:15] ITEM s4_alone_20261006 START (upper est. 70 min)
+run_h5: s4_alone_20261006: source 84ee8a3; load alone; --games 512; 2026-10-06T05:58:15Z
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|forward_load\\.py'
+run_h5: s4_alone_20261006: 39992 positions, 1418.5 s, 28.19 pos/s, 35.5 ms per position
+  6d_h5_s4_alone_20261006.meta.json: 39992 positions, 1418.5 s, 28.19 pos/s
+| run | positions | wall s | pos/s | mean plies | draw rate | capped | peak rss MB (meta) | sampler max rss MB (top 3) | mean batch | b<32 | b<8 | GPU util mean/max | load1 | sample coverage | flagged share | max consecutive | contaminated |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| h5_s4_alone_20261006 | 39992 | 1418.5 | 28.2 | 78.11 | 0.057 | 0 | 1131.8 | 1088, 2 | 49.3 | 24.0% | 15.8% | 18/60 | 1.4-7.2 | 99% | 22.0% | 39 | YES |
+
+h5_s4_alone_20261006 contamination: 22.0% of 282 samples with a foreign process > 100% CPU (max 39 in a row; top: mediaanalysisd x53, spotlightknowledged.updater x6, corespotlightd x4); GPU > 20% in a CPU run []
+[2026-10-06 02:21:55] ITEM s4_alone_20261006 OK
+[2026-10-06 02:21:55] ---- s4_loaded_20261006 (h5, 84ee8a3)
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|forward_load\\.py|micro_cpu\\.py|gate_freeze\\.py'
+[2026-10-06 02:21:55] cool-down 120 s
+[2026-10-06 02:23:55] ITEM s4_loaded_20261006 START (upper est. 70 min)
+run_h5: s4_loaded_20261006: source 84ee8a3; load selfplay; --games 512; 2026-10-06T06:23:55Z
+run_h5: s4_loaded_20261006: load is up: group 58133, 7 processes
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|forward_load\\.py'
+run_h5: s4_loaded_20261006: 39992 positions, 2064.4 s, 19.37 pos/s, 51.6 ms per position
+  6d_h5_s4_loaded_20261006.meta.json: 39992 positions, 2064.4 s, 19.37 pos/s
+| run | positions | wall s | pos/s | mean plies | draw rate | capped | peak rss MB (meta) | sampler max rss MB (top 3) | mean batch | b<32 | b<8 | GPU util mean/max | load1 | sample coverage | flagged share | max consecutive | contaminated |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| h5_s4_loaded_20261006 | 39992 | 2064.4 | 19.4 | 78.11 | 0.057 | 0 | 810.1 | 924, 869, 854 | 49.3 | 24.0% | 15.8% | 58/71 | 4.0-10.1 | 99% | 3.7% | 6 | no |
+
+h5_s4_loaded_20261006 flags (within tolerance): 3.7% of 407 samples with a foreign process > 100% CPU (max 6 in a row; top: corespotlightd x12, node x2, PerfPowerServices x1); GPU > 20% in a CPU run []
+[2026-10-06 02:59:23] ITEM s4_loaded_20261006 OK
+[2026-10-06 02:59:23] s4 loaded / alone seconds per position = 1.4553 (>= 1.3 -> forward-load arm)
+[2026-10-06 02:59:23] ---- s4_fwdload_20261006 (h5, 84ee8a3)
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|forward_load\\.py|micro_cpu\\.py|gate_freeze\\.py'
+[2026-10-06 02:59:23] cool-down 120 s
+[2026-10-06 03:01:23] ITEM s4_fwdload_20261006 START (upper est. 70 min)
+run_h5: s4_fwdload_20261006: source 84ee8a3; load forward; --games 512; 2026-10-06T07:01:23Z
+run_h5: s4_fwdload_20261006: load is up: group 91241, 7 processes
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|forward_load\\.py'
+run_h5: s4_fwdload_20261006: 39992 positions, 2333.9 s, 17.14 pos/s, 58.4 ms per position
+  6d_h5_s4_fwdload_20261006.meta.json: 39992 positions, 2333.9 s, 17.14 pos/s
+| run | positions | wall s | pos/s | mean plies | draw rate | capped | peak rss MB (meta) | sampler max rss MB (top 3) | mean batch | b<32 | b<8 | GPU util mean/max | load1 | sample coverage | flagged share | max consecutive | contaminated |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| h5_s4_fwdload_20261006 | 39992 | 2333.9 | 17.1 | 78.11 | 0.057 | 0 | 1151.5 | 1145, 209, 208 | 49.3 | 24.0% | 15.8% | 78/82 | 4.7-11.8 | 99% | 0.4% | 1 | no |
+
+h5_s4_fwdload_20261006 flags (within tolerance): 0.4% of 461 samples with a foreign process > 100% CPU (max 1 in a row; top: corespotlightd x2); GPU > 20% in a CPU run []
+[2026-10-06 03:41:19] ITEM s4_fwdload_20261006 OK
+[2026-10-06 03:41:19] ---- s3g2_base_20261006 (6d, 84ee8a3-mcts@f6394fb)
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|forward_load\\.py|micro_cpu\\.py|gate_freeze\\.py'
+[2026-10-06 03:41:20] cool-down 120 s
+[2026-10-06 03:43:20] ITEM s3g2_base_20261006 START (upper est. 60 min)
+run_6d: s3g2_base_20261006: 84ee8a3-mcts@f6394fb --games 4096 --chunk 512 --seed 11 --device mps --lockstep on --workers 8 --lockstep-games 64 (2026-10-06T07:43:20Z)
+done: 4090 games kept, 6 capped, 320440 positions, W-D-L 2984-205-901, mean plies 78.35, wall 2726s
+run_6d: s3g2_base_20261006: 320440 positions, 2726.2 s, 118 pos/s
+  6d_s3g2_base_20261006.meta.json: 320440 positions, 2726.2 s, 117.54 pos/s
+| run | positions | wall s | pos/s | mean plies | draw rate | capped | peak rss MB (meta) | sampler max rss MB (top 3) | mean batch | b<32 | b<8 | GPU util mean/max | load1 | sample coverage | flagged share | max consecutive | contaminated |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| s3g2_base_20261006 | 320440 | 2726.2 | 117.5 | 78.35 | 0.050 | 6 | 1072.0 | 1072, 1058, 1009 | 51.4 | 20.8% | 13.1% | 54/72 | 2.6-10.2 | 99% | 0.6% | 1 | no |
+
+s3g2_base_20261006 flags (within tolerance): 0.6% of 538 samples with a foreign process > 100% CPU (max 1 in a row; top: corespotlightd x3); GPU > 20% in a CPU run []
+[2026-10-06 04:28:47] ITEM s3g2_base_20261006 OK
+[2026-10-06 04:28:47] ---- s3g2_cand_20261006 (6d, 84ee8a3)
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|forward_load\\.py|micro_cpu\\.py|gate_freeze\\.py'
+[2026-10-06 04:28:48] cool-down 120 s
+[2026-10-06 04:30:48] ITEM s3g2_cand_20261006 START (upper est. 60 min)
+run_6d: s3g2_cand_20261006: 84ee8a3 --games 4096 --chunk 512 --seed 11 --device mps --lockstep on --workers 8 --lockstep-games 64 (2026-10-06T08:30:48Z)
+done: 4090 games kept, 6 capped, 320440 positions, W-D-L 2984-205-901, mean plies 78.35, wall 2088s
+run_6d: s3g2_cand_20261006: 320440 positions, 2087.9 s, 153 pos/s
+  6d_s3g2_cand_20261006.meta.json: 320440 positions, 2087.9 s, 153.47 pos/s
+| run | positions | wall s | pos/s | mean plies | draw rate | capped | peak rss MB (meta) | sampler max rss MB (top 3) | mean batch | b<32 | b<8 | GPU util mean/max | load1 | sample coverage | flagged share | max consecutive | contaminated |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| s3g2_cand_20261006 | 320440 | 2087.9 | 153.5 | 78.35 | 0.050 | 6 | 1028.5 | 1028, 938, 933 | 51.4 | 20.8% | 13.1% | 56/67 | 1.5-9.1 | 99% | 0.7% | 1 | no |
+
+s3g2_cand_20261006 flags (within tolerance): 0.7% of 412 samples with a foreign process > 100% CPU (max 1 in a row; top: corespotlightd x2, node x1); GPU > 20% in a CPU run []
+[2026-10-06 05:05:37] ITEM s3g2_cand_20261006 OK
+[2026-10-06 05:05:37] s3g2 pos/s cand / base = 1.3057 (pass >= 1.05; 1.02-1.05 -> reversed pair now)
+[2026-10-06 05:05:37] ---- s1g2_eager_1_20261006 (arena, 84ee8a3)
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|forward_load\\.py|micro_cpu\\.py|gate_freeze\\.py'
+[2026-10-06 05:05:37] cool-down 120 s
+[2026-10-06 05:07:38] ITEM s1g2_eager_1_20261006 START (upper est. 40 min)
+run_arena: s1g2_eager_1_20261006:  A score: 260.5/498 completed (214-191-93 W-L-D)
+run_arena: s1g2_eager_1_20261006:  Elo(A vs B): +16.1 +/- 14.1 (SE, completed games)
+run_arena: s1g2_eager_1_20261006:  avg length 109 plies | 991.9s total | 1.98s/game
+  arena_s1g2_eager_1_20261006: 1.984 s/game, W-L-D 214-191-93, Elo 16.06 +/- 14.05
+[2026-10-06 05:24:11] ITEM s1g2_eager_1_20261006 OK
+[2026-10-06 05:24:11] ---- s1g2_frozen_1_20261006 (arena, 84ee8a3)
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|forward_load\\.py|micro_cpu\\.py|gate_freeze\\.py'
+[2026-10-06 05:24:11] cool-down 120 s
+[2026-10-06 05:26:11] ITEM s1g2_frozen_1_20261006 START (upper est. 30 min)
+run_arena: s1g2_frozen_1_20261006:  A score: 260.5/498 completed (214-191-93 W-L-D)
+run_arena: s1g2_frozen_1_20261006:  Elo(A vs B): +16.1 +/- 14.1 (SE, completed games)
+run_arena: s1g2_frozen_1_20261006:  avg length 109 plies | 557.3s total | 1.11s/game
+  arena_s1g2_frozen_1_20261006: 1.115 s/game, W-L-D 214-191-93, Elo 16.06 +/- 14.05
+[2026-10-06 05:35:30] ITEM s1g2_frozen_1_20261006 OK
+[2026-10-06 05:35:30] ---- s1g2_frozen_2_20261006 (arena, 84ee8a3)
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|forward_load\\.py|micro_cpu\\.py|gate_freeze\\.py'
+[2026-10-06 05:35:30] cool-down 120 s
+[2026-10-06 05:37:30] ITEM s1g2_frozen_2_20261006 START (upper est. 30 min)
+run_arena: s1g2_frozen_2_20261006:  A score: 260.5/498 completed (214-191-93 W-L-D)
+run_arena: s1g2_frozen_2_20261006:  Elo(A vs B): +16.1 +/- 14.1 (SE, completed games)
+run_arena: s1g2_frozen_2_20261006:  avg length 109 plies | 558.7s total | 1.12s/game
+  arena_s1g2_frozen_2_20261006: 1.117 s/game, W-L-D 214-191-93, Elo 16.06 +/- 14.05
+[2026-10-06 05:46:50] ITEM s1g2_frozen_2_20261006 OK
+[2026-10-06 05:46:50] ---- s1g2_eager_2_20261006 (arena, 84ee8a3)
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|forward_load\\.py|micro_cpu\\.py|gate_freeze\\.py'
+[2026-10-06 05:46:50] cool-down 120 s
+[2026-10-06 05:48:51] ITEM s1g2_eager_2_20261006 START (upper est. 40 min)
+run_arena: s1g2_eager_2_20261006:  A score: 260.5/498 completed (214-191-93 W-L-D)
+run_arena: s1g2_eager_2_20261006:  Elo(A vs B): +16.1 +/- 14.1 (SE, completed games)
+run_arena: s1g2_eager_2_20261006:  avg length 109 plies | 999.5s total | 2.00s/game
+  arena_s1g2_eager_2_20261006: 1.999 s/game, W-L-D 214-191-93, Elo 16.06 +/- 14.05
+[2026-10-06 06:05:31] ITEM s1g2_eager_2_20261006 OK
+| run | rev | device | workers | B | freeze | s/game | W-L-D (unf) | Elo +/- SE | plies | mean batch | load1 min-max | GPU mean | flagged | verdict |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| s1g2_eager_1_20261006 | 84ee8a3 | cpu | 5 | - | off | 1.984 | 214-191-93 (2) | +16.1 +/- 14.1 | 109 | - | 1.8-6.5 | 0% | 0% / 0 | CONTAMINATED |
+| s1g2_eager_2_20261006 | 84ee8a3 | cpu | 5 | - | off | 1.999 | 214-191-93 (2) | +16.1 +/- 14.1 | 109 | - | 2.8-7.4 | 0% | 3% / 2 | clean |
+| s1g2_frozen_1_20261006 | 84ee8a3 | cpu | 5 | - | on | 1.115 | 214-191-93 (2) | +16.1 +/- 14.1 | 109 | - | 1.7-6.5 | 0% | 0% / 0 | clean |
+| s1g2_frozen_2_20261006 | 84ee8a3 | cpu | 5 | - | on | 1.117 | 214-191-93 (2) | +16.1 +/- 14.1 | 109 | - | 2.8-7.0 | 0% | 0% / 0 | clean |
+ratio=1.784 PASS (base s1g2_eager_1_20261006,s1g2_eager_2_20261006 / cand s1g2_frozen_1_20261006,s1g2_frozen_2_20261006, min 1.3) NOT CLEAN: s1g2_eager_1_20261006
+elo_band: s1g2_eager_1_20261006 +16.1 +/- 14.1, s1g2_frozen_1_20261006 +16.1 +/- 14.1: |dElo| 0.0 vs band 39.7 -> INSIDE
+[2026-10-06 06:05:31] s1g2 ratio exit 3 (0 pass clean, 3 pass not clean, 1 fail, 2 not comparable), elo_band exit 0 -> sequential CPU arms --cpu-freeze off
+[2026-10-06 06:05:31] ---- s2rec_B64_20261006 (arena, 84ee8a3)
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|forward_load\\.py|micro_cpu\\.py|gate_freeze\\.py'
+[2026-10-06 06:05:32] cool-down 120 s
+[2026-10-06 06:07:32] ITEM s2rec_B64_20261006 START (upper est. 45 min)
+run_arena: s2rec_B64_20261006:  A score: 260.5/498 completed (214-191-93 W-L-D)
+run_arena: s2rec_B64_20261006:  Elo(A vs B): +16.1 +/- 14.1 (SE, completed games)
+run_arena: s2rec_B64_20261006:  avg length 109 plies | 413.1s total | 0.83s/game
+run_arena: s2rec_B64_20261006:  lockstep: 313963 batched forwards, mean batch 15.7
+  arena_s2rec_B64_20261006: 0.826 s/game, W-L-D 214-191-93, Elo 16.06 +/- 14.05
+[2026-10-06 06:14:26] ITEM s2rec_B64_20261006 OK
+| run | rev | device | workers | B | freeze | s/game | W-L-D (unf) | Elo +/- SE | plies | mean batch | load1 min-max | GPU mean | flagged | verdict |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| s2rec_B64_20261006 | 84ee8a3 | mps | 8 | 64 | off | 0.826 | 214-191-93 (2) | +16.1 +/- 14.1 | 109 | 15.7 | 2.8-9.9 | 62% | 1% / 1 | clean |
+[2026-10-06 06:14:26] ---- s3g3_base_20261006 (arena, 84ee8a3-mcts@f6394fb)
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|forward_load\\.py|micro_cpu\\.py|gate_freeze\\.py'
+[2026-10-06 06:14:26] cool-down 120 s
+[2026-10-06 06:16:26] ITEM s3g3_base_20261006 START (upper est. 30 min)
+run_arena: s3g3_base_20261006:  A score: 260.5/498 completed (214-191-93 W-L-D)
+run_arena: s3g3_base_20261006:  Elo(A vs B): +16.1 +/- 14.1 (SE, completed games)
+run_arena: s3g3_base_20261006:  avg length 109 plies | 861.6s total | 1.72s/game
+  arena_s3g3_base_20261006: 1.723 s/game, W-L-D 214-191-93, Elo 16.06 +/- 14.05
+[2026-10-06 06:30:50] ITEM s3g3_base_20261006 OK
+[2026-10-06 06:30:50] ---- s3g3_cand_20261006 (arena, 84ee8a3)
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|forward_load\\.py|micro_cpu\\.py|gate_freeze\\.py'
+[2026-10-06 06:30:50] cool-down 120 s
+[2026-10-06 06:32:50] ITEM s3g3_cand_20261006 START (upper est. 30 min)
+run_arena: s3g3_cand_20261006:  A score: 260.5/498 completed (214-191-93 W-L-D)
+run_arena: s3g3_cand_20261006:  Elo(A vs B): +16.1 +/- 14.1 (SE, completed games)
+run_arena: s3g3_cand_20261006:  avg length 109 plies | 786.0s total | 1.57s/game
+  arena_s3g3_cand_20261006: 1.572 s/game, W-L-D 214-191-93, Elo 16.06 +/- 14.05
+[2026-10-06 06:45:57] ITEM s3g3_cand_20261006 OK
+| run | rev | device | workers | B | freeze | s/game | W-L-D (unf) | Elo +/- SE | plies | mean batch | load1 min-max | GPU mean | flagged | verdict |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| s3g3_base_20261006 | 84ee8a3-mcts@f6394fb | cpu | 8 | - | off | 1.723 | 214-191-93 (2) | +16.1 +/- 14.1 | 109 | - | 2.8-11.1 | 0% | 0% / 0 | clean |
+| s3g3_cand_20261006 | 84ee8a3 | cpu | 8 | - | off | 1.572 | 214-191-93 (2) | +16.1 +/- 14.1 | 109 | - | 2.7-9.9 | 0% | 1% / 1 | clean |
+[2026-10-06 06:45:57] teardown: start (queue finished)
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|forward_load\\.py|micro_cpu\\.py|gate_freeze\\.py'
+[2026-10-06 06:45:58] summary:
+  micro_20261006 START (upper est. 10 min)
+  micro_20261006 OK
+  s4_alone_20261006 START (upper est. 70 min)
+  s4_alone_20261006 OK
+  s4_loaded_20261006 START (upper est. 70 min)
+  s4_loaded_20261006 OK
+  s4_fwdload_20261006 START (upper est. 70 min)
+  s4_fwdload_20261006 OK
+  s3g2_base_20261006 START (upper est. 60 min)
+  s3g2_base_20261006 OK
+  s3g2_cand_20261006 START (upper est. 60 min)
+  s3g2_cand_20261006 OK
+  s1g2_eager_1_20261006 START (upper est. 40 min)
+  s1g2_eager_1_20261006 OK
+  s1g2_frozen_1_20261006 START (upper est. 30 min)
+  s1g2_frozen_1_20261006 OK
+  s1g2_frozen_2_20261006 START (upper est. 30 min)
+  s1g2_frozen_2_20261006 OK
+  s1g2_eager_2_20261006 START (upper est. 40 min)
+  s1g2_eager_2_20261006 OK
+  s2rec_B64_20261006 START (upper est. 45 min)
+  s2rec_B64_20261006 OK
+  s3g3_base_20261006 START (upper est. 30 min)
+  s3g3_base_20261006 OK
+  s3g3_cand_20261006 START (upper est. 30 min)
+  s3g3_cand_20261006 OK
+[2026-10-06 06:45:58] DONE: queue finished; exit 0; wall 291 min; 2026-10-06 06:45:58
