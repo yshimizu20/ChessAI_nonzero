@@ -39,6 +39,7 @@ import torch
 from play import load_model
 from chess_engine import rules
 from chess_engine.inference import select_policy_move, select_policy_topk_value_move
+from chess_engine.rl_policy import elo_from_counts
 from chess_engine.search import select_mcts_move
 from chess_engine.search.mcts import pick_move, run_search, subtree
 
@@ -190,15 +191,22 @@ _CFG = {}
 
 def _init_worker(path_a, path_b, device_str, max_plies, engine_a, engine_b,
                  temperature, open_plies, mcts_opts, value_path_a=None,
-                 value_path_b=None, mcts_opts_b=None):
+                 value_path_b=None, mcts_opts_b=None, cpu_freeze=False):
+    """Load this process's models into _CFG. cpu_freeze: on a CPU device,
+    play.load_model(inference=True) (frozen channels_last nets; other devices
+    ignore it)."""
     torch.set_num_threads(1)
     device = torch.device(device_str)
+
+    def load(path):
+        return load_model(path, device, inference=cpu_freeze)
+
     _CFG.update(
         device=device,
-        model_a=load_model(path_a, device),
-        model_b=load_model(path_b, device),
-        value_a=load_model(value_path_a, device) if value_path_a else None,
-        value_b=load_model(value_path_b, device) if value_path_b else None,
+        model_a=load(path_a),
+        model_b=load(path_b),
+        value_a=load(value_path_a) if value_path_a else None,
+        value_b=load(value_path_b) if value_path_b else None,
         max_plies=max_plies,
         engine_a=engine_a,
         engine_b=engine_b,
@@ -311,6 +319,10 @@ def main():
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--device", default="cpu", choices=["cpu", "mps", "cuda"],
                         help="cpu is fastest for this small model")
+    parser.add_argument("--cpu-freeze", default="on", choices=["on", "off"],
+                        help="--device cpu: play with frozen channels_last nets "
+                             "(play.freeze_for_cpu, ~2.3x faster forwards, rounding "
+                             "differs from eager by ~1e-5); off = the eager nets")
     parser.add_argument("--workers", type=int, default=1,
                         help="parallel processes; only worth it for many games")
     parser.add_argument("--results-json", default=None,
@@ -341,6 +353,7 @@ def main():
     mcts_opts_a = _opts(c_puct_a, rep_a, reuse_a)
     mcts_opts_b = _opts(c_puct_b, rep_b, reuse_b)
 
+    cpu_freeze = args.cpu_freeze == "on"
     jobs = build_jobs(args.games, args.seed)
     va = f"  value={args.value_model_a}" if args.value_model_a else ""
     vb = f"  value={args.value_model_b}" if args.value_model_b else ""
@@ -354,20 +367,22 @@ def main():
     reuse = f" | tree_reuse={reuse_a}" if reuse_a == reuse_b else ""
     print(f"Model A: {args.model_a}  (engine={engine_a}){va}{ca}{ra}{ta}")
     print(f"Model B: {args.model_b}  (engine={engine_b}){vb}{cb}{rb}{tb}")
-    print(f"{args.games} games | device={args.device} | workers={args.workers}{rep}{reuse}\n")
+    freeze = f" | cpu_freeze={args.cpu_freeze}" if args.device == "cpu" else ""
+    print(f"{args.games} games | device={args.device}{freeze} | "
+          f"workers={args.workers}{rep}{reuse}\n")
 
     t0 = time.time()
     if args.workers > 1:
         init_args = (args.model_a, args.model_b, args.device, args.max_plies,
                      engine_a, engine_b, args.temperature, args.open_plies, mcts_opts_a,
-                     args.value_model_a, args.value_model_b, mcts_opts_b)
+                     args.value_model_a, args.value_model_b, mcts_opts_b, cpu_freeze)
         with ProcessPoolExecutor(max_workers=args.workers,
                                  initializer=_init_worker, initargs=init_args) as ex:
             results = list(ex.map(_play_job, jobs))
     else:
         _init_worker(args.model_a, args.model_b, args.device, args.max_plies,
                      engine_a, engine_b, args.temperature, args.open_plies, mcts_opts_a,
-                     args.value_model_a, args.value_model_b, mcts_opts_b)
+                     args.value_model_a, args.value_model_b, mcts_opts_b, cpu_freeze)
         results = [_play_job(job) for job in jobs]
     dt = time.time() - t0
     if args.results_json:
@@ -390,6 +405,9 @@ def main():
     print(f"  unfinished: {tally['unfinished']:>3}  {bar(tally['unfinished'], n)}  (hit {args.max_plies}-ply cap)")
     if decisive:
         print(f"\n  A score: {a_points:.1f}/{decisive} completed ({tally['A']}-{tally['B']}-{tally['draw']} W-L-D)")
+        _, elo, se = elo_from_counts(tally["A"], tally["B"], tally["draw"])
+        if elo is not None:
+            print(f"  Elo(A vs B): {elo:+.1f} +/- {se:.1f} (SE, completed games)")
     print(f"  avg length {total_plies / n:.0f} plies | {dt:.1f}s total | {dt / n:.2f}s/game")
     print(f"  endings: {format_endings(results)}")
 
