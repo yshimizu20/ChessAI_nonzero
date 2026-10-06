@@ -27,8 +27,8 @@
 #         ratio >= 1.3 with clean samples (exit 0) and elo_band (eager_1 vs frozen_1) inside ->
 #         the later sequential CPU arms (s3g3) run --cpu-freeze on, else off (§5 step 1
 #         fallback); not run, incomplete or after s3g3 -> CPU_FREEZE (env, default off = the
-#         match.py default until s1g2 passes)
-#   s2rec step 2 record cell (§12: step 2 is decided by arithmetic, not by a gate): one lockstep
+#         eager nets; match.py itself defaults to on since the s1g2 pass)
+#   s2rec step 2 record cell (record only; §12 decides step 2 against a frozen sequential arm): one lockstep
 #         MPS arena, --workers 8 --lockstep-games 64 (report only)
 #   s3g3  step 3 gate 3: one sequential CPU arena --workers 8, base then cand (report only;
 #         --workers 8, not the 5 of tasks/run_arenas.sh)

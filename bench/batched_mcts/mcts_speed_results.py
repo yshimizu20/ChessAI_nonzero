@@ -151,8 +151,9 @@ print(f"s1g2: clean eager {[r['name'] for r in clean_base]} mean {eager_mean:.3f
 # the frozen one. The verdict (sequential stays) holds because step 1 made
 # sequential faster, not because of the stub's prediction.
 #
-# Convention: one run per arm, not the A B B A of §5. The gap to the gate is
-# large, so a repeat cannot change the verdict.
+# Convention: one run per arm, not the A B B A of §5, so the timing verdict
+# is provisional. To pass, a repeat would have to move the ratio from 1.064
+# to 1.5.
 
 # %%
 order = ["s3g3_cand_20261006", "s2seq_frozen_w8_20261006r", "s2rec_B64_20261006"]
@@ -234,17 +235,21 @@ print(f"s3g3: base {b3['s_per_game']:.3f}, cand {c3['s_per_game']:.3f} s/game; r
 
 # %% [markdown]
 # ## Step 4 (H5): is the extra time per position under load GPU queueing or CPU contention?
-# **GPU queueing.** One self-play worker takes 35.07 ms per position alone,
-# 51.62 ms beside 7 self-play workers (+47%), and 58.36 ms beside 7 processes
-# that only run B 64 forwards and no MCTS (+66%). The GPU-only load
-# reproduces all of the self-play-load slowdown and more. It also keeps the
-# GPU busier (mean GPU utilization printed below). So the extra time is GPU
-# queueing, not CPU contention. **Decision (§5 rule, >= 30%):** the next plan is
-# GPU-side: fewer and larger submissions, or one forward server for all workers.
+# **GPU queueing, by the §5 rule.** One self-play worker takes 35.07 ms per
+# position alone, 51.62 ms beside 7 self-play workers (+47%), and 58.36 ms
+# beside 7 processes that only run B 64 forwards and no MCTS (+66%). The
+# forward-only load uses less CPU than the self-play load and more GPU (both
+# printed below), yet it slows the worker more. So the slowdown follows the
+# GPU load, not the CPU load. §5 says: if the third arm matches the loaded
+# arm, the time is GPU queueing. Here it is above it. The test cannot exclude
+# some CPU contention in the self-play-load arm. **Decision (§5 rule, >= 30%):**
+# the next plan is GPU-side: fewer and larger submissions, or one forward
+# server for all workers.
 #
 # Convention: the night alone arm is CONTAMINATED (mediaanalysisd); the 07:24
-# rerun is clean. During the rerun, suggestd held one core. It can only make
-# the alone arm slower, so the two gaps are lower bounds.
+# rerun is clean. During the rerun, suggestd held about one core, and it was
+# absent from the two load arms. If it slowed the alone arm, both gaps are
+# understated; this was not measured.
 # Analogy: eight cooks share one oven. Add seven more cooks who only use the
 # oven, and each meal takes longer; the counter space is not the problem.
 
@@ -262,19 +267,25 @@ assert alone is not None, "the s4 alone rerun is contaminated too: no clean alon
 loaded, fwd = arms[2], arms[3]
 slow_load = loaded["ms"] / alone["ms"] - 1
 slow_fwd = fwd["ms"] / alone["ms"] - 1
-gpu_share = min(slow_fwd, slow_load)  # GPU queueing explains at most all of the extra time
 fig, ax = plt.subplots(figsize=(8.5, 4.2))
 bars(ax, ["alone\n(night)", "alone\n(rerun)", "+ 7 self-play\nworkers", "+ 7 forward-only\nloaders"],
      [a["ms"] for a in arms], [BASE_C, BASE_C, CAND_C, CAND_C], [dirty(a) for a in arms], "{:.1f} ms")
 gate_line(ax, alone["ms"] * 1.3, f"30% line: alone (rerun) x 1.3 = {alone['ms'] * 1.3:.1f}", 0.5)
 ax.set_ylabel("ms per position of the measured worker\n(lower is better)")
 ax.set_title(f"Step 4: GPU-only load slows the worker by {slow_fwd:+.0%}, full self-play load by "
-             f"{slow_load:+.0%}\n-> the extra time is GPU queueing ({gpu_share:.0%} of the alone time "
-             f"is reproduced by GPU load alone; rule: >= 30% -> GPU-side plan)", fontsize=10)
+             f"{slow_load:+.0%}\n-> the slowdown follows the GPU load, not the CPU load "
+             f"(§5: third arm >= loaded -> GPU queueing -> GPU-side plan)", fontsize=10)
 plt.tight_layout()
 plt.show()
+def run_cpu(name):
+    """Mean over samples of the summed %CPU of every run process (measured worker + load)."""
+    S = S6.load(RES, name)[1]
+    return sum(sum(p["cpu_pct"] for p in s["run"]) for s in S) / len(S)
+
+
 print("s4: " + "; ".join(f"{a['name']} {a['ms']:.2f} ms/pos, {a['pos_per_s']:.2f} pos/s, "
                          f"GPU mean {a['samples']['gpu_util_mean']:.0f}%, "
+                         f"run processes {run_cpu(a['name']):.0f}% CPU, "
                          f"{'CONTAMINATED' if dirty(a) else 'clean'}" for a in arms))
 print(f"s4: loaded/alone {loaded['ms'] / alone['ms']:.4f}; fwdload/alone {fwd['ms'] / alone['ms']:.4f}; "
       f"extra under self-play load as share of the loaded time {1 - alone['ms'] / loaded['ms']:.1%}")
