@@ -4,6 +4,8 @@ arena (tasks/todo_cpu_analysis.md §5 step 2 gate 2).
 Usage (checkout root):
   python bench/batched_mcts/summarize_arena.py table <results dir> <run name> ...
   python bench/batched_mcts/summarize_arena.py pick_b <results dir> <run name> ...
+  python bench/batched_mcts/summarize_arena.py ratio <results dir> <base,...> <cand,...> <min>
+  python bench/batched_mcts/summarize_arena.py elo_band <results dir> <run 1> <run 2>
   python bench/batched_mcts/summarize_arena.py --test
 
 table: one Markdown row per run: source revision, device, workers, lockstep
@@ -19,7 +21,18 @@ the runs differ in source revision or in any match.py argument other than
 --lockstep-games and the output paths (INVALID), or if any run is
 contaminated or unmonitored (PROVISIONAL). A run with no load samples counts
 as unmonitored.
+
+ratio: wall-time gate (§5 step 1 gate 2, step 2 gate 4): mean seconds per
+game of the base runs / mean of the candidate runs (A B B A: two each).
+PASS when >= <min>. Exit 0 PASS and every run clean, 3 PASS but a run is
+contaminated or unmonitored (rerun it), 1 FAIL, 2 if the runs differ in
+games, seed, models, sims or max plies (not one comparison).
+
+elo_band: §5 step 2 gate 3: |Elo_1 - Elo_2| <= 2 * sqrt(SE_1^2 + SE_2^2), Elo
+and SE as match.py prints them (summary.json). Exit 0 inside, 1 outside or
+no Elo, 2 if the runs differ in games, seed or models.
 """
+import math
 import json
 import os
 import sys
@@ -27,6 +40,7 @@ import sys
 from summarize_6d import sample_verdict
 
 TIE = 0.02
+SAME_GAMES = ("games", "seed", "model_a", "model_b", "sims", "max_plies")  # one comparison
 PER_RUN_ARGS = {"lockstep_games", "results_json", "summary_json"}  # may differ within a sweep
 
 
@@ -87,6 +101,32 @@ def pick(rows):
     return win["B"], reason
 
 
+def ratio(base, cand, minimum):
+    """-> (ratio, verdict) from row dicts: mean s/game base / mean s/game cand."""
+    r = (sum(x["s_per_game"] for x in base) / len(base)) / \
+        (sum(x["s_per_game"] for x in cand) / len(cand))
+    return r, "PASS" if r >= minimum else "FAIL"
+
+
+def elo_band(r1, r2):
+    """-> (|dElo|, band, inside) or None when either run has no Elo."""
+    if r1["elo"] is None or r2["elo"] is None:
+        return None
+    d, band = abs(r1["elo"] - r2["elo"]), 2 * math.sqrt(r1["elo_se"] ** 2 + r2["elo_se"] ** 2)
+    return d, band, d <= band
+
+
+def _args(res, name):
+    return json.load(open(os.path.join(res, f"arena_{name}.summary.json")))["args"]
+
+
+def _same(res, names, keys):
+    got = {json.dumps([_args(res, n)[k] for k in keys]) for n in names}
+    if len(got) > 1:
+        print(f"not one comparison: {keys} differ: {sorted(got)}")
+    return len(got) == 1
+
+
 def self_test():
     def r(b, s):
         return {"B": b, "s_per_game": s}
@@ -99,11 +139,40 @@ def self_test():
     table([dict(name="x", rev="r", device="mps", workers=8, B=8, cpu_freeze="on",
                 s_per_game=1.0, W=1, L=0, D=0, unfinished=0, elo=None, elo_se=None,
                 avg_plies=9.0, mean_batch=None, verdict=v)])
+    assert ratio([r(0, 3.0), r(0, 3.2)], [r(0, 2.0), r(0, 2.2)], 1.5) == (3.1 / 2.1, "FAIL")
+    assert ratio([r(0, 3.0)], [r(0, 2.0)], 1.5) == (1.5, "PASS")
+    e = lambda elo, se: {"elo": elo, "elo_se": se}  # noqa: E731
+    assert elo_band(e(10, 14), e(-28, 14))[2] and not elo_band(e(10, 14), e(-30, 14))[2]
+    assert elo_band(e(None, None), e(0, 1)) is None
     print("summarize_arena self-test: pick_b keeps the smaller B within 2%, else the fastest; "
-          "a run without samples prints as unmonitored")
+          "a run without samples prints as unmonitored; ratio and elo_band at their edges")
 
 
 def main(cmd, res, *names):
+    if cmd == "ratio":
+        base, cand, minimum = names[0].split(","), names[1].split(","), float(names[2])
+        if not _same(res, base + cand, SAME_GAMES):
+            return 2
+        rows = {n: row(res, n) for n in base + cand}
+        table(list(rows.values()))
+        r, verdict = ratio([rows[n] for n in base], [rows[n] for n in cand], minimum)
+        bad = [n for n, x in rows.items() if x["verdict"]["contaminated"] or x["verdict"]["unmonitored"]]
+        print(f"ratio={r:.3f} {verdict} (base {','.join(base)} / cand {','.join(cand)}, "
+              f"min {minimum})" + (f" NOT CLEAN: {', '.join(bad)}" if bad else ""))
+        return 1 if verdict == "FAIL" else 3 if bad else 0
+    if cmd == "elo_band":
+        if not _same(res, names, SAME_GAMES[:4]):
+            return 2
+        r1, r2 = row(res, names[0]), row(res, names[1])
+        got = elo_band(r1, r2)
+        if got is None:
+            print(f"elo_band: no Elo for {names}")
+            return 1
+        d, band, inside = got
+        print(f"elo_band: {names[0]} {r1['elo']:+.1f} +/- {r1['elo_se']:.1f}, {names[1]} "
+              f"{r2['elo']:+.1f} +/- {r2['elo_se']:.1f}: |dElo| {d:.1f} vs band {band:.1f} -> "
+              f"{'INSIDE' if inside else 'OUTSIDE'}")
+        return 0 if inside else 1
     rows = [row(res, n) for n in names]
     table(rows)
     if cmd == "table":
