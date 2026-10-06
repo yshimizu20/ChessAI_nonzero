@@ -843,8 +843,8 @@ def test_match_cli_builds_per_side_tree_reuse(monkeypatch, capsys, tmp_path, arg
     def fake_init(*args):
         got["a"], got["b"] = args[8]["tree_reuse"], args[11]["tree_reuse"]
 
-    results = [(0, True, "1/2-1/2", 8, "THREEFOLD_REPETITION"),
-               (1, False, "1-0", 31, "CHECKMATE")]
+    results = [(0, True, "1/2-1/2", 8, "THREEFOLD_REPETITION", []),
+               (1, False, "1-0", 31, "CHECKMATE", [])]
     monkeypatch.setattr(match, "_init_worker", fake_init)
     monkeypatch.setattr(match, "_play_job", lambda job: results[job[0]])
     out = tmp_path / "results.json"
@@ -865,7 +865,7 @@ def test_match_without_results_json_writes_nothing(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(match, "_init_worker", lambda *a: None)
     monkeypatch.setattr(match, "_play_job",
-                        lambda job: (job[0], job[1], "1/2-1/2", 8, "THREEFOLD_REPETITION"))
+                        lambda job: (job[0], job[1], "1/2-1/2", 8, "THREEFOLD_REPETITION", []))
     monkeypatch.setattr(sys, "argv", ["match.py", "--model-a", "x", "--model-b", "y",
                                       "--games", "2"])
     match.main()

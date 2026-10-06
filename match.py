@@ -5,9 +5,10 @@ with reversed colors (paired), so the score is not biased by who got White or by
 opening luck. A few random opening plies are injected per pair so the otherwise
 deterministic (argmax) engines produce distinct games.
 
-The printed Elo +/- SE is the paired score's logistic Elo over completed
-games (rl_policy.elo_from_counts), a match statistic between these two
-checkpoints, not a rating on any external scale.
+The printed Elo +/- SE is the logistic Elo of A's score over completed games
+with the standard error of independent games (rl_policy.elo_from_counts; it
+ignores the pairing): a match statistic between these two checkpoints, not a
+rating on any external scale.
 
 Checkpoints are given by run number (e.g. 100000) or a full .pth path.
 
@@ -36,13 +37,18 @@ Examples:
 of the games (every --workers-th job) with up to --lockstep-games of them in
 flight. Every step collects the one position each game's search is waiting
 on and evaluates them in at most TWO batched forwards, one per model
-(inference.policy_value_eval_batch). Each game's searches are the sequential
+(inference.policy_value_eval_batch). Pairs are jobs (2k, 2k+1), so with an
+even --workers each worker gets one colour assignment only, and its games,
+all White to move after the opening, stay in phase: most steps send one
+near-full forward to one model, not two half-size ones. Each game's searches are the sequential
 ones (mcts.search_coroutine), so with identical evaluator outputs the games
 equal --lockstep off move for move (bench/batched_mcts/gate_arena_identity.py).
 A batched forward rounds differently from batch-1 forwards, so real lockstep
-games can differ. Refused with --temperature or --dirichlet-eps above 0 (they
-draw from the global torch RNG, whose order lockstep would change), with
---value-model-a/-b, and with non-mcts engines. Game order, openings and
+games can differ. Refused with --temperature above 0 (the move draw uses the
+global torch RNG, whose order lockstep would change) and --dirichlet-eps above
+0 (the noise is seeded from OS entropy, so no run reproduces another and no
+identity check is possible), with --value-model-a/-b, with non-mcts engines
+and with --workers below 1. Game order, openings and
 seeds do not depend on --lockstep-games or --workers.
 """
 
@@ -319,11 +325,18 @@ def play_jobs_lockstep(jobs, batch_games, batch_hist=None):
     search is a search_coroutine with _play_job's options (_search_kwargs,
     tree reuse through _reuse_root), and each game's course is _game_flow,
     so the games are the sequential ones when the batched evaluator returns
-    what the per-board one does. mcts only, temperature and Dirichlet noise 0
-    (main refuses the rest). StopIteration is caught only around
-    next()/send(), never around the evaluator.
+    what the per-board one does. mcts only, temperature and Dirichlet noise 0,
+    no value models: refused here and by main. StopIteration is caught only
+    around next()/send(), never around the evaluator.
     """
     cfg = _CFG
+    if cfg["engine_a"] != "mcts" or cfg["engine_b"] != "mcts":
+        raise ValueError("lockstep needs the mcts engine on both sides")
+    if cfg["value_a"] is not None or cfg["value_b"] is not None:
+        raise ValueError("lockstep does not support value models")
+    if cfg["temperature"] > 0 or any(cfg[k]["dirichlet_eps"] > 0
+                                     for k in ("mcts_opts_a", "mcts_opts_b")):
+        raise ValueError("lockstep needs temperature 0 and Dirichlet eps 0")
     device, temperature = cfg["device"], cfg["temperature"]
     models = {"a": cfg["model_a"], "b": cfg["model_b"]}
     opts = {"a": cfg["mcts_opts_a"], "b": cfg["mcts_opts_b"]}
@@ -491,8 +504,10 @@ def main():
                              "with batched forwards (module docstring); off = one "
                              "game per worker, one forward per position")
     parser.add_argument("--lockstep-games", type=int, default=16,
-                        help="--lockstep on: games in flight per worker (each "
-                             "step's two forwards get about half of them each)")
+                        help="--lockstep on: games in flight per worker (with an "
+                             "even --workers, a worker's games are all one colour "
+                             "assignment, so most steps make one forward of about "
+                             "this size)")
     parser.add_argument("--results-json", default=None,
                         help="write the per-game results, in game order, as a JSON "
                              "list of [game_idx, a_is_white, result, plies, ending, "
@@ -515,12 +530,15 @@ def main():
         if engine_a != "mcts" or engine_b != "mcts":
             parser.error("--lockstep on needs the mcts engine on both sides")
         if args.temperature > 0 or args.dirichlet_eps > 0:
-            parser.error("--lockstep on needs --temperature 0 and --dirichlet-eps 0 "
-                         "(both draw from the global torch RNG)")
+            parser.error("--lockstep on needs --temperature 0 (the move draw uses the "
+                         "global torch RNG) and --dirichlet-eps 0 (the noise is not "
+                         "reproducible)")
         if args.value_model_a or args.value_model_b:
             parser.error("--lockstep on does not support --value-model-a/-b")
         if args.lockstep_games < 1:
             parser.error("--lockstep-games must be >= 1")
+        if args.workers < 1:
+            parser.error("--lockstep on needs --workers >= 1")
 
     def _opts(c_puct, rep, reuse):
         return {
@@ -561,7 +579,8 @@ def main():
     hist = Counter()
     t0 = time.time()
     if lockstep:
-        # every --workers-th job per worker: each gets both colours of most pairs
+        # every --workers-th job per worker; pairs are (2k, 2k+1), so with an
+        # even --workers a worker gets one colour assignment only (docstring)
         tasks = [(jobs[i::args.workers], args.lockstep_games)
                  for i in range(min(args.workers, len(jobs)))]
         if args.workers > 1:

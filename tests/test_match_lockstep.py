@@ -1,15 +1,20 @@
 """Tests for the lockstep arena (match.py --lockstep on, play_jobs_lockstep).
 
-Random-init nets on CPU, few simulations. With the identity stub (the batched
-evaluator calls the per-board one, bench/batched_mcts/gate_arena_identity.py)
-lockstep games must equal the sequential ones move for move, at any number
-of games in flight, with tree reuse, and when a search ends without a
-request. The CLI refuses what lockstep cannot reproduce, and the results file
-does not depend on --lockstep-games or --workers order.
+Random-init nets on CPU, few simulations. With identical evaluator outputs
+(both paths call one per-board function) lockstep games must equal the
+sequential ones move for move, at any number of games in flight, with each
+side's own search options, and when a search ends without a request. The
+identity test uses a cheap fake evaluator with peaked priors, so searches go
+deep enough for tree reuse to start from kept subtrees: it asserts reused
+searches > 0 and equal evaluation counts, since at Dirichlet eps 0 a lockstep
+that never reused could still pick the same moves. The CLI and
+play_jobs_lockstep refuse what lockstep cannot reproduce, and the results
+file does not depend on --lockstep-games or --workers order.
 """
 
 import json
 import sys
+import zlib
 from collections import Counter
 
 import chess
@@ -30,6 +35,38 @@ def _stub(model, boards, device, prior_temp):
     return [policy_value_eval(model, b, device, prior_temp) for b in boards]
 
 
+@pytest.fixture
+def fake_eval(monkeypatch):
+    """Patch both paths with one deterministic per-board evaluator (priors
+    halving move by move in a hashed order, the same for both models so each side's tree
+    holds the reply it gets; a value hashed per model) and count its calls
+    and the searches that start from a kept subtree."""
+    count = Counter()
+
+    def evaluate(model, board, device, prior_temp=1.0):
+        count["evaluations"] += 1
+        tag = "a" if model is match._CFG["model_a"] else "b"
+        fen = board.fen()
+        moves = sorted(board.legal_moves, key=lambda m: zlib.crc32(f"{fen}{m}".encode()))
+        weights = [0.5 ** i for i in range(len(moves))]
+        priors = {m: w / sum(weights) for m, w in zip(moves, weights)}
+        return priors, (zlib.crc32(f"{tag}{fen}".encode()) % 2001 - 1000) / 2000
+
+    real_reuse = match._reuse_root
+
+    def reuse_root(tree, board):
+        root = real_reuse(tree, board)
+        count["reused"] += root is not None
+        return root
+
+    monkeypatch.setattr(mcts, "policy_value_eval", evaluate)
+    monkeypatch.setattr(match, "policy_value_eval_batch",
+                        lambda model, boards, device, prior_temp:
+                        [evaluate(model, b, device, prior_temp) for b in boards])
+    monkeypatch.setattr(match, "_reuse_root", reuse_root)
+    return count
+
+
 @pytest.fixture(scope="module")
 def paths(tmp_path_factory):
     d = tmp_path_factory.mktemp("lockstep")
@@ -42,26 +79,66 @@ def paths(tmp_path_factory):
     return out
 
 
-def _init(paths, reuse_a=False, reuse_b=False, max_plies=24, open_plies=2):
+def _init(paths, reuse_a=False, reuse_b=False, max_plies=24, open_plies=2, sims=8, **side_b):
     match._init_worker(paths[0], paths[1], "cpu", max_plies, "mcts", "mcts", 0.0,
-                       open_plies, dict(OPTS, tree_reuse=reuse_a),
-                       mcts_opts_b=dict(OPTS, tree_reuse=reuse_b), cpu_freeze=True)
+                       open_plies, {**OPTS, "tree_reuse": reuse_a, "sims": sims},
+                       mcts_opts_b={**OPTS, "tree_reuse": reuse_b, "sims": sims, **side_b},
+                       cpu_freeze=True)
+
+
+SPLIT = dict(c_puct=4.0, repetition_draws=False)  # B's own options
 
 
 @pytest.mark.parametrize("batch_games", [1, 3, 16])
 @pytest.mark.parametrize("reuse", [(False, False), (True, False), (True, True)],
                          ids=["off", "a", "both"])
-def test_lockstep_equals_sequential(monkeypatch, paths, batch_games, reuse):
-    monkeypatch.setattr(match, "policy_value_eval_batch", _stub)
-    _init(paths, *reuse)
+def test_lockstep_equals_sequential(paths, fake_eval, batch_games, reuse):
+    # options must follow the model across the colour swap
+    _init(paths, *reuse, max_plies=40, sims=24, **SPLIT)
     jobs = match.build_jobs(6, seed=3)
     want = [match._play_job(j) for j in jobs]
+    seq = Counter(fake_eval)
+    fake_eval.clear()
     hist = Counter()
     got = match.play_jobs_lockstep(jobs, batch_games, hist)
     assert got == want
     assert all(len(r) == 6 and r[5][:2] == [m.uci() for m in match.random_opening(
         jobs[i][2], 2)] for i, r in enumerate(got))
-    assert max(hist) <= batch_games and sum(b * k for b, k in hist.items()) > 0
+    assert max(hist) <= batch_games
+    assert sum(b * k for b, k in hist.items()) == fake_eval["evaluations"] == seq["evaluations"]
+    assert fake_eval["reused"] == seq["reused"]
+    assert (seq["reused"] > 0) == any(reuse)
+
+
+def test_lockstep_split_options_are_visible(paths, fake_eval):
+    """The test above can see crossed options: B's own options change the
+    games, and a lockstep that gave each side the other's options would
+    play the swapped games, which differ from the right ones."""
+    _init(paths, max_plies=40, sims=24)
+    jobs = match.build_jobs(6, seed=3)
+    same = [match._play_job(j) for j in jobs]
+    _init(paths, max_plies=40, sims=24, **SPLIT)
+    right = [match._play_job(j) for j in jobs]
+    assert right != same
+    match._CFG["mcts_opts_a"], match._CFG["mcts_opts_b"] = \
+        match._CFG["mcts_opts_b"], match._CFG["mcts_opts_a"]
+    assert [match._play_job(j) for j in jobs] != right
+
+
+@pytest.mark.parametrize("cfg", [dict(engine_b="policy"), dict(value_a="v"),
+                                 dict(temperature=0.5)])
+def test_play_jobs_lockstep_refusals(paths, cfg):
+    _init(paths)
+    match._CFG.update(cfg)
+    with pytest.raises(ValueError):
+        match.play_jobs_lockstep(match.build_jobs(2, 0), 2)
+
+
+def test_play_jobs_lockstep_refuses_dirichlet(paths):
+    _init(paths)
+    match._CFG["mcts_opts_b"] = dict(match._CFG["mcts_opts_b"], dirichlet_eps=0.25)
+    with pytest.raises(ValueError):
+        match.play_jobs_lockstep(match.build_jobs(2, 0), 2)
 
 
 def test_lockstep_search_without_request(monkeypatch, paths):
@@ -96,7 +173,7 @@ def test_lockstep_search_without_request(monkeypatch, paths):
 
 @pytest.mark.parametrize("extra", [
     ["--temperature", "0.5"], ["--dirichlet-eps", "0.25"], ["--value-model-a", "v"],
-    ["--engine-b", "policy"], ["--lockstep-games", "0"]])
+    ["--engine-b", "policy"], ["--lockstep-games", "0"], ["--workers", "0"]])
 def test_lockstep_cli_refusals(monkeypatch, extra):
     monkeypatch.setattr(match, "_init_worker", lambda *a: pytest.fail("ran"))
     monkeypatch.setattr(sys, "argv", ["match.py", "--model-a", "x", "--model-b", "y",

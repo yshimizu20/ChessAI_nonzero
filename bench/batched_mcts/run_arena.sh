@@ -13,11 +13,11 @@ PY=/opt/anaconda3/envs/chess/bin/python
 HERE=$(cd "$(dirname "$0")" && pwd)
 [ $# -ge 3 ] || { sed -n 2,9p "$0" >&2; exit 2; }
 CHECKOUT=$1; RES=$2; NAME=$3; shift 3
+mkdir -p "$RES" && RES=$(cd "$RES" && pwd) || exit 1  # absolute: match.py runs in <checkout>
 P=$RES/arena_$NAME
 for f in "$P.log" "$P.results.json" "$P.summary.json" "$P.samples.jsonl"; do
   [ ! -e "$f" ] || { echo "run_arena: $f exists; every run needs a fresh name" >&2; exit 1; }
 done
-mkdir -p "$RES"
 cd "$CHECKOUT" || exit 1
 REV=$(cat .source_rev 2>/dev/null || git rev-parse --short HEAD 2>/dev/null || echo unknown)
 echo "run_arena: $NAME: source $REV: match.py $* ($(date -u +%FT%TZ))" > "$P.log"

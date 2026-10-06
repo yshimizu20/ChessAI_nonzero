@@ -80,7 +80,7 @@ def test_arena_ensemble_passes_and_prints_the_flag(monkeypatch, capsys, argv, wa
 
     monkeypatch.setattr(arena_ensemble, "_init_worker", fake_init)
     monkeypatch.setattr(match, "_play_job",
-                        lambda job: (job[0], job[1], "1/2-1/2", 8, "THREEFOLD_REPETITION"))
+                        lambda job: (job[0], job[1], "1/2-1/2", 8, "THREEFOLD_REPETITION", []))
     monkeypatch.setattr(sys, "argv", ["arena_ensemble.py", "--games", "2",
                                       "--workers", "1"] + argv)
     arena_ensemble.main()
@@ -123,7 +123,7 @@ def test_match_cli_builds_per_side_options(monkeypatch, capsys, argv, want):
 
     monkeypatch.setattr(match, "_init_worker", fake_init)
     monkeypatch.setattr(match, "_play_job",
-                        lambda job: (job[0], job[1], "1/2-1/2", 8, "THREEFOLD_REPETITION"))
+                        lambda job: (job[0], job[1], "1/2-1/2", 8, "THREEFOLD_REPETITION", []))
     monkeypatch.setattr(sys, "argv", ["match.py", "--model-a", "x", "--model-b", "y",
                                       "--engine", "mcts", "--games", "2"] + argv)
     match.main()
