@@ -147,13 +147,24 @@ def test_z_sign_flips_along_decisive_game_and_is_zero_in_draw(net):
 
 def test_real_decisive_and_drawn_games_are_labelled_from_side_to_move(net):
     cfg = _cfg(sims=2, start_fen=KQK)
-    arrays = selfplay_gen.play_chunk(net, CPU, range(4), 0, cfg)
-    stats = dict(zip(selfplay_gen.STATS_FIELDS, arrays["stats"].tolist()))
-    assert stats["W"] >= 1 and stats["D"] >= 1 and stats["capped"] == 0
-    white_score = {"1-0": 1, "1/2-1/2": 0, "0-1": -1}
-    for g in range(4):  # replay each game on its own for its result
+    # Which game ids end in a win or a draw depends on the float stream of the
+    # random net (it differs between macOS arm64 and Linux x86_64), so search
+    # for the first of each instead of hard-coding ids. Each game is played on
+    # its own here for its result; the chunk below must agree with it.
+    first = {}  # result -> (game id, records)
+    for g in range(32):
         with torch.no_grad():
             records, result, _ = selfplay_gen.play_one_game(net, CPU, g, cfg)
+        first.setdefault(result, (g, records))
+        if "1-0" in first and "1/2-1/2" in first:
+            break
+    assert "1-0" in first and "1/2-1/2" in first, f"32 KQK games gave only {sorted(first)}"
+    picked = {first[r][0]: (first[r][1], r) for r in ("1-0", "1/2-1/2")}
+    arrays = selfplay_gen.play_chunk(net, CPU, sorted(picked), 0, cfg)
+    stats = dict(zip(selfplay_gen.STATS_FIELDS, arrays["stats"].tolist()))
+    assert stats["W"] == 1 and stats["D"] == 1 and stats["capped"] == 0
+    white_score = {"1-0": 1, "1/2-1/2": 0, "0-1": -1}
+    for g, (records, result) in picked.items():
         rows = arrays["game"] == g
         ply = arrays["ply"][rows]
         assert (ply == np.arange(len(records))).all()

@@ -11,10 +11,11 @@ on:
 jobs:
   pytest:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.9", "3.10", "3.11"]
+        python-version: ["3.11", "3.12"]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -29,7 +30,10 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
+          # requirements.txt is the only torch pin. The extra CPU index offers
+          # torch==X+cpu, which pip ranks above PyPI's X (local version label),
+          # so the job skips the ~2 GB of CUDA libraries the PyPI wheel pulls.
+          python -m pip install -r requirements.txt --extra-index-url https://download.pytorch.org/whl/cpu
 
       - name: Run tests
-        run: pytest -v
+        run: pytest -v -rs

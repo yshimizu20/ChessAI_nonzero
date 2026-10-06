@@ -69,10 +69,17 @@ class TestPlayOneGame:
     def test_fen_is_position_after_ply_u(self, model):
         # With u_max=1, U is always 1: the recorded position must be after
         # exactly one (random) move, i.e. Black to move at fullmove 1.
-        rng = random.Random(3)
-        gen = torch.Generator().manual_seed(3)
-        sample = play_one_game(model, DEVICE, rng, torch_gen=gen, u_max=1)
-        assert sample is not None
+        # A seed's playout can still be discarded (unfinished at the ply cap),
+        # and which seeds are kept depends on the float stream of the random
+        # net (it differs between macOS arm64 and Linux x86_64), so take the
+        # first kept seed instead of hard-coding one.
+        for seed in range(20):
+            rng = random.Random(seed)
+            gen = torch.Generator().manual_seed(seed)
+            sample = play_one_game(model, DEVICE, rng, torch_gen=gen, u_max=1)
+            if sample is not None:
+                break
+        assert sample is not None, "all 20 seeds discarded"
         board = chess.Board(sample[0])
         assert board.turn == chess.BLACK
         assert board.ply() == 1

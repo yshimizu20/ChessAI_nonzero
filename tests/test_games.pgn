@@ -1,0 +1,57 @@
+[Event "Rated Blitz tournament https://lichess.org/tournament/gtdyYDIg"]
+[LichessURL "https://lichess.org/fXkApJtY"]
+[Date "2020.12.01"]
+[Round "-"]
+[White "globito"]
+[Black "alphafischer2019"]
+[Result "1-0"]
+[WhiteTitle "IM"]
+[WhiteElo "2542"]
+[BlackElo "2357"]
+[ECO "B36"]
+[Opening "Sicilian Defense: Accelerated Dragon, Maróczy Bind"]
+[TimeControl "180+2"]
+[UTCDate "2020.12.01"]
+[UTCTime "00:00:35"]
+[Termination "Normal"]
+[WhiteRatingDiff "+3"]
+[BlackRatingDiff "-3"]
+
+1. e4 c5 2. Nf3 Nc6 3. d4 cxd4 4. Nxd4 g6 5. c4 Nf6 6. Nc3 d6 7. Be2 Nxd4
+8. Qxd4 Bg7 9. Bg5 O-O 10. Qd2 a5 11. O-O a4 12. Rfd1 Qa5 13. Rac1 Be6 14.
+f3 Rfc8 15. Nb5 Qxd2 16. Rxd2 h6 17. Be3 Nd7 18. Nd4 Nc5 19. Nxe6 Nxe6 20.
+h4 b5 21. f4 b4 22. h5 Nc5 23. Bf3 Rab8 24. hxg6 fxg6 25. e5 dxe5 26. fxe5
+Bxe5 27. Rd5 Bd6 28. Bxh6 b3 29. a3 Nd7 30. Bg4 Rc7 31. Kf2 Nf6 32. Be6+
+Kh7 33. Rh1 Nh5 34. Be3 Rf8+ 35. Ke1 Bg3+ 36. Ke2 Kg7 37. Bd4+ Kh6 38. Rh3
+Rxc4 39. Rdxh5+ gxh5 40. Bxc4 Bf4 41. g4 Kg5 42. gxh5 e5 43. Be3 Kg4 44.
+Be6+ Kg5 45. h6 Bxe3 46. Kxe3 Kf6 47. h7 Rh8 48. Bd5 Ke7 49. Ke4 Kd6 50.
+Rh6+ Kc5 51. Kxe5 Kb5 52. Bg8 Ka5 53. Kf6 1-0
+
+[Event "Rated Blitz tournament https://lichess.org/tournament/gtdyYDIg"]
+[LichessURL "https://lichess.org/8SwZugve"]
+[Date "2020.12.01"]
+[Round "-"]
+[White "Lefjonjuv"]
+[Black "lamomia"]
+[Result "1-0"]
+[WhiteElo "2454"]
+[BlackElo "2329"]
+[ECO "A13"]
+[Opening "English Opening: Neo-Catalan Declined"]
+[TimeControl "180+2"]
+[UTCDate "2020.12.01"]
+[UTCTime "00:00:35"]
+[Termination "Normal"]
+[WhiteRatingDiff "+5"]
+[BlackRatingDiff "-3"]
+
+1. c4 Nf6 2. g3 e6 3. Nf3 d5 4. Bg2 Be7 5. b3 d4 6. Bb2 c5 7. e3 Nc6 8.
+exd4 cxd4 9. O-O O-O 10. Re1 Re8 11. d3 Bd6 12. Ba3 e5 13. Bxd6 Qxd6 14.
+Nbd2 Bf5 15. Bf1 Nb4 16. Qb1 a5 17. Ng5 Qc6 18. a3 Na6 19. b4 Nc7 20. Bg2
+Qb6 21. Nge4 axb4 22. Qxb4 Qxb4 23. axb4 Na6 24. Nd6 Bxd3 25. Nxe8 Rxe8 26.
+b5 Nc5 27. b6 e4 28. Ra5 Nfd7 29. Rb5 f5 30. Bf1 Bc2 31. Ra1 e3 32. fxe3
+dxe3 33. Nf3 e2 34. Bh3 Be4 35. Ne1 Ne5 36. Rxc5 g5 37. Bg2 Bd3 38. Bd5+
+Kg7 39. Bxb7 Bxc4 40. Bg2 f4 41. Ra7+ Kf6 42. gxf4 gxf4 43. Rxh7 Nd3 44.
+Rc6+ Kf5 45. Rxc4 Nxe1 46. Be4+ Kg5 47. Kf2 f3 48. Rc1 Ng2 49. Bxf3 e1=Q+
+50. Rxe1 Nxe1 51. Bc6 Nd3+ 52. Kg2 Nf4+ 53. Kf3 Rb8 54. b7 Ne6 55. Rd7 Nd4+
+56. Rxd4 1-0

@@ -12,3 +12,5 @@ checkpoint/
 runs/
 tasks/
 !bench/batched_mcts/results/**/*.log
+!requirements.txt
+!tests/test_games.pgn

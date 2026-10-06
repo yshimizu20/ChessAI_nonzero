@@ -53,6 +53,20 @@ def checkpoint(tmp_path_factory):
     return str(path)
 
 
+@pytest.fixture
+def spawn_pool(monkeypatch):
+    """Run generate()'s worker pool with spawn, as macOS does. Under fork (the
+    Linux default before Python 3.14) a worker inherits the parent's memory --
+    monkeypatches and module globals included -- so a test of what reaches
+    the workers would pass on Linux without testing it."""
+    import functools
+    import multiprocessing
+    from concurrent.futures import ProcessPoolExecutor
+
+    monkeypatch.setattr(v2, "ProcessPoolExecutor", functools.partial(
+        ProcessPoolExecutor, mp_context=multiprocessing.get_context("spawn")))
+
+
 def _play(module, seed, model, **kwargs):
     """Play one game and return (sample, python RNG state, torch RNG state).
 
@@ -128,11 +142,25 @@ class TestDefaultsMatchV1:
         assert torch.equal(got[2], want[2])   # same torch RNG draws
 
     def test_the_compared_seeds_are_not_all_vacuous(self, model):
-        """Guard against the class above degenerating into None == None."""
-        samples = [_play(v2, s, model, u_max=10)[0] for s in self.SEEDS]
-        kept = [s for s in samples if s is not None]
-        assert len(kept) >= 4, f"only {len(kept)}/{len(self.SEEDS)} seeds kept"
-        assert {z for _, z in kept} != {0.0}, "every compared seed was a draw"
+        """Guard against the class above degenerating into None == None.
+
+        Which seeds keep a sample depends on the float stream of the random
+        net (it differs between macOS arm64 and Linux x86_64), so SEEDS alone
+        can be mostly discards. Past SEEDS this test compares v1 and v2 itself,
+        seed by seed, until at least 4 kept samples, one of them decisive, have
+        been compared.
+        """
+        kept, seed = [], 0
+        while len(kept) < 4 or {z for _, z in kept} == {0.0}:
+            assert seed < 64, f"64 seeds gave only {len(kept)} kept: {kept}"
+            got = _play(v2, seed, model, u_max=10)
+            if seed not in self.SEEDS:  # SEEDS are compared by the test above
+                want = _play(v1, seed, model, u_max=10)
+                assert got[0] == want[0] and got[1] == want[1]
+                assert torch.equal(got[2], want[2])
+            if got[0] is not None:
+                kept.append(got[0])
+            seed += 1
 
     def test_defaults_are_v1s_constants(self):
         import inspect
@@ -171,6 +199,7 @@ class TestDefaultsMatchV1:
         assert got == want
 
 
+@pytest.mark.usefixtures("spawn_pool")
 class TestProtocolReachesWorkers:
     """The variant flags must survive the trip into the spawned workers."""
 
@@ -494,8 +523,18 @@ class TestGenerate:
         import sys
 
         out = tmp_path / "values.csv"
+        # `python -m` with the pool forced to spawn. Under fork (the Linux
+        # default before Python 3.14) the worker inherits the parent's
+        # `__main__` and the bug above cannot show. run_module with
+        # run_name="__main__" and alter_sys=True is what -m does: the worker
+        # re-imports the module by its spec name, exactly as under -m.
+        launch_as_m_with_spawn = (
+            "import multiprocessing, runpy; "
+            "multiprocessing.set_start_method('spawn'); "
+            "runpy.run_module('chess_engine.value_data_gen_v2', "
+            "run_name='__main__', alter_sys=True)")
         proc = subprocess.run(
-            [sys.executable, "-m", "chess_engine.value_data_gen_v2",
+            [sys.executable, "-c", launch_as_m_with_spawn,
              "--games", "4", "--run", "default", "--workers", "1",
              "--seed", "0", "--model", checkpoint, "--out", str(out),
              "--no-random-move"],
@@ -1122,12 +1161,14 @@ class TestOutputGuard:
 
     def test_a_worker_refuses_code_that_changed_mid_run(self, tmp_path,
                                                         checkpoint,
-                                                        monkeypatch):
+                                                        monkeypatch,
+                                                        spawn_pool):
         """Spawned workers import this code fresh, minutes after the parent
         hashed it."""
         # A well-formed manifest with a wrong aggregate: the parent still gets
         # its own generator hash from it, and the worker recomputes the real
-        # one and rejects the mismatch.
+        # one and rejects the mismatch. spawn_pool: under fork the worker
+        # would inherit this patch and agree with the fake.
         fake = dict(v2.source_manifest(), manifest_sha256="c" * 64)
         monkeypatch.setattr(v2, "source_manifest", lambda: fake)
         with pytest.raises(BrokenProcessPool):
