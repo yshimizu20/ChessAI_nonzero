@@ -13,13 +13,19 @@ from pathlib import Path
 
 import pytest
 
-from chess_engine.utils import run_config
+import torch
+
+import run
+from chess_engine import supervised_learning as sl
+from chess_engine.utils import dataloader, run_config
 from chess_engine.utils.state import (
     RAPID_MIN_ESTIMATED_SECONDS,
     createData,
     event_is_rapid_or_slower,
     time_control_base_seconds,
 )
+
+from tests.conftest import close_training_data
 
 REPO_ROOT = Path(__file__).parent.parent
 
@@ -50,7 +56,7 @@ def test_empty_run_env_falls_back_to_default(monkeypatch):
     assert run_config.resolve_run_name() == "default"
 
 
-# --- run.py argument handling (subprocess: the check happens at import) -------
+# --- run.py argument handling ------------------------------------------------
 
 def _run_py(args, env_extra=None):
     env = {**os.environ, "PYTHONPATH": str(REPO_ROOT)}
@@ -61,28 +67,6 @@ def _run_py(args, env_extra=None):
         [sys.executable, "run.py", *args],
         cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=120,
     )
-
-
-def test_run_py_clears_an_inherited_error_checkpoint_flag():
-    """
-    An exported CHESS_ERR_CHECKPOINT must not survive into a run launched without
-    --err-checkpoint: it would resume from the error dump while the banner reports
-    a normal run. Checked at the source, since asserting it at runtime means
-    importing the trainer over the real corpus.
-    """
-    src = (REPO_ROOT / "run.py").read_text()
-    assert "os.environ.pop(run_config.ERR_CHECKPOINT_ENV, None)" in src
-
-
-def test_run_py_refuses_a_run_that_disagrees_with_the_frozen_one():
-    """
-    If something imported the trainer before --run was parsed, the flag is a lie
-    and the cluster is already on the other run's data. run.py must abort, not
-    train the wrong run.
-    """
-    src = (REPO_ROOT / "run.py").read_text()
-    assert "if RUN_NAME != run_name:" in src
-    assert "raise SystemExit(" in src.split("if RUN_NAME != run_name:")[1][:400]
 
 
 @pytest.mark.parametrize(
@@ -96,16 +80,98 @@ def test_run_py_refuses_a_run_that_disagrees_with_the_frozen_one():
 )
 def test_bad_run_name_exits_nonzero_before_training(args, env_extra):
     """
-    Must fail loudly, and fail before the heavy import: importing
-    supervised_learning builds a DataLoaderCluster that opens the real corpus and
-    seeks the real cursor, so a late failure would already have touched a run.
+    Must fail loudly, and fail before any run state is touched: build_data opens
+    the corpus and seeks the run's cursor, so a late failure would already have
+    touched a run. run.py picks the device just before build_data, so seeing its
+    banner means we got too far.
     """
     proc = _run_py(args, env_extra)
     assert proc.returncode != 0, proc.stdout
     combined = proc.stdout + proc.stderr
     assert "run" in combined.lower()
-    # The cluster prints this on construction; seeing it means we got too far.
-    assert "Using device:" not in combined, "reached the heavy import before failing"
+    assert "Using device:" not in combined, "reached device/data setup before failing"
+
+
+@pytest.fixture
+def run_main(tiny_corpus, monkeypatch):
+    """Call run.main for real up to the training call, which is captured instead.
+
+    Parsing, the environment handling and build_data all run over tiny_corpus;
+    only train() and the device choice are replaced. Returns a function that
+    runs main(argv) and returns the kwargs train() was called with.
+    """
+    # run.main writes both variables straight into os.environ. monkeypatch.delenv
+    # records nothing for a variable that is absent, so save and restore by hand.
+    names = ("CHESS_RUN", run_config.ERR_CHECKPOINT_ENV)
+    saved = {name: os.environ.pop(name, None) for name in names}
+    monkeypatch.setattr(run, "select_device", lambda: torch.device("cpu"))
+    built = []
+
+    def _main(argv):
+        calls = []
+        monkeypatch.setattr(run, "train", lambda data, **kw: calls.append((data, kw)))
+        run.main(argv)
+        (data, kwargs), = calls
+        built.append(data)
+        return data, kwargs
+
+    yield _main
+    for data in built:
+        close_training_data(data)
+    for name, value in saved.items():
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
+
+
+def test_run_py_trains_the_flag_run_whatever_the_environment_says(run_main, monkeypatch):
+    """
+    Replaces the old guard against an import-order mistake. The trainer is
+    already imported here (this module imports it), with CHESS_RUN naming the
+    other run: under the old design that froze 'default' and run.py had to
+    abort. Now nothing is frozen at import, so --run alone picks the run, and
+    every directory handed to train() belongs to it.
+    """
+    monkeypatch.setenv("CHESS_RUN", "default")
+    data, kwargs = run_main(["run.py", "--run", "10m"])
+
+    assert data.run_name == "10m"
+    assert data.cluster.checkpoint_file == os.path.join("runs", "10m", "checkpoint", "pgn_checkpoint.log")
+    assert data.saved_models_dir == os.path.join("runs", "10m", "checkpoint", "saved_models")
+    assert [ldr.min_tc_seconds for ldr in data.cluster.loaders] == [300]
+    assert kwargs["start_step"] == 0 and kwargs["model_path"] is None
+    assert kwargs["device"] == torch.device("cpu")
+    # Any name-less run_config call later in the process agrees with --run.
+    assert os.environ["CHESS_RUN"] == "10m"
+    assert not os.path.exists(os.path.join("runs", "default"))
+
+
+def test_run_py_resumes_the_latest_model_from_the_run_save_dir(run_main):
+    """run.py reads weights back from the directory train() saves them to."""
+    models = os.path.join("runs", "10m", "checkpoint", "saved_models")
+    os.makedirs(models)
+    for step in (5000, 10000):
+        open(os.path.join(models, f"model_{step}.pth"), "w").close()
+
+    data, kwargs = run_main(["run.py", "--run", "10m"])
+    assert data.saved_models_dir == models
+    assert kwargs["model_path"] == os.path.join(models, "model_10000.pth")
+    assert kwargs["start_step"] == 10000
+
+
+def test_run_py_clears_an_inherited_error_checkpoint_flag(run_main, monkeypatch):
+    """
+    An exported CHESS_ERR_CHECKPOINT must not survive into a run launched without
+    --err-checkpoint: it would resume from the error dump while the banner reports
+    a normal run.
+    """
+    monkeypatch.setenv(run_config.ERR_CHECKPOINT_ENV, "1")
+    data, _ = run_main(["run.py", "--run", "10m"])
+
+    assert run_config.ERR_CHECKPOINT_ENV not in os.environ
+    assert data.cluster.checkpoint_file == os.path.join("runs", "10m", "checkpoint", "pgn_checkpoint.log")
+    assert not os.path.exists(os.path.join("runs", "10m", "error_checkpoint"))
 
 
 # --- directory isolation ------------------------------------------------------
@@ -176,27 +242,111 @@ def test_log_path_is_run_scoped_and_creates_its_dir(tmp_path, monkeypatch):
     assert path != run_config.log_path("log_0.txt", "default")
 
 
-def test_train_log_path_is_not_rebuilt_at_the_repo_root():
+# --- the trainer: importable, and every write lands in its run ---------------
+
+def test_importing_the_trainer_does_no_work(tmp_path):
     """
-    Source guard for the one writer the test suite cannot exercise: importing
-    supervised_learning builds a cluster over the real corpus. Weaker than the
-    behavioural tests above -- it pins the call, not the resulting path.
+    Importing supervised_learning (and run.py, self_play, dataloader) must not
+    pick a device, open the corpus or resolve a run. Run in a fresh interpreter
+    whose cwd is an empty directory: any read of data/ would raise there, any
+    write would leave a file behind, and CHESS_RUN is garbage, so resolving the
+    run at import would raise too.
     """
-    src = (REPO_ROOT / "chess_engine" / "supervised_learning.py").read_text()
-    assert 'log_path = f"log_' not in src, "train log path back at the repo root"
-    assert 'run_config.log_path(f"log_{start_step}.txt", RUN_NAME)' in src
+    env = {**os.environ, "PYTHONPATH": str(REPO_ROOT), "CHESS_RUN": "no-such-run"}
+    env.pop(run_config.ERR_CHECKPOINT_ENV, None)
+    proc = subprocess.run(
+        [sys.executable, "-c",
+         "import chess_engine.supervised_learning, chess_engine.self_play, run"],
+        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == "", proc.stdout
+    assert os.listdir(tmp_path) == []
 
 
-def test_supervised_learning_does_not_resolve_its_own_run_name():
+def test_the_loss_lives_outside_the_trainer():
+    """self_play and the debug scripts import the loss without the trainer."""
+    from chess_engine import losses, self_play
+
+    assert sl.masked_label_smoothing_loss is losses.masked_label_smoothing_loss
+    assert self_play.masked_label_smoothing_loss is losses.masked_label_smoothing_loss
+
+
+def _train_one_step(monkeypatch, data, **kwargs):
+    """One real optimizer step on CPU, saving at its end."""
+    monkeypatch.setattr(sl, "batch_size", 8)
+    monkeypatch.setattr(sl, "SAVE_EVERY_STEPS", 1)
+    sl.train(data, start_step=0, end_step=1, device=torch.device("cpu"), **kwargs)
+
+
+def _files_under(root):
+    return sorted(
+        os.path.relpath(os.path.join(d, f), root)
+        for d, _, files in os.walk(root)
+        for f in files
+    )
+
+
+@pytest.mark.real_run_logs
+def test_train_writes_every_artifact_inside_its_run_dir(tiny_corpus, monkeypatch):
     """
-    RUN_NAME must come from dataloader, which froze it when its cluster was built.
-    Re-resolving here would let a process that changed CHESS_RUN between the two
-    imports write logs to one run while training on another's data. Source-level
-    because importing the module builds a cluster over the real 22GB corpus.
+    Real training step, not a source scan. The log, the periodic model save, the
+    optimizer/scheduler state and the PGN cursor must all land under runs/10m/,
+    with CHESS_RUN naming the other run to show the environment does not steer it.
     """
-    src = (REPO_ROOT / "chess_engine" / "supervised_learning.py").read_text()
-    assert "from chess_engine.utils.dataloader import RUN_NAME" in src
-    assert "RUN_NAME = run_config.resolve_run_name()" not in src
+    monkeypatch.setenv("CHESS_RUN", "default")
+    monkeypatch.delenv(run_config.ERR_CHECKPOINT_ENV, raising=False)
+    data = sl.build_data("10m")
+    try:
+        _train_one_step(monkeypatch, data)
+    finally:
+        close_training_data(data)
+
+    run_dir = os.path.join("runs", "10m")
+    ckpt = os.path.join(run_dir, "checkpoint")
+    written = [f for f in _files_under(tiny_corpus) if not f.startswith("data" + os.sep)]
+    assert set(written) == {
+        os.path.join(run_dir, "log_0.txt"),
+        os.path.join(ckpt, "saved_models", "model_1.pth"),
+        os.path.join(ckpt, "pgn_checkpoint.log"),
+        os.path.join(ckpt, "optimizer.pth"),
+        os.path.join(ckpt, "scheduler.pth"),
+    }, written
+    log = (tiny_corpus / run_dir / "log_0.txt").read_text()
+    assert "Step 1 of 1" in log and "Top-1 Acc:" in log
+
+
+def test_a_nan_dump_resumes_only_into_its_own_run(tiny_corpus, monkeypatch, run_main):
+    """
+    The NaN guard dumps into the error_checkpoint/ of the run being trained, and
+    `run.py --err-checkpoint` reads it back as one unit: weights, optimizer state
+    and cursor from that one directory. The other run's --err-checkpoint does not
+    see it.
+    """
+    monkeypatch.setattr(sl, "masked_label_smoothing_loss", lambda *a, **k: torch.tensor(float("nan")))
+    data = sl.build_data("10m")
+    try:
+        with pytest.raises(RuntimeError, match="NaN or Inf"):
+            _train_one_step(monkeypatch, data)
+    finally:
+        close_training_data(data)
+
+    err = os.path.join("runs", "10m", "error_checkpoint")
+    assert sorted(os.listdir(err)) == ["optimizer.pth", "pgn_checkpoint.log", "saved_models", "scheduler.pth"]
+    assert not os.path.exists(os.path.join("runs", "default"))
+
+    resumed, kwargs = run_main(["run.py", "--run", "10m", "--err-checkpoint"])
+    assert resumed.cluster.checkpoint_file == os.path.join(err, "pgn_checkpoint.log")
+    assert resumed.saved_models_dir == os.path.join(err, "saved_models")
+    assert kwargs["model_path"] == os.path.join(err, "saved_models", "model_0.pth")
+    assert "optimizer_state_dict" in resumed.cluster.training_checkpoint
+
+    other, kwargs = run_main(["run.py", "--run", "default", "--err-checkpoint"])
+    assert other.cluster.checkpoint_file == os.path.join(
+        "runs", "default", "error_checkpoint", "pgn_checkpoint.log"
+    )
+    assert kwargs["model_path"] is None
+    assert other.cluster.training_checkpoint == {}
 
 
 # --- writers actually land inside the run directory ---------------------------
@@ -210,27 +360,17 @@ def _pgn(*time_controls):
 
 @pytest.fixture
 def dataloader_for_run(tmp_path, monkeypatch):
-    """Reload dataloader under a chosen CHESS_RUN, with tmp_path as the cwd.
+    """chdir into tmp_path and return the dataloader module.
 
-    The module freezes its run name at import, so the variable has to be set
-    before the reload -- which is exactly the ordering run.py relies on.
+    The cluster takes its run as an argument now, so there is nothing to reload.
+    CHESS_RUN is set to garbage: a cluster that consulted it would raise.
     """
-    reloaded = []
-
-    def _load(run_name):
+    def _load():
         monkeypatch.chdir(tmp_path)
-        monkeypatch.setenv("CHESS_RUN", run_name)
-        import chess_engine.utils.dataloader as dl
-        importlib.reload(dl)
-        reloaded.append(dl)
-        return dl
+        monkeypatch.setenv("CHESS_RUN", "no-such-run")
+        return dataloader
 
-    yield _load
-
-    # Restore the module for any test that imported its names earlier.
-    for dl in reloaded:
-        monkeypatch.delenv("CHESS_RUN", raising=False)
-        importlib.reload(dl)
+    return _load
 
 
 @pytest.mark.real_run_logs
@@ -240,8 +380,8 @@ def test_eof_marker_is_written_inside_the_run_dir(tmp_path, dataloader_for_run):
     training.mkdir(parents=True)
     (training / "lichess_elite_2020-01.pgn").write_text(_pgn("600+0", "600+0", "600+0"))
 
-    dl = dataloader_for_run("10m")
-    cluster = dl.DataLoaderCluster(training_mode=True)
+    dl = dataloader_for_run()
+    cluster = dl.DataLoaderCluster("10m", training_mode=True)
     try:
         cluster.get_data(5)      # 3 positions, wrap, 3 more -> EOF marker written
     finally:
@@ -261,7 +401,7 @@ def test_a_bare_dataloader_never_writes_the_corpus_log(tmp_path, dataloader_for_
     test or TestLoader that wrapped a temporary PGN appended a line of noise to
     the real run's log. Only the cluster, which owns the corpus, writes it.
     """
-    dl = dataloader_for_run("10m")
+    dl = dataloader_for_run()
     pgn = tmp_path / "tiny.pgn"
     pgn.write_text(_pgn("600+0"))
 
@@ -285,8 +425,8 @@ def test_a_hostile_checkpoint_env_var_cannot_redirect_a_real_cluster(tmp_path, d
     (training / "lichess_elite_2020-01.pgn").write_text(_pgn("600+0"))
     monkeypatch.setenv("CHESS_CHECKPOINT_DIR", os.path.join("runs", "default", "checkpoint"))
 
-    dl = dataloader_for_run("10m")
-    cluster = dl.DataLoaderCluster(training_mode=True)
+    dl = dataloader_for_run()
+    cluster = dl.DataLoaderCluster("10m", training_mode=True)
     try:
         cluster.save_checkpoint(step=1)
     finally:
@@ -300,7 +440,7 @@ def test_a_hostile_checkpoint_env_var_cannot_redirect_a_real_cluster(tmp_path, d
 
 def test_cluster_plumbs_the_run_filter_into_every_loader(tmp_path, dataloader_for_run):
     """
-    End-to-end plumbing: CHESS_RUN=10m must reach DataLoader.min_tc_seconds. The
+    End-to-end plumbing: the run name 10m must reach DataLoader.min_tc_seconds. The
     filter tests below pass min_tc_seconds to createData directly, so they would
     still pass with this wiring broken.
     """
@@ -308,10 +448,10 @@ def test_cluster_plumbs_the_run_filter_into_every_loader(tmp_path, dataloader_fo
     training.mkdir(parents=True)
     (training / "lichess_elite_2020-01.pgn").write_text(_pgn("600+0"))
 
-    dl = dataloader_for_run("10m")
-    cluster = dl.DataLoaderCluster(training_mode=True)
+    dl = dataloader_for_run()
+    cluster = dl.DataLoaderCluster("10m", training_mode=True)
     try:
-        assert dl.RUN_NAME == "10m"
+        assert cluster.run_name == "10m"
         assert [ldr.min_tc_seconds for ldr in cluster.loaders] == [300]
         # The cursor was created under this run, not the default one.
         assert cluster.checkpoint_file == os.path.join("runs", "10m", "checkpoint", "pgn_checkpoint.log")
@@ -327,13 +467,24 @@ def test_default_run_plumbs_no_filter(tmp_path, dataloader_for_run):
     training.mkdir(parents=True)
     (training / "lichess_elite_2020-01.pgn").write_text(_pgn("60+0"))
 
-    dl = dataloader_for_run("default")
-    cluster = dl.DataLoaderCluster(training_mode=True)
+    dl = dataloader_for_run()
+    cluster = dl.DataLoaderCluster("default", training_mode=True)
     try:
         assert [ldr.min_tc_seconds for ldr in cluster.loaders] == [None]
     finally:
         for ldr in cluster.loaders:
             ldr.fp.close()
+
+
+@pytest.mark.parametrize("bad", [None, "", "nope"])
+def test_cluster_refuses_a_missing_or_unknown_run(bad, tmp_path, dataloader_for_run, monkeypatch):
+    """No fallback to CHESS_RUN or the default run, and nothing written first."""
+    dl = dataloader_for_run()
+    # A valid name in the environment, so a None that fell back to it would pass.
+    monkeypatch.setenv("CHESS_RUN", "10m")
+    with pytest.raises(ValueError):
+        dl.DataLoaderCluster(bad, training_mode=True)
+    assert not (tmp_path / "runs").exists()
 
 
 # --- time-control filter ------------------------------------------------------
@@ -594,11 +745,11 @@ def test_empty_refill_guard_names_the_filter(tmp_path, dataloader_for_run):
     training.mkdir(parents=True)
     (training / "lichess_elite_2020-01.pgn").write_text(_pgn_no_tc("Rated Blitz game"))
 
-    dl = dataloader_for_run("10m")
+    dl = dataloader_for_run()
     monkeypatch_max = dl.MAX_EMPTY_REFILLS
     dl.MAX_EMPTY_REFILLS = 2
     try:
-        cluster = dl.DataLoaderCluster(training_mode=True)
+        cluster = dl.DataLoaderCluster("10m", training_mode=True)
         with pytest.raises(RuntimeError, match="rejected by the >= 300s time-control filter"):
             cluster.get_data(1)
     finally:

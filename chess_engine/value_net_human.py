@@ -146,7 +146,7 @@ LR = 1e-3
 WEIGHT_DECAY = 1e-4
 BATCH = 1280
 LR_DECAY_EVERY_STEPS = 5000
-# supervised_learning.py:52. The equal-compute control pairs HV's step N with
+# supervised_learning.batch_size. The equal-compute control pairs HV's step N with
 # the supervised run's step N, which is only equal DATA when the batch matches.
 SUPERVISED_BATCH = 1280
 LR_DECAY_GAMMA = 0.99

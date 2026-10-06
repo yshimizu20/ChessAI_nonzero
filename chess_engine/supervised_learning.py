@@ -1,9 +1,21 @@
+"""Supervised policy/value training on the lichess elite corpus.
+
+Importing this module does no work: it picks no device, opens no file and does
+not resolve a run. The entry point chooses the run once and passes it down:
+
+    device = select_device()
+    data = build_data(run_name)      # cluster, validation set, save directory
+    train(data, ..., device=device)
+
+run.py is that entry point; `python -m chess_engine.supervised_learning` is a
+second one for profiling.
+"""
 import os
 import json
 import math
+from dataclasses import dataclass
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 from torch.amp import autocast, GradScaler
 import cProfile
 import pstats
@@ -12,9 +24,10 @@ from pstats import SortKey
 import sys
 from collections import deque
 
+from chess_engine.losses import masked_label_smoothing_loss
 from chess_engine.model.model import ChessModel
 from chess_engine.utils import run_config
-from chess_engine.utils.dataloader import RUN_NAME, DataLoaderCluster, TestLoader
+from chess_engine.utils.dataloader import DataLoaderCluster, TestLoader
 from chess_engine.utils.debug_visualization import (
     decode_uci_move,
     decanon_move,
@@ -22,19 +35,20 @@ from chess_engine.utils.debug_visualization import (
     visualize_board_ascii,
 )
 
+
+def select_device():
+    """Pick cuda, then mps, then cpu, and print the choice."""
+    if torch.cuda.is_available():
+        device = torch.device("cuda")
+    elif torch.backends.mps.is_available():
+        device = torch.device("mps")
+    else:
+        device = torch.device("cpu")
+    print(f"Using device: {device}")
+    return device
+
+
 # Hyperparameters
-if torch.cuda.is_available():
-    device = torch.device("cuda")
-elif torch.backends.mps.is_available():
-    device = torch.device("mps")
-else:
-    device = torch.device("cpu")
-print(f"Using device: {device}")
-
-# GradScaler for mixed precision training stability (CUDA only)
-use_scaler = device.type == "cuda"
-scaler = GradScaler() if use_scaler else None
-
 lr = 1e-3
 
 # Positions per optimizer step. This value used to reach DataLoaderCluster as a
@@ -70,22 +84,46 @@ WARMUP_STEPS = 1000
 
 PRINT_MAX_LOGITS = False
 
-LABEL_SMOOTHING = 0.1
+VALIDATION_PGN = "data/validation/lichess_elite_2020-06.pgn"
 
-# When MASK_ILLEGAL_MOVES_TRAINING=True, we need training_mode=False to generate legal masks
-# RUN_NAME is imported, not re-resolved: dataloader froze it at its own import,
-# and the cluster below is built from that same frozen value. Re-reading CHESS_RUN
-# here would let a process that changed the variable between the two imports write
-# its logs and error dumps to one run while the cluster feeds it another run's data.
-cluster = DataLoaderCluster(training_mode=not MASK_ILLEGAL_MOVES_TRAINING)
-testing_iterator = TestLoader("data/validation/lichess_elite_2020-06.pgn")
 
-# Where periodic model saves go. Derived from the cluster's checkpoint file so an
-# --err-checkpoint run keeps weights, optimizer state and the PGN cursor in one
-# directory; run.py reads the weights back from the same place. Without this the
-# weights land in checkpoint/ while the optimizer state goes to error_checkpoint/,
-# and a later plain run pairs new weights with a stale optimizer.
-saved_models_dir = os.path.join(os.path.dirname(cluster.checkpoint_file) or ".", "saved_models")
+@dataclass(frozen=True)
+class TrainingData:
+    """The data side of one training run: corpus cluster and validation set.
+
+    The run is not stored separately. It is read from the cluster, which was
+    built for it, so the run that logs and error dumps are written to cannot
+    differ from the run whose data is being trained on.
+    """
+
+    cluster: DataLoaderCluster
+    testing_iterator: TestLoader
+
+    @property
+    def run_name(self):
+        return self.cluster.run_name
+
+    @property
+    def saved_models_dir(self):
+        # Where periodic model saves go. Derived from the cluster's checkpoint file so an
+        # --err-checkpoint run keeps weights, optimizer state and the PGN cursor in one
+        # directory; run.py reads the weights back from the same place. Without this the
+        # weights land in checkpoint/ while the optimizer state goes to error_checkpoint/,
+        # and a later plain run pairs new weights with a stale optimizer.
+        return os.path.join(os.path.dirname(self.cluster.checkpoint_file) or ".", "saved_models")
+
+
+def build_data(run_name):
+    """Open the corpus and validation set for `run_name`.
+
+    This is where a run's PGN cursor and training state are loaded, so it is the
+    first point that touches runs/<run_name>/. An unknown run name raises
+    ValueError (from DataLoaderCluster) rather than falling back to the default.
+    """
+    # When MASK_ILLEGAL_MOVES_TRAINING=True, we need training_mode=False to generate legal masks
+    cluster = DataLoaderCluster(run_name, training_mode=not MASK_ILLEGAL_MOVES_TRAINING)
+    testing_iterator = TestLoader(VALIDATION_PGN)
+    return TrainingData(cluster=cluster, testing_iterator=testing_iterator)
 
 
 def quantile_subsample(flat):
@@ -116,89 +154,6 @@ def quantile_subsample(flat):
     while math.gcd(stride, 73 * 64) != 1:
         stride += 1
     return flat[::stride].contiguous()
-
-
-def masked_label_smoothing_loss(logits, targets, legal_masks=None, smoothing=LABEL_SMOOTHING):
-    """
-    Cross-entropy loss with label smoothing over the full 8×8×73 policy output.
-
-    Flattens the spatial policy to (batch, 4672) and treats it as a single
-    distribution over all possible (square, plane) combinations. This ensures
-    gradients flow for both "which square to move from" and "which move type",
-    matching the behavior of the original flat-1968 loss.
-
-    Args:
-        logits: Raw policy logits, shape (batch, 73, 8, 8)
-        targets: Move labels, shape (batch, 2) where each row is [from_square, plane_index]
-                 - from_square: 0-63 (square index)
-                 - plane_index: 0-72 (which of the 73 move types)
-        legal_masks: Boolean mask, shape (batch, 8, 8, 73). True = legal move.
-                     If None, no masking is applied.
-        smoothing: Label smoothing factor (0.0 = no smoothing)
-
-    Returns:
-        Scalar loss (mean over batch)
-    """
-    batch_size = logits.size(0)
-    device = logits.device
-
-    # Workaround for a PyTorch 2.5.1 MPS bug: the permute below makes `logits`
-    # non-contiguous, so in the backward pass the gradient reaching the final
-    # policy Conv2d(C, 73, 1) is non-contiguous and MPS conv-backward calls
-    # .view() on it -> "view size is not compatible ..." crash. Forcing the
-    # gradient contiguous here fixes it. Only needed on MPS; CPU/CUDA handle the
-    # non-contiguous grad fine. (Exposed by T14 removing the trailing BatchNorm,
-    # whose backward previously re-contiguified this gradient.)
-    if logits.requires_grad and logits.device.type == "mps":
-        logits.register_hook(lambda grad: grad.contiguous())
-
-    # Permute to (batch, 8, 8, 73) then flatten to (batch, 4672)
-    # Layout after permute: (batch, rank, file, plane)
-    # Layout after reshape: [rank0_file0_plane0, ..., rank0_file0_plane72, rank0_file1_plane0, ...]
-    logits_flat = logits.permute(0, 2, 3, 1).reshape(batch_size, -1)  # (batch, 4672)
-
-    # Extract from_square and plane_index from targets
-    from_squares = targets[:, 0]  # (batch,)
-    plane_indices = targets[:, 1]  # (batch,)
-
-    # Compute flat target index: from_square * 73 + plane_index
-    # This matches the reshape layout above: square s occupies indices [s*73, s*73+73)
-    flat_targets = from_squares * 73 + plane_indices  # (batch,)
-
-    if legal_masks is not None:
-        # Flatten legal mask to (batch, 4672) - same layout as logits_flat
-        legal_masks_flat = legal_masks.reshape(batch_size, -1)  # (batch, 4672)
-
-        # Mask illegal moves to -inf
-        logits_flat = logits_flat.masked_fill(~legal_masks_flat, float('-inf'))
-
-        if smoothing > 0.0:
-            # Count legal moves per sample (across entire board)
-            num_legal = legal_masks_flat.sum(dim=1, keepdim=True).float()  # (batch, 1)
-
-            # Build soft target distribution: uniform smoothing over ALL legal moves on the board
-            smooth_targets = torch.zeros_like(logits_flat)  # (batch, 4672)
-            smooth_targets[legal_masks_flat] = 1.0
-            smooth_targets = smooth_targets / num_legal * smoothing
-
-            # Add (1 - smoothing) weight to the true target
-            smooth_targets.scatter_add_(
-                1, flat_targets.unsqueeze(1),
-                torch.full_like(flat_targets.unsqueeze(1), 1.0 - smoothing, dtype=logits_flat.dtype)
-            )
-
-            # Compute log_softmax over all 4672 options
-            log_probs = F.log_softmax(logits_flat, dim=1)
-
-            # Zero out -inf entries to avoid NaN
-            log_probs = log_probs.masked_fill(~legal_masks_flat, 0.0)
-
-            # Cross-entropy with soft targets
-            policy_loss = -(smooth_targets * log_probs).sum(dim=1).mean()
-            return policy_loss
-
-    # No masking or no smoothing: use standard cross-entropy
-    return F.cross_entropy(logits_flat, flat_targets, label_smoothing=smoothing)
 
 
 def print_profile_stats(profiler, output_file="profile_results.txt"):
@@ -257,19 +212,21 @@ def print_profile_stats(profiler, output_file="profile_results.txt"):
     print("=" * 80 + "\n")
 
 
-def profile_training(start_step=0, profile_steps=20, model_path=None, output_file=None):
+def profile_training(data, start_step=0, profile_steps=20, model_path=None, output_file=None, device=None):
     """
     Run training with cProfile enabled for performance analysis.
 
     Args:
+        data: TrainingData from build_data
         start_step: Starting step number
         profile_steps: Number of steps to profile
         model_path: Path to pre-trained model (optional)
         output_file: Where to save profiling results. Defaults to this run's
                      directory, so profiling both runs does not overwrite one result.
+        device: torch.device to train on; None picks one with select_device()
     """
     if output_file is None:
-        output_file = run_config.log_path("profile_results.txt", RUN_NAME)
+        output_file = run_config.log_path("profile_results.txt", data.run_name)
 
     print(f"Starting profiling for {profile_steps} steps...")
     print("This will help identify performance bottlenecks.\n")
@@ -280,11 +237,13 @@ def profile_training(start_step=0, profile_steps=20, model_path=None, output_fil
     # Profile the training function
     profiler.enable()
     train(
+        data,
         start_step=start_step,
         end_step=start_step + profile_steps,
         model_path=model_path,
         profile_mode=True,
         profile_steps=profile_steps,
+        device=device,
     )
     profiler.disable()
 
@@ -297,8 +256,11 @@ def _save_error_checkpoint(model, optimizer, scheduler, scaler, cluster, step):
     Save a full training snapshot to this run's error_checkpoint/ when a numerical
     error occurs. Mirrors the structure of the run's checkpoint/ exactly so training
     can be resumed from here. Directory is created if it does not exist.
+
+    The run comes from `cluster`, the same object whose cursor is dumped below,
+    so the dump cannot land in a different run from the data it describes.
     """
-    error_dir = run_config.error_checkpoint_dir(RUN_NAME)
+    error_dir = run_config.error_checkpoint_dir(cluster.run_name)
     error_models_dir = os.path.join(error_dir, "saved_models")
     os.makedirs(error_models_dir, exist_ok=True)
 
@@ -328,13 +290,29 @@ def _save_error_checkpoint(model, optimizer, scheduler, scaler, cluster, step):
 
 
 def train(
+    data,
     start_step=0,
     end_step=1000,
     model_path=None,
     profile_mode=False,
     profile_steps=20,
     debug_print=False,
+    device=None,
 ):
+    """Train on `data` (from build_data). Every path written derives from its run.
+
+    device: torch.device to train on; None picks one with select_device().
+    """
+    cluster = data.cluster
+    testing_iterator = data.testing_iterator
+    saved_models_dir = data.saved_models_dir
+    if device is None:
+        device = select_device()
+
+    # GradScaler for mixed precision training stability (CUDA only)
+    use_scaler = device.type == "cuda"
+    scaler = GradScaler() if use_scaler else None
+
     model = ChessModel()
     if model_path is not None:
         model.load_state_dict(torch.load(model_path, weights_only=True))
@@ -342,7 +320,7 @@ def train(
 
     # Per-run log. Two runs forked from the same checkpoint share a start_step,
     # so at the repo root they would interleave into one unparseable file.
-    log_path = run_config.log_path(f"log_{start_step}.txt", RUN_NAME)
+    log_path = run_config.log_path(f"log_{start_step}.txt", data.run_name)
 
     policy_criterion = nn.CrossEntropyLoss()
     value_criterion = nn.MSELoss()
@@ -711,6 +689,12 @@ def train(
 
 
 if __name__ == "__main__":
+    # The run comes from CHESS_RUN (unset means the default run); an unknown name
+    # raises. run.py is the entry point that takes --run.
+    run_name = run_config.resolve_run_name()
+    device = select_device()
+    data = build_data(run_name)
+
     # Check for command-line arguments
     if len(sys.argv) > 1 and sys.argv[1] == "--profile":
         # Profiling mode: run limited steps and analyze performance
@@ -721,7 +705,7 @@ if __name__ == "__main__":
             except ValueError:
                 print(f"Invalid step count: {sys.argv[2]}, using default 20")
 
-        profile_training(profile_steps=profile_steps)
+        profile_training(data, profile_steps=profile_steps, device=device)
     else:
         # Normal training mode
-        train()
+        train(data, device=device)
