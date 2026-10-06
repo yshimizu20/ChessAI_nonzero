@@ -1,0 +1,22 @@
+# step 2 gate 2 (provisional B) and gate 3 (Elo sanity), day runs at f6394fb, 2026-10-06 00:03:02
+# machine in use: agent 1's CPU gates and another session's pytest ran at the same time (see the load columns)
+$ python bench/batched_mcts/summarize_arena.py pick_b results/mcts_speed step2_gate2_day_B8 step2_gate2_day_B16 step2_gate2_day_B32
+| run | rev | device | workers | B | freeze | s/game | W-L-D (unf) | Elo +/- SE | plies | mean batch | load1 min-max | GPU mean | flagged | verdict |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| step2_gate2_day_B8 | f6394fb | mps | 8 | 8 | on | 4.042 | 214-191-93 (2) | +16.1 +/- 14.1 | 109 | 4.0 | 2.4-175.2 | 55% | 36% / 26 | CONTAMINATED |
+| step2_gate2_day_B16 | f6394fb | mps | 8 | 16 | on | 3.027 | 214-191-93 (2) | +16.1 +/- 14.1 | 109 | 7.3 | 11.1-54.5 | 50% | 43% / 49 | CONTAMINATED |
+| step2_gate2_day_B32 | f6394fb | mps | 8 | 32 | on | 2.304 | 214-191-93 (2) | +16.1 +/- 14.1 | 109 | 11.7 | 8.6-61.1 | 50% | 18% / 12 | CONTAMINATED |
+B=32 fastest B=32 at 2.304 s/game PROVISIONAL (not clean: step2_gate2_day_B8, step2_gate2_day_B16, step2_gate2_day_B32)
+exit 1 (1 = PROVISIONAL or INVALID)
+$ python bench/batched_mcts/summarize_arena.py elo_band results/mcts_speed step2_gate3_day_seq_cpu_w8 step2_gate2_day_B32
+elo_band: step2_gate3_day_seq_cpu_w8 +16.1 +/- 14.1, step2_gate2_day_B32 +16.1 +/- 14.1: |dElo| 0.0 vs band 39.7 -> INSIDE
+exit 0 (0 = inside)
+$ python bench/batched_mcts/summarize_arena.py table results/mcts_speed step2_gate3_day_seq_cpu_w8
+| run | rev | device | workers | B | freeze | s/game | W-L-D (unf) | Elo +/- SE | plies | mean batch | load1 min-max | GPU mean | flagged | verdict |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| step2_gate3_day_seq_cpu_w8 | f6394fb | cpu | 8 | - | on | 1.339 | 214-191-93 (2) | +16.1 +/- 14.1 | 109 | - | 8.2-21.1 | 5% | 20% / 3 | CONTAMINATED |
+# sha256 of each results.json (per game, with UCI move lists):
+step2_gate2_day_B8 cfe873286554872d
+step2_gate2_day_B16 cfe873286554872d
+step2_gate2_day_B32 cfe873286554872d
+step2_gate3_day_seq_cpu_w8 cfe873286554872d
