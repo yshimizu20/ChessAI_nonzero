@@ -1,0 +1,9 @@
+step 3 gate 1 (tasks/todo_cpu_analysis.md §5): self-play parts before (f6394fb) vs after (98e5a32), 2026-10-05
+command, from each git-archive snapshot: python -m chess_engine.selfplay_gen --model runs/default/expert_iter/gen_03/model.pth --games 64 --chunk 16 --workers 4 --seed 7 --device cpu --lockstep off
+f6394fb: done: 64 games kept, 0 capped, 4610 positions, W-D-L 50-3-11, mean plies 72.03, wall 463s
+98e5a32: done: 64 games kept, 0 capped, 4610 positions, W-D-L 50-3-11, mean plies 72.03, wall 447s
+python bench/batched_mcts/compare_parts.py <out root> f6394fb 98e5a32  (exit 0):
+98e5a32 vs f6394fb: 4/4 parts byte-identical; missing -; extra -; arrays differing -; positions with different pi 0 of 4610; max |d pi| 0.0000 -> IDENTICAL
+exit 0
+gate_6b.py gen_03 on|off (from 98e5a32): step3_gate1_6b_reuse_on.json / _off.json, identical true both
+pytest -q (from 98e5a32): 788 passed, 20 skipped, 2 warnings in 1021.09s (0:17:01)

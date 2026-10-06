@@ -1,0 +1,33 @@
+{
+ "gate": "6b",
+ "tree_reuse": "on",
+ "identical": true,
+ "sha256": {
+  "sequential": "6cf2188c46db3bc6",
+  "lockstep": "6cf2188c46db3bc6"
+ },
+ "bytes": 68206,
+ "positions": 1417,
+ "stats": {
+  "games_kept": 16,
+  "capped": 0,
+  "W": 12,
+  "D": 2,
+  "L": 2
+ },
+ "seconds": {
+  "sequential": 138.6,
+  "lockstep": 168.0
+ },
+ "steps": 10264,
+ "batch_hist": {
+  "1": 739,
+  "2": 445,
+  "3": 94,
+  "4": 216,
+  "5": 745,
+  "6": 1485,
+  "7": 269,
+  "8": 6271
+ }
+}
