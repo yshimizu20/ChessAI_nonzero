@@ -88,6 +88,16 @@ def test_one_model_batch_order_and_reinsertion(fake_search):
     assert sorted(fake_search) == sorted((b, ("out", M0, b)) for _, bs in calls for b in bs)
 
 
+def test_refill_only_after_the_step(fake_search):
+    """A game that ends mid-step frees its slot for the next fill only: a
+    survivor re-inserted later in the same step stays ahead of the newcomer,
+    and the newcomer is made after every send of the step."""
+    spec = [("A", [(1, 0)]), ("B", [(1, 0), (1, 0)]), ("C", [(1, 0)])]
+    out, calls, _ = run(spec, batch_games=2, log=fake_search)  # one timeline
+    assert calls == [(M0, ["A0#0", "B0#0"]), (M0, ["B1#0", "C0#0"])]
+    assert fake_search.index(("made", "C")) > fake_search.index(("B0#0", ("out", M0, "B0#0")))
+
+
 def test_two_models_group_order(fake_search):
     """Groups go 0 then 1 every step; inside a group, `live` order."""
     spec = [("X", [(1, 0), (1, 1)]), ("Y", [(1, 1), (1, 0)]), ("Z", [(1, 1), (1, 1)])]

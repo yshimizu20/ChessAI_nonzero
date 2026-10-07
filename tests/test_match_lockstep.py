@@ -156,10 +156,11 @@ def test_lockstep_search_without_request(monkeypatch, paths):
     jobs = match.build_jobs(4, seed=5)
     want = [match._play_job(j) for j in jobs]
     real = mcts.search_coroutine
-    model_of = {}
+    model_of, forced = {}, []
 
     def search(board, **kw):
         if len(board.move_stack) % 2 == 0:
+            forced.append(1)
             model = model_of[board.turn]
             return mcts.drive(real(board, **kw), mcts._single_evaluator(model, CPU))
         return (yield from real(board, **kw))
@@ -175,6 +176,7 @@ def test_lockstep_search_without_request(monkeypatch, paths):
 
     monkeypatch.setattr(lockstep, "search_coroutine", search)
     assert play(jobs, 2) == want
+    assert forced  # the no-request path ran
 
 
 @pytest.mark.parametrize("extra", [

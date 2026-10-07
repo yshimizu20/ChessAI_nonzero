@@ -335,6 +335,7 @@ def _lockstep_game(job, opts, open_plies, max_plies, temperature):
         if reuse_on:
             trees[board.turn] = (root, len(board.move_stack))
         move = pick_move(root, temperature)
+        root = None  # not held through the next search (a kept tree lives in `trees`)
 
 
 def play_jobs_lockstep(jobs, batch_games, batch_hist=None):

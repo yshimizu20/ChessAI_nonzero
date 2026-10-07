@@ -23,6 +23,13 @@ Every non-empty group is evaluated before any search receives its output,
 so an evaluator exception leaves no game half-advanced. StopIteration is
 caught only around a game's or a search's next()/send(), never around the
 evaluator.
+
+Checks the two loops did not have (they only change how a broken call
+fails): batch_games < 1 is refused for self-play too (it used to end in a
+KeyError, or return empty arrays for no games); an evaluator that returns a
+wrong number of outputs raises before any search moves on (it used to be
+truncated by zip); a request without prior_temp is accepted (the arena's
+never carry one), and the caller's kwargs dict is not mutated.
 """
 
 from collections import deque

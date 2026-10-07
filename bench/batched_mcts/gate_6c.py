@@ -59,11 +59,11 @@ def _game_boards(g):
     boards = []
     with torch.no_grad():
         try:
-            board, kwargs = next(game)
+            board, kwargs, _ = next(game)
             while True:
                 boards.append(board.copy())
                 root = run_search(_M["model"], board, cpu, **kwargs)
-                board, kwargs = game.send(root)
+                board, kwargs, _ = game.send(root)
         except StopIteration:
             pass
     return g, boards
