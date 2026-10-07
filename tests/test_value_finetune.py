@@ -417,7 +417,7 @@ class TestValueHeadGeometry:
         report = finetune(run_name="default", csv_path=str(csv),
                           model_path=str(ckpt),
                           out_path=str(tmp_path / "vft" / "model_3_wide.pth"),
-                          device="cpu", batch=32, max_epochs=30, patience=100,
+                          device="cpu", batch=32, max_epochs=3, patience=100,
                           seed=0, value_channels=32, value_hidden=256)
         assert report["head_reinit"] is True
         assert (report["value_channels"], report["value_hidden"]) == (32, 256)

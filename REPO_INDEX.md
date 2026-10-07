@@ -128,6 +128,10 @@ Finds latest `checkpoint/saved_models/model_{step}.pth`, resumes training for **
 ---
 
 ## Tests — `tests/` (CI: `.github/workflows/tests.yml`, py3.9/3.10/3.11, `pytest -v`)
+- **Local loop** (CI still runs the full suite serially on every push):
+  - `python tests/affected.py -- -n 4` — only the test files whose import closure (or conftest's) contains a file changed since the last push; `--explain` says why each was picked, `--list` only lists. Docs/notebooks select nothing; conftest/requirements/unplaceable files run everything.
+  - `pytest -n 4` — whole suite on 4 xdist workers (~2 min vs ~8 serial). `pytest --lf -x` reruns last failures.
+  - `conftest.py` pins `OMP_NUM_THREADS=1`: tiny nets run faster single-threaded, and workers don't oversubscribe.
 - `test_73_plane_encoding.py` — 73-plane encode/decode round-trips.
 - `test_canonicalization.py` — `rot`, `canonicalize_move`, canonical state symmetry White vs Black.
 - `test_gamma_discounting.py` — gamma value-target decay (real games; params 0.99/0.95/1.0).
