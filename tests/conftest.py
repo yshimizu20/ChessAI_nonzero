@@ -1,6 +1,17 @@
 """
 Shared fixtures and utilities for ChessAI tests.
 """
+import os
+
+# One intra-op thread for the whole session, set before anything imports torch.
+# The test nets are tiny: on a 14-core Mac, OpenMP's default pool spends more
+# time spinning (sys time) than computing, and test_lockstep/test_tree_reuse
+# ran ~1.4-1.7x slower. It also makes every test run at the same count: before,
+# test_tree_reuse's gen_03 test set 1 thread for every file after it, locally
+# only. An env var (not torch.set_num_threads) reaches subprocess tests too.
+for _var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ.setdefault(_var, "1")
+
 import pytest
 import chess
 import chess.pgn
