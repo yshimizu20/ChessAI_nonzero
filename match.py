@@ -33,6 +33,13 @@ Examples:
     python match.py --model-a 100000 --model-b 50000 --engine mcts --games 500 \
         --device mps --workers 8 --lockstep on --lockstep-games 16
 
+--tree-reuse on (the default since 2026-10-07; mcts only): each side starts
+its search from the subtree of its previous search. With --dirichlet-eps 0 a
+reused search matched the fresh search's move on every ply tested
+(tasks/todo_tree_reuse.md) with fewer evaluations; an arena is still not
+byte-identical to an off one. --tree-reuse off (or -a/-b off on an mcts side)
+prints a warning. Arenas before 2026-10-07 ran off.
+
 --cpu-freeze on (the default; --device cpu only): every net is loaded with
 play.load_model(inference=True), a frozen channels_last copy (play.freeze_for_cpu).
 A 500-game gen_03 vs gen_00 arena at 5 workers ran 1.79x faster than eager
@@ -65,6 +72,7 @@ seeds do not depend on --lockstep-games or --workers.
 import argparse
 import json
 import random
+import sys
 import time
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
@@ -411,6 +419,17 @@ def bar(n, total):
     return "█" * width
 
 
+def reuse_warning(engine_a, engine_b, reuse_a, reuse_b):
+    """Warning when an mcts side plays with tree reuse off, or None. Not a
+    refusal: off is a valid search, only slower (reuse is the default)."""
+    off = [name for name, engine, reuse in (("A", engine_a, reuse_a), ("B", engine_b, reuse_b))
+           if engine == "mcts" and reuse == "off"]
+    if not off:
+        return None
+    return (f"warning: tree reuse is off for Model {' and '.join(off)}: each search "
+            f"starts fresh, so the arena is slower than the default (--tree-reuse on)")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--model-a", required=True, help="run number or checkpoint path (Model A)")
@@ -448,10 +467,11 @@ def main():
     parser.add_argument("--repetition-draws-b", default=None, choices=["on", "off"],
                         help="mcts: --repetition-draws for Model B "
                              "(defaults to --repetition-draws)")
-    parser.add_argument("--tree-reuse", default="off", choices=["on", "off"],
+    parser.add_argument("--tree-reuse", default="on", choices=["on", "off"],
                         help="mcts: each side starts its search from the subtree "
                              "of its previous search under the two moves played "
-                             "since, topped up to --sims root visits")
+                             "since, topped up to --sims root visits (default on; "
+                             "off prints a warning)")
     parser.add_argument("--tree-reuse-a", default=None, choices=["on", "off"],
                         help="mcts: --tree-reuse for Model A (defaults to --tree-reuse)")
     parser.add_argument("--tree-reuse-b", default=None, choices=["on", "off"],
@@ -497,6 +517,8 @@ def main():
     rep_b = args.repetition_draws_b or args.repetition_draws
     reuse_a = args.tree_reuse_a or args.tree_reuse
     reuse_b = args.tree_reuse_b or args.tree_reuse
+    if (msg := reuse_warning(engine_a, engine_b, reuse_a, reuse_b)) is not None:
+        print(f"match: {msg}", file=sys.stderr)
     lockstep = args.lockstep == "on"
     if lockstep:
         if engine_a != "mcts" or engine_b != "mcts":

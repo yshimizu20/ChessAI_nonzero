@@ -55,7 +55,8 @@ def cases(model_a, model_b):
             "-m", "chess_engine.selfplay_gen", "--model", model_a, "--out-dir", "{d}/sp",
             "--games", str(SELFPLAY_GAMES), "--chunk", str(SELFPLAY_GAMES), "--workers", "1",
             "--seed", "5", "--device", "cpu", "--lockstep", "on", "--lockstep-games", str(b)])
-        for arm, extra in (("off", []), ("reuse_a", ["--tree-reuse-a", "on"])):
+        for arm, extra in (("off", ["--tree-reuse", "off"]),
+                           ("reuse_a", ["--tree-reuse", "off", "--tree-reuse-a", "on"])):
             out[f"arena_{arm}_B{b}"] = ("arena", [
                 "match.py", "--model-a", model_a, "--model-b", model_b, "--engine", "mcts",
                 "--games", str(ARENA_GAMES), "--seed", "0", "--device", "cpu",

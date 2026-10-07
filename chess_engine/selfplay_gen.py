@@ -14,7 +14,8 @@ that hit --max-plies are discarded whole (no trustworthy z) and counted as
 --tree-reuse on (default off): the next search starts from the subtree under
 the move just played (mcts.subtree / run_search reuse_root) and tops its root
 up to --sims visits, so pi keeps the same total mass but about half of it was
-searched before this root got its Dirichlet noise. Off is today's search.
+searched before this root got its Dirichlet noise. Off is today's search;
+on prints a warning (training data searched partly before the root noise).
 
 --lockstep on (default off): each worker plays --lockstep-games games of its
 chunk at once. Every step collects the one position each game's search is
@@ -369,10 +370,23 @@ def chunk_warning(args):
     return None
 
 
+def reuse_warning(args):
+    """Warning when self-play reuses trees, or None. Not a refusal: reuse is
+    faster, but part of each pi was searched before the root's Dirichlet
+    noise, so the training data differs from the default (off)."""
+    if args.tree_reuse == "on":
+        return ("warning: --tree-reuse on: about half of each move's visits were "
+                "searched before this root's Dirichlet noise, so pi differs from the "
+                "default (off) search")
+    return None
+
+
 def generate(args):
     if (msg := validate(args)) is not None:
         return fail(msg)
     if (msg := chunk_warning(args)) is not None:
+        print(f"selfplay_gen: {msg}", file=sys.stderr)
+    if (msg := reuse_warning(args)) is not None:
         print(f"selfplay_gen: {msg}", file=sys.stderr)
     state_dict = torch.load(args.model, map_location="cpu", weights_only=True)
     if is_policy_only(state_dict):
