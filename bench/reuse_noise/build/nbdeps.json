@@ -1,0 +1,18 @@
+{
+  "_why": "reuse_noise_results reads the 512-game run's ply rows, game rows and worker metas through reuse_noise_lib (tasks/todo_reuse_noise.md \u00a78); a changed input makes its outputs stale.",
+  "bench/reuse_noise/reuse_noise_results.ipynb": [
+    "bench/reuse_noise/results/rn_games_w0.jsonl",
+    "bench/reuse_noise/results/rn_games_w1.jsonl",
+    "bench/reuse_noise/results/rn_games_w2.jsonl",
+    "bench/reuse_noise/results/rn_games_w3.jsonl",
+    "bench/reuse_noise/results/rn_meta_w0.json",
+    "bench/reuse_noise/results/rn_meta_w1.json",
+    "bench/reuse_noise/results/rn_meta_w2.json",
+    "bench/reuse_noise/results/rn_meta_w3.json",
+    "bench/reuse_noise/results/rn_w0.jsonl",
+    "bench/reuse_noise/results/rn_w1.jsonl",
+    "bench/reuse_noise/results/rn_w2.jsonl",
+    "bench/reuse_noise/results/rn_w3.jsonl",
+    "bench/reuse_noise/reuse_noise_lib.py"
+  ]
+}

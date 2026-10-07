@@ -1,0 +1,30 @@
+{
+ "worker": 0,
+ "games": [
+  0,
+  1,
+  2,
+  3
+ ],
+ "n_games": 4,
+ "seed": 11,
+ "cfg": {
+  "sims": 100,
+  "c_puct": 1.5,
+  "dirichlet_eps": 0.25,
+  "dirichlet_alpha": 0.3,
+  "temp_plies": 30,
+  "max_plies": 300,
+  "repetition_draws": true,
+  "tree_reuse": false,
+  "start_fen": null
+ },
+ "model": "/Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_03/model.pth",
+ "model_sha256": "1ab412b3cbaed2ed64c255059eef3a66af5a4d3b9f84872a679da09b0b0ae1e7",
+ "git_commit": "de4a328ac4e8268cbcfafd8cc2b7a986ede5d090",
+ "torch": "2.5.1",
+ "threads": 1,
+ "wall_seconds": 80.42011189460754,
+ "plies_searched": 340,
+ "finished_utc": "2026-10-07T05:37:42.672242+00:00"
+}
