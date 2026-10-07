@@ -1,0 +1,4 @@
+{"game": 0, "game_seed": 11000033, "final_ply": 57, "termination": "CHECKMATE", "rows": 56, "plies_one_move": 1, "plies_no_reuse": 0}
+{"game": 1, "game_seed": 11000034, "final_ply": 109, "termination": "CHECKMATE", "rows": 108, "plies_one_move": 3, "plies_no_reuse": 0}
+{"game": 2, "game_seed": 11000035, "final_ply": 61, "termination": "CHECKMATE", "rows": 60, "plies_one_move": 2, "plies_no_reuse": 0}
+{"game": 3, "game_seed": 11000036, "final_ply": 113, "termination": "CHECKMATE", "rows": 112, "plies_one_move": 5, "plies_no_reuse": 0}
