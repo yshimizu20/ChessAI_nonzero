@@ -56,8 +56,11 @@ live: its edge count is subtracted from every ancestor (its value sum was
 exactly 0.0, so no `w` changes), and the edge is re-created by the next
 simulation through it, under the new path.
 
-The search never mutates the caller's board: every simulation runs on a
-`board.copy()`. With `reuse_root` it does mutate that tree.
+The search never mutates the caller's board. It makes one private copy per
+search (one `Board.copy()`, whose cost grows with the game's move stack);
+each simulation pushes its moves on that copy and pops back to the root in a
+`finally`, so an evaluator exception or a closed coroutine still leaves it at
+the root. With `reuse_root` the search does mutate that tree.
 
 The search is a coroutine (`search_coroutine`) so one implementation serves
 both the sequential search and lockstep batching across games. It yields
@@ -394,13 +397,14 @@ def search_coroutine(board, num_simulations=100, c_puct=1.5, dirichlet_eps=0.0,
     value from that board's side to move. Returns the root (as
     StopIteration.value). need_value is False for the fresh root's request
     (its value is discarded) and True for every leaf; a reused root makes no
-    root request. The root request's board is `board` itself, a leaf's is a
-    private copy holding the leaf position; neither may be mutated by the
-    evaluator. A search whose simulations all end at terminals returns
-    without yielding. run_search's argument checks (num_simulations, no legal
-    move, a bad reuse_root or spent budget) raise on the first next(), before
-    any request; "no encodable legal moves" raises in the send() that
-    delivers the empty priors.
+    root request. The root request's board is `board` itself; a leaf's is the
+    search's private board, which holds the leaf position only until the next
+    send() (the search then pops it back to the root): copy it to keep it.
+    Neither may be mutated by the evaluator. A search whose simulations all
+    end at terminals returns without yielding. run_search's argument checks
+    (num_simulations, no legal move, a bad reuse_root or spent budget) raise
+    on the first next(), before any request; "no encodable legal moves"
+    raises in the send() that delivers the empty priors.
     """
     if num_simulations < 1:
         raise ValueError("num_simulations must be >= 1")
@@ -440,16 +444,20 @@ def search_coroutine(board, num_simulations=100, c_puct=1.5, dirichlet_eps=0.0,
         root_key = board._transposition_key() if repetition_draws else None
         sims = num_simulations
 
+    b = board.copy()  # private: every simulation pushes down it and pops back
     for _ in range(sims):
-        b = board.copy()
         path = _Path(pre_root, root_key) if repetition_draws else None
         trail, leaf = _descend(root, b, c_puct, path)
-        if leaf.terminal is not None:
-            _backup(trail, leaf.terminal)
-        else:
-            priors, value = yield (b, True)  # b is now the leaf's position
-            _expand_with(leaf, priors)
-            _backup(trail, value)
+        try:
+            if leaf.terminal is not None:
+                _backup(trail, leaf.terminal)
+            else:
+                priors, value = yield (b, True)  # b is now the leaf's position
+                _expand_with(leaf, priors)
+                _backup(trail, value)
+        finally:  # back to the root, also on an exception or close()
+            for _ in trail:
+                b.pop()
 
     assert root.sum_n == num_simulations, (root.sum_n, num_simulations)
     return root

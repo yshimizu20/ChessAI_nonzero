@@ -8,6 +8,7 @@ The stale-draw fixtures steer the search with a board-dependent
 else uses a small random ChessModel (or gen_03, skipped when absent).
 """
 
+import argparse
 import json
 import math
 import os
@@ -820,7 +821,7 @@ def test_match_tree_reuse_follows_the_model_across_colours(monkeypatch, a_is_whi
 
     monkeypatch.setattr(match, "select_mcts_move_reusing", fake_reuse)
     monkeypatch.setattr(match, "select_move", fake_select)
-    _, _, result, plies, _ = match._play_job((0, a_is_white, 0))
+    _, _, result, plies, _, _ = match._play_job((0, a_is_white, 0))
     assert (result, plies) == ("1/2-1/2", 8)
     a_colour = chess.WHITE if a_is_white else chess.BLACK
     assert {(m, t) for m, t, _ in reused} == {("A", a_colour)}
@@ -832,9 +833,10 @@ def test_match_tree_reuse_follows_the_model_across_colours(monkeypatch, a_is_whi
 
 
 @pytest.mark.parametrize("argv, want", [
-    ([], (False, False)),
+    ([], (True, True)),  # on is the arena default
+    (["--tree-reuse", "off"], (False, False)),
     (["--tree-reuse", "on"], (True, True)),
-    (["--tree-reuse-a", "on"], (True, False)),
+    (["--tree-reuse", "off", "--tree-reuse-a", "on"], (True, False)),
     (["--tree-reuse", "on", "--tree-reuse-b", "off"], (True, False)),
 ])
 def test_match_cli_builds_per_side_tree_reuse(monkeypatch, capsys, tmp_path, argv, want):
@@ -843,8 +845,8 @@ def test_match_cli_builds_per_side_tree_reuse(monkeypatch, capsys, tmp_path, arg
     def fake_init(*args):
         got["a"], got["b"] = args[8]["tree_reuse"], args[11]["tree_reuse"]
 
-    results = [(0, True, "1/2-1/2", 8, "THREEFOLD_REPETITION"),
-               (1, False, "1-0", 31, "CHECKMATE")]
+    results = [(0, True, "1/2-1/2", 8, "THREEFOLD_REPETITION", []),
+               (1, False, "1-0", 31, "CHECKMATE", [])]
     monkeypatch.setattr(match, "_init_worker", fake_init)
     monkeypatch.setattr(match, "_play_job", lambda job: results[job[0]])
     out = tmp_path / "results.json"
@@ -853,19 +855,45 @@ def test_match_cli_builds_per_side_tree_reuse(monkeypatch, capsys, tmp_path, arg
                                       "--results-json", str(out)] + argv)
     match.main()
     assert (got["a"], got["b"]) == want
-    text = capsys.readouterr().out
+    captured = capsys.readouterr()
+    text = captured.out
     if want[0] == want[1]:
         assert f"tree_reuse={'on' if want[0] else 'off'}\n" in text
     else:
         assert "tree_reuse=on" in text and "tree_reuse=off" in text
+    assert ("warning: tree reuse is off" in captured.err) == (not all(want))
     assert json.loads(out.read_text()) == [list(r) for r in results]
+
+
+@pytest.mark.parametrize("engines, reuse, want", [
+    (("mcts", "mcts"), ("on", "on"), None),
+    (("mcts", "mcts"), ("off", "on"), "Model A:"),
+    (("mcts", "mcts"), ("on", "off"), "Model B:"),
+    (("mcts", "mcts"), ("off", "off"), "Model A and B:"),
+    (("policy", "mcts"), ("off", "on"), None),  # reuse only means something for mcts
+    (("policy", "topk-value"), ("off", "off"), None),
+])
+def test_match_reuse_warning(engines, reuse, want):
+    msg = match.reuse_warning(*engines, *reuse)
+    if want is None:
+        assert msg is None
+    else:
+        assert msg.startswith("warning: tree reuse is off for ") and want in msg
+
+
+@pytest.mark.parametrize("flag, warns", [("on", True), ("off", False)])
+def test_selfplay_reuse_warning(flag, warns):
+    msg = selfplay_gen.reuse_warning(argparse.Namespace(tree_reuse=flag))
+    assert (msg is not None) == warns
+    if warns:
+        assert msg.startswith("warning: --tree-reuse on")
 
 
 def test_match_without_results_json_writes_nothing(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(match, "_init_worker", lambda *a: None)
     monkeypatch.setattr(match, "_play_job",
-                        lambda job: (job[0], job[1], "1/2-1/2", 8, "THREEFOLD_REPETITION"))
+                        lambda job: (job[0], job[1], "1/2-1/2", 8, "THREEFOLD_REPETITION", []))
     monkeypatch.setattr(sys, "argv", ["match.py", "--model-a", "x", "--model-b", "y",
                                       "--games", "2"])
     match.main()

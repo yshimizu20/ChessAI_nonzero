@@ -1,0 +1,44 @@
+{
+ "gate": "step1_gate1_freeze",
+ "us_per_position_median": {
+  "eager": 688.3,
+  "channels_last": 418.3,
+  "frozen": 291.9
+ },
+ "rounds_us": {
+  "eager": [
+   688.3,
+   683.2,
+   688.9,
+   687.8,
+   689.4
+  ],
+  "channels_last": [
+   418.3,
+   430.1,
+   416.3,
+   417.2,
+   419.0
+  ],
+  "frozen": [
+   291.9,
+   302.6,
+   291.9,
+   291.7,
+   294.7
+  ]
+ },
+ "speedup_frozen_vs_eager": 2.358,
+ "speedup_channels_last_vs_eager": 1.645,
+ "policy_max_abs_diff": 1.3202428817749023e-05,
+ "value_max_abs_diff": 2.7418136596679688e-06,
+ "positions": 256,
+ "thresholds": {
+  "min_speedup": 1.5,
+  "max_abs_diff": 0.0001
+ },
+ "torch": "2.5.1",
+ "loadavg": "{ 1.30 1.83 3.38 }",
+ "power": "Now drawing from 'AC Power'",
+ "passed": true
+}

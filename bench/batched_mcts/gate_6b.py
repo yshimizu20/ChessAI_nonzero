@@ -5,7 +5,9 @@ Patches selfplay_gen.policy_value_eval_batch with the §3.5 identity stub (the
 batched evaluator calls the per-board one), loads the model on CPU, and plays
 games 0-15 (seed 5, default cfg) with play_chunk and with
 play_chunk_lockstep(batch_games=8). Compares write_part bytes and prints one
-JSON line (also written to <out_json>) with the batch-size histogram.
+JSON line (also written to <out_json>) with the batch-size histogram, the
+source revision (.source_rev of a git-archive snapshot, else git HEAD) and
+the model's path and sha256.
 
 Usage (from the NEW checkout, PYTHONPATH=.):
     python bench/batched_mcts/gate_6b.py <model.pth> <on|off tree reuse> <scratch dir> <out_json>
@@ -13,6 +15,7 @@ Usage (from the NEW checkout, PYTHONPATH=.):
 import hashlib
 import json
 import os
+import subprocess
 import sys
 import time
 from collections import Counter
@@ -53,7 +56,11 @@ def main(model_path, reuse, scratch, out_json):
             selfplay_gen.write_part(arrays, paths[name])
     blobs = {k: open(p, "rb").read() for k, p in paths.items()}
     stats = dict(zip(selfplay_gen.STATS_FIELDS, (int(v) for v in arrays["stats"])))
-    row = {"gate": "6b", "tree_reuse": reuse, "identical": blobs["sequential"] == blobs["lockstep"],
+    rev = (open(".source_rev").read().strip() if os.path.exists(".source_rev") else
+           subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True,
+                          text=True).stdout.strip() or "unknown")
+    row = {"gate": "6b", "tree_reuse": reuse, "source_rev": rev, "model": model_path,
+           "model_sha256": hashlib.sha256(open(model_path, "rb").read()).hexdigest()[:16], "identical": blobs["sequential"] == blobs["lockstep"],
            "sha256": {k: hashlib.sha256(b).hexdigest()[:16] for k, b in blobs.items()},
            "bytes": len(blobs["sequential"]), "positions": int(arrays["z"].shape[0]),
            "stats": stats, "seconds": seconds, "steps": sum(hist.values()),

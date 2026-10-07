@@ -1,0 +1,6 @@
+# pytest -q at a18ba64, 2026-10-06 08:17:11
+    assert torch.equal(torch.from_numpy(np.asarray(states)).float(), direct)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+800 passed, 20 skipped, 2 warnings in 451.97s (0:07:31)
+# exit 0

@@ -1,0 +1,36 @@
+{
+ "gate": "6b",
+ "tree_reuse": "off",
+ "source_rev": "f060c3f",
+ "model": "/Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_03/model.pth",
+ "model_sha256": "1ab412b3cbaed2ed",
+ "identical": true,
+ "sha256": {
+  "sequential": "35b827e7fe566f2b",
+  "lockstep": "35b827e7fe566f2b"
+ },
+ "bytes": 61818,
+ "positions": 1229,
+ "stats": {
+  "games_kept": 16,
+  "capped": 0,
+  "W": 10,
+  "D": 1,
+  "L": 5
+ },
+ "seconds": {
+  "sequential": 693.8,
+  "lockstep": 209.8
+ },
+ "steps": 17842,
+ "batch_hist": {
+  "1": 2044,
+  "2": 327,
+  "3": 126,
+  "4": 142,
+  "5": 1351,
+  "6": 434,
+  "7": 3494,
+  "8": 9924
+ }
+}

@@ -80,7 +80,7 @@ def test_arena_ensemble_passes_and_prints_the_flag(monkeypatch, capsys, argv, wa
 
     monkeypatch.setattr(arena_ensemble, "_init_worker", fake_init)
     monkeypatch.setattr(match, "_play_job",
-                        lambda job: (job[0], job[1], "1/2-1/2", 8, "THREEFOLD_REPETITION"))
+                        lambda job: (job[0], job[1], "1/2-1/2", 8, "THREEFOLD_REPETITION", []))
     monkeypatch.setattr(sys, "argv", ["arena_ensemble.py", "--games", "2",
                                       "--workers", "1"] + argv)
     arena_ensemble.main()
@@ -102,7 +102,7 @@ def test_match_options_follow_the_model_across_colours(monkeypatch, a_is_white):
         return _shuffle_move(board)
 
     monkeypatch.setattr(match, "select_move", fake_select)
-    _, _, result, plies, ending = match._play_job((0, a_is_white, 0))
+    _, _, result, plies, ending, _ = match._play_job((0, a_is_white, 0))
     assert (result, plies, ending) == ("1/2-1/2", 8, "THREEFOLD_REPETITION")
     assert set(calls) == {("A", True), ("B", False)}
     white = calls[0][0]
@@ -123,7 +123,7 @@ def test_match_cli_builds_per_side_options(monkeypatch, capsys, argv, want):
 
     monkeypatch.setattr(match, "_init_worker", fake_init)
     monkeypatch.setattr(match, "_play_job",
-                        lambda job: (job[0], job[1], "1/2-1/2", 8, "THREEFOLD_REPETITION"))
+                        lambda job: (job[0], job[1], "1/2-1/2", 8, "THREEFOLD_REPETITION", []))
     monkeypatch.setattr(sys, "argv", ["match.py", "--model-a", "x", "--model-b", "y",
                                       "--engine", "mcts", "--games", "2"] + argv)
     match.main()

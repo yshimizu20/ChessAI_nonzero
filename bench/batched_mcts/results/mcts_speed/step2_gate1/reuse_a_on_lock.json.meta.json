@@ -1,0 +1,41 @@
+{
+ "arm": "lock",
+ "source_rev": "a8941aa",
+ "games": 32,
+ "models": {
+  "a": [
+   "/Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_03/model.pth",
+   "1ab412b3cbaed2ed"
+  ],
+  "b": [
+   "/Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_00/model.pth",
+   "8ab599c0fc96071c"
+  ]
+ },
+ "match_args": [
+  "--model-a",
+  "/Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_03/model.pth",
+  "--model-b",
+  "/Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_00/model.pth",
+  "--engine",
+  "mcts",
+  "--games",
+  "32",
+  "--seed",
+  "0",
+  "--device",
+  "cpu",
+  "--workers",
+  "1",
+  "--tree-reuse-a",
+  "on",
+  "--lockstep",
+  "on",
+  "--lockstep-games",
+  "8"
+ ],
+ "evaluations": 276790,
+ "batched": 276790,
+ "single": 0,
+ "reused_searches": 1605
+}

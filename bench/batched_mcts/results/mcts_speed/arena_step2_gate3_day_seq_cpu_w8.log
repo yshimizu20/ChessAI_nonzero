@@ -1,0 +1,14 @@
+run_arena: step2_gate3_day_seq_cpu_w8: source f6394fb: match.py --model-a /Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_03/model.pth --model-b /Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_00/model.pth --engine mcts --games 500 --seed 0 --device cpu --workers 8 (2026-10-06T03:51:16Z)
+Model A: /Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_03/model.pth  (engine=mcts)
+Model B: /Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_00/model.pth  (engine=mcts)
+500 games | device=cpu | cpu_freeze=on | workers=8 | repetition_draws=on | tree_reuse=off
+
+  A wins:     214  █████████
+  B wins:     191  ████████
+  draws:       93  ████
+  unfinished:   2    (hit 300-ply cap)
+
+  A score: 260.5/498 completed (214-191-93 W-L-D)
+  Elo(A vs B): +16.1 +/- 14.1 (SE, completed games)
+  avg length 109 plies | 669.7s total | 1.34s/game
+  endings: CHECKMATE 405, THREEFOLD_REPETITION 73, INSUFFICIENT_MATERIAL 14, STALEMATE 6, UNFINISHED 2

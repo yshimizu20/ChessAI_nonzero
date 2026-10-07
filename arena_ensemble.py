@@ -6,7 +6,11 @@ that command line. This driver reuses match.py's worker machinery unchanged and
 only swaps in its own pool initializer, which builds the ensemble inside each
 worker. Everything else -- paired openings, colour reversal, the ply cap, the
 tally -- is match.py's code, so results are directly comparable with other
-match.py arenas played under the same rules. Since games are adjudicated at
+match.py arenas played under the same rules, with one exception: this driver
+plays eager nets (play.load_model default), as match.py --cpu-freeze off does;
+match.py's default (--cpu-freeze on, on CPU) plays the frozen net, whose
+rounding differs by ~1e-5, so near-tie moves can differ. Compare against a
+match.py arena run with --cpu-freeze off. Since games are adjudicated at
 threefold repetition (chess_engine/rules.py), arenas from before that change
 (fivefold adjudication) are not comparable.
 
@@ -121,7 +125,7 @@ def main():
 
     tally = {"A": 0, "B": 0, "draw": 0, "unfinished": 0}
     total_plies = 0
-    for _, a_is_white, result, plies, _ in results:
+    for _, a_is_white, result, plies, *_ in results:
         tally[match.score_for_a(result, a_is_white)] += 1
         total_plies += plies
 

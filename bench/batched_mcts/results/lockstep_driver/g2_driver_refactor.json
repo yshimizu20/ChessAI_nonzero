@@ -1,0 +1,418 @@
+{
+ "gate": "G2_driver_refactor",
+ "identical": true,
+ "source_rev": {
+  "base": "1c66d56",
+  "cand": "f060c3f"
+ },
+ "commits": {
+  "base": "1c66d56f60efbbf9f6a4f3c61d266b720fa733b0",
+  "cand": "f060c3faa5358cb066d4d4bdeca68e61b85fa2a9"
+ },
+ "sources_match_commits": true,
+ "models": {
+  "a": [
+   "/Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_03/model.pth",
+   "1ab412b3cbaed2ed"
+  ],
+  "b": [
+   "/Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_00/model.pth",
+   "8ab599c0fc96071c"
+  ]
+ },
+ "python": "/opt/anaconda3/envs/chess/bin/python",
+ "modules": {
+  "base": [
+   "/private/tmp/claude-501/-Users-yukohshimizu-Desktop-ChessAI-nonzero-rl/2c6fb037-6368-452c-8202-d910375e619e/scratchpad/base_1c66d56/chess_engine/selfplay_gen.py",
+   "/private/tmp/claude-501/-Users-yukohshimizu-Desktop-ChessAI-nonzero-rl/2c6fb037-6368-452c-8202-d910375e619e/scratchpad/base_1c66d56/match.py",
+   "/private/tmp/claude-501/-Users-yukohshimizu-Desktop-ChessAI-nonzero-rl/2c6fb037-6368-452c-8202-d910375e619e/scratchpad/base_1c66d56/chess_engine/inference.py"
+  ],
+  "cand": [
+   "/private/tmp/claude-501/-Users-yukohshimizu-Desktop-ChessAI-nonzero-rl/2c6fb037-6368-452c-8202-d910375e619e/scratchpad/cand_f060c3f/chess_engine/selfplay_gen.py",
+   "/private/tmp/claude-501/-Users-yukohshimizu-Desktop-ChessAI-nonzero-rl/2c6fb037-6368-452c-8202-d910375e619e/scratchpad/cand_f060c3f/match.py",
+   "/private/tmp/claude-501/-Users-yukohshimizu-Desktop-ChessAI-nonzero-rl/2c6fb037-6368-452c-8202-d910375e619e/scratchpad/cand_f060c3f/chess_engine/inference.py"
+  ]
+ },
+ "cases": {
+  "selfplay_B8": {
+   "identical": true,
+   "checks": {
+    "exit_0": true,
+    "outputs_exist": true,
+    "bytes_equal": true,
+    "hist_equal": true,
+    "all_games": true,
+    "positions": true,
+    "from_checkout": true
+   },
+   "command": "-m chess_engine.selfplay_gen --model /Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_03/model.pth --out-dir <run dir>/sp --games 32 --chunk 32 --workers 1 --seed 5 --device cpu --lockstep on --lockstep-games 8",
+   "sha256": {
+    "base": "29d8c6dad2bab6f2",
+    "cand": "29d8c6dad2bab6f2"
+   },
+   "bytes": 134895,
+   "games": {
+    "base": 32,
+    "cand": 32
+   },
+   "positions": {
+    "base": 2793,
+    "cand": 2793
+   },
+   "batch_hist": {
+    "base": {
+     "1": 397,
+     "2": 766,
+     "3": 4251,
+     "4": 3645,
+     "5": 229,
+     "6": 5,
+     "7": 1072,
+     "8": 28489
+    },
+    "cand": {
+     "1": 397,
+     "2": 766,
+     "3": 4251,
+     "4": 3645,
+     "5": 229,
+     "6": 5,
+     "7": 1072,
+     "8": 28489
+    }
+   },
+   "exit": {
+    "base": 0,
+    "cand": 0
+   }
+  },
+  "arena_off_B8": {
+   "identical": true,
+   "checks": {
+    "exit_0": true,
+    "outputs_exist": true,
+    "bytes_equal": true,
+    "hist_equal": true,
+    "all_games": true,
+    "positions": true,
+    "from_checkout": true
+   },
+   "command": "match.py --model-a /Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_03/model.pth --model-b /Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_00/model.pth --engine mcts --games 16 --seed 0 --device cpu --workers 1 --lockstep on --lockstep-games 8 --results-json <run dir>/results.json --summary-json <run dir>/summary.json",
+   "sha256": {
+    "base": "688126a72e3a7816",
+    "cand": "688126a72e3a7816"
+   },
+   "bytes": 14323,
+   "games": {
+    "base": 16,
+    "cand": 16
+   },
+   "positions": {
+    "base": null,
+    "cand": null
+   },
+   "batch_hist": {
+    "base": {
+     "1": 3934,
+     "2": 7846,
+     "3": 7061,
+     "4": 13637,
+     "5": 6070,
+     "6": 3870,
+     "7": 818,
+     "8": 95
+    },
+    "cand": {
+     "1": 3934,
+     "2": 7846,
+     "3": 7061,
+     "4": 13637,
+     "5": 6070,
+     "6": 3870,
+     "7": 818,
+     "8": 95
+    }
+   },
+   "exit": {
+    "base": 0,
+    "cand": 0
+   }
+  },
+  "arena_reuse_a_B8": {
+   "identical": true,
+   "checks": {
+    "exit_0": true,
+    "outputs_exist": true,
+    "bytes_equal": true,
+    "hist_equal": true,
+    "all_games": true,
+    "positions": true,
+    "from_checkout": true
+   },
+   "command": "match.py --model-a /Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_03/model.pth --model-b /Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_00/model.pth --engine mcts --games 16 --seed 0 --device cpu --workers 1 --lockstep on --lockstep-games 8 --tree-reuse-a on --results-json <run dir>/results.json --summary-json <run dir>/summary.json",
+   "sha256": {
+    "base": "688126a72e3a7816",
+    "cand": "688126a72e3a7816"
+   },
+   "bytes": 14323,
+   "games": {
+    "base": 16,
+    "cand": 16
+   },
+   "positions": {
+    "base": null,
+    "cand": null
+   },
+   "batch_hist": {
+    "base": {
+     "1": 4548,
+     "2": 6209,
+     "3": 7461,
+     "4": 9861,
+     "5": 5960,
+     "6": 3213,
+     "7": 746,
+     "8": 154
+    },
+    "cand": {
+     "1": 4548,
+     "2": 6209,
+     "3": 7461,
+     "4": 9861,
+     "5": 5960,
+     "6": 3213,
+     "7": 746,
+     "8": 154
+    }
+   },
+   "exit": {
+    "base": 0,
+    "cand": 0
+   }
+  },
+  "selfplay_B64": {
+   "identical": true,
+   "checks": {
+    "exit_0": true,
+    "outputs_exist": true,
+    "bytes_equal": true,
+    "hist_equal": true,
+    "all_games": true,
+    "positions": true,
+    "from_checkout": true
+   },
+   "command": "-m chess_engine.selfplay_gen --model /Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_03/model.pth --out-dir <run dir>/sp --games 32 --chunk 32 --workers 1 --seed 5 --device cpu --lockstep on --lockstep-games 64",
+   "sha256": {
+    "base": "b8a7a8f00188f9be",
+    "cand": "b8a7a8f00188f9be"
+   },
+   "bytes": 134895,
+   "games": {
+    "base": 32,
+    "cand": 32
+   },
+   "positions": {
+    "base": 2793,
+    "cand": 2793
+   },
+   "batch_hist": {
+    "base": {
+     "1": 5595,
+     "2": 1548,
+     "3": 1540,
+     "4": 578,
+     "5": 729,
+     "6": 1059,
+     "7": 240,
+     "8": 1678,
+     "9": 121,
+     "10": 70,
+     "11": 455,
+     "12": 77,
+     "13": 272,
+     "14": 425,
+     "15": 232,
+     "16": 25,
+     "17": 272,
+     "18": 544,
+     "19": 518,
+     "20": 402,
+     "21": 382,
+     "22": 504,
+     "23": 12,
+     "24": 182,
+     "25": 83,
+     "26": 118,
+     "27": 21,
+     "28": 490,
+     "29": 1288,
+     "30": 392,
+     "31": 359,
+     "32": 2135
+    },
+    "cand": {
+     "1": 5595,
+     "2": 1548,
+     "3": 1540,
+     "4": 578,
+     "5": 729,
+     "6": 1059,
+     "7": 240,
+     "8": 1678,
+     "9": 121,
+     "10": 70,
+     "11": 455,
+     "12": 77,
+     "13": 272,
+     "14": 425,
+     "15": 232,
+     "16": 25,
+     "17": 272,
+     "18": 544,
+     "19": 518,
+     "20": 402,
+     "21": 382,
+     "22": 504,
+     "23": 12,
+     "24": 182,
+     "25": 83,
+     "26": 118,
+     "27": 21,
+     "28": 490,
+     "29": 1288,
+     "30": 392,
+     "31": 359,
+     "32": 2135
+    }
+   },
+   "exit": {
+    "base": 0,
+    "cand": 0
+   }
+  },
+  "arena_off_B64": {
+   "identical": true,
+   "checks": {
+    "exit_0": true,
+    "outputs_exist": true,
+    "bytes_equal": true,
+    "hist_equal": true,
+    "all_games": true,
+    "positions": true,
+    "from_checkout": true
+   },
+   "command": "match.py --model-a /Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_03/model.pth --model-b /Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_00/model.pth --engine mcts --games 16 --seed 0 --device cpu --workers 1 --lockstep on --lockstep-games 64 --results-json <run dir>/results.json --summary-json <run dir>/summary.json",
+   "sha256": {
+    "base": "688126a72e3a7816",
+    "cand": "688126a72e3a7816"
+   },
+   "bytes": 14323,
+   "games": {
+    "base": 16,
+    "cand": 16
+   },
+   "positions": {
+    "base": null,
+    "cand": null
+   },
+   "batch_hist": {
+    "base": {
+     "1": 5105,
+     "2": 4192,
+     "3": 2671,
+     "4": 2643,
+     "5": 3301,
+     "6": 2142,
+     "7": 2050,
+     "8": 9092,
+     "9": 654,
+     "10": 101
+    },
+    "cand": {
+     "1": 5105,
+     "2": 4192,
+     "3": 2671,
+     "4": 2643,
+     "5": 3301,
+     "6": 2142,
+     "7": 2050,
+     "8": 9092,
+     "9": 654,
+     "10": 101
+    }
+   },
+   "exit": {
+    "base": 0,
+    "cand": 0
+   }
+  },
+  "arena_reuse_a_B64": {
+   "identical": true,
+   "checks": {
+    "exit_0": true,
+    "outputs_exist": true,
+    "bytes_equal": true,
+    "hist_equal": true,
+    "all_games": true,
+    "positions": true,
+    "from_checkout": true
+   },
+   "command": "match.py --model-a /Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_03/model.pth --model-b /Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_00/model.pth --engine mcts --games 16 --seed 0 --device cpu --workers 1 --lockstep on --lockstep-games 64 --tree-reuse-a on --results-json <run dir>/results.json --summary-json <run dir>/summary.json",
+   "sha256": {
+    "base": "688126a72e3a7816",
+    "cand": "688126a72e3a7816"
+   },
+   "bytes": 14323,
+   "games": {
+    "base": 16,
+    "cand": 16
+   },
+   "positions": {
+    "base": null,
+    "cand": null
+   },
+   "batch_hist": {
+    "base": {
+     "1": 3574,
+     "2": 4033,
+     "3": 2311,
+     "4": 2226,
+     "5": 2353,
+     "6": 2631,
+     "7": 2432,
+     "8": 3155,
+     "9": 1648,
+     "10": 1336,
+     "11": 612,
+     "12": 99,
+     "13": 16,
+     "14": 21,
+     "15": 13,
+     "16": 14
+    },
+    "cand": {
+     "1": 3574,
+     "2": 4033,
+     "3": 2311,
+     "4": 2226,
+     "5": 2353,
+     "6": 2631,
+     "7": 2432,
+     "8": 3155,
+     "9": 1648,
+     "10": 1336,
+     "11": 612,
+     "12": 99,
+     "13": 16,
+     "14": 21,
+     "15": 13,
+     "16": 14
+    }
+   },
+   "exit": {
+    "base": 0,
+    "cand": 0
+   }
+  }
+ }
+}

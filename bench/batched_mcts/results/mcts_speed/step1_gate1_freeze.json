@@ -1,0 +1,44 @@
+{
+ "gate": "step1_gate1_freeze",
+ "us_per_position_median": {
+  "eager": 696.9,
+  "channels_last": 416.2,
+  "frozen": 297.7
+ },
+ "rounds_us": {
+  "eager": [
+   696.9,
+   699.4,
+   676.4,
+   705.3,
+   691.5
+  ],
+  "channels_last": [
+   412.8,
+   415.0,
+   416.2,
+   418.9,
+   418.9
+  ],
+  "frozen": [
+   296.2,
+   294.1,
+   297.7,
+   300.4,
+   300.8
+  ]
+ },
+ "speedup_frozen_vs_eager": 2.341,
+ "speedup_channels_last_vs_eager": 1.674,
+ "policy_max_abs_diff": 1.3202428817749023e-05,
+ "value_max_abs_diff": 2.7418136596679688e-06,
+ "positions": 256,
+ "thresholds": {
+  "min_speedup": 1.5,
+  "max_abs_diff": 0.0001
+ },
+ "torch": "2.5.1",
+ "loadavg": "{ 1.97 2.20 2.67 }",
+ "power": "Now drawing from 'Battery Power'",
+ "passed": true
+}

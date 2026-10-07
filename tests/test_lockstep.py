@@ -652,7 +652,7 @@ def test_search_that_finishes_without_a_request_is_delivered(net, monkeypatch):
         roots.append(root)
         got = yield board, dict(num_simulations=10, c_puct=1.5, prior_temp=1.0,
                                 dirichlet_eps=0.0, dirichlet_alpha=0.3, generator=None,
-                                repetition_draws=True, reuse_root=root)
+                                repetition_draws=True, reuse_root=root), 0
         received.append(got)
         return [], "1-0", []
 
@@ -667,7 +667,7 @@ def test_search_that_finishes_without_a_request_is_delivered(net, monkeypatch):
 
 def test_lockstep_refuses_mixed_prior_temp(net, monkeypatch):
     def stub_game(game_seed, cfg):
-        yield chess.Board(), dict(num_simulations=2, prior_temp=2.0)
+        yield chess.Board(), dict(num_simulations=2, prior_temp=2.0), 0
         return [], "1-0", []
 
     monkeypatch.setattr(selfplay_gen, "_game_coroutine", stub_game)

@@ -23,6 +23,7 @@ The written PGN can be pasted into lichess.org/paste for a graphical board.
 """
 
 import argparse
+import copy
 import os
 
 import chess
@@ -35,6 +36,7 @@ from chess_engine import rules
 from chess_engine.inference import select_policy_move, select_policy_topk_value_move
 from chess_engine.search import select_mcts_move
 from chess_engine.utils import run_config
+from chess_engine.utils.state import createStateObj
 
 
 def pick_device():
@@ -57,7 +59,47 @@ def resolve_checkpoint(spec):
     return spec
 
 
-def load_model(spec, device):
+class _ChannelsLastInput(torch.nn.Module):
+    """Runs `net` on a channels_last copy of its input. Inside the traced
+    graph, so callers keep passing ordinary contiguous tensors."""
+
+    def __init__(self, net):
+        super().__init__()
+        self.net = net
+
+    def forward(self, x):
+        return self.net(x.contiguous(memory_format=torch.channels_last))
+
+
+def freeze_for_cpu(model):
+    """A CPU inference copy of `model`: channels_last weights and input,
+    traced and frozen (torch.jit.freeze folds BatchNorm into the convolutions).
+
+    2.3x faster per batch-1 forward than eager on this Mac, 1 thread
+    (bench/batched_mcts/results/mcts_speed/step1_gate1_freeze.json). Not
+    bit-identical to eager: outputs differ by rounding (max abs diff 1.3e-5 at
+    batch 1 over 256 positions; tests/test_cpu_freeze.py bounds it by 1e-4 at
+    batch 5).
+    Inference only: no gradients, no state_dict to train, and forward takes
+    the input alone (a ChessModel's apply_tanh=True default is baked in). Any
+    batch size runs (the trace has no shape-dependent control flow). `model`
+    itself is not changed.
+    """
+    net = copy.deepcopy(model).to(memory_format=torch.channels_last)
+    net = _ChannelsLastInput(net).eval()
+    example = createStateObj(chess.Board()).unsqueeze(0)
+    with torch.no_grad():
+        return torch.jit.freeze(torch.jit.trace(net, example))
+
+
+def load_model(spec, device, inference=False):
+    """Load a checkpoint as a ChessModel, or a PolicyModel for a policy-only
+    state_dict, on `device`, in eval mode.
+
+    inference=True on a CPU device returns freeze_for_cpu(model) instead: a
+    faster module for play only (match.py). Training callers keep the default.
+    Other devices ignore it (MPS keeps the eager model).
+    """
     path = resolve_checkpoint(spec)
     if not os.path.exists(path):
         raise FileNotFoundError(f"Checkpoint not found: {path}")
@@ -76,6 +118,8 @@ def load_model(spec, device):
         model.load_state_dict(state_dict)
     model.to(device)
     model.eval()
+    if inference and torch.device(device).type == "cpu":
+        return freeze_for_cpu(model)
     return model
 
 
