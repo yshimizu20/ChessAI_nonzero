@@ -67,6 +67,47 @@ def spawn_pool(monkeypatch):
         ProcessPoolExecutor, mp_context=multiprocessing.get_context("spawn")))
 
 
+def _stub_game(model, device, rng, torch_gen=None, **protocol):
+    """play_one_game stand-in: a legal FEN and a label drawn from the chunk's
+    rng, so rows differ per game and per seed, without a forward pass."""
+    board = chess.Board()
+    for _ in range(rng.randint(1, 8)):
+        board.push(rng.choice(list(board.legal_moves)))
+    return board.fen(), rng.choice((-1.0, 0.0, 1.0))
+
+
+class _InProcessPool:
+    """ProcessPoolExecutor stand-in that runs the real initializer and job
+    function in this process. On exit it does what a worker's exit does --
+    closes its part file -- and undoes _worker_init's process-wide effects."""
+
+    def __init__(self, max_workers=None, initializer=None, initargs=()):
+        self._initializer, self._initargs = initializer, initargs
+
+    def __enter__(self):
+        self._threads = torch.get_num_threads()
+        self._rng = torch.get_rng_state()
+        try:
+            if self._initializer is not None:
+                self._initializer(*self._initargs)
+        except BaseException:
+            self.__exit__()
+            raise
+        return self
+
+    def map(self, fn, jobs):
+        return [fn(job) for job in jobs]
+
+    def __exit__(self, *exc):
+        fp = v2._W.pop("fp", None)
+        if fp is not None:
+            fp.close()
+        v2._W.clear()
+        torch.set_num_threads(self._threads)
+        torch.set_rng_state(self._rng)
+        return False
+
+
 def _play(module, seed, model, **kwargs):
     """Play one game and return (sample, python RNG state, torch RNG state).
 
@@ -717,6 +758,18 @@ class TestOutputGuard:
 
     FEN_LINE = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1,0.0\n"
 
+    @pytest.fixture(autouse=True)
+    def _in_process_stub_games(self, request, monkeypatch):
+        """These tests are about the files generate() reads and writes, not the
+        games: run the pool in-process with stub games (~5 s -> ~0.1 s per
+        call). The initializer, _play_chunk, part files and merge stay real.
+        Real spawned workers and real games stay covered by TestDefaultsMatchV1,
+        TestProtocolReachesWorkers and TestGenerate."""
+        if "spawn_pool" in request.fixturenames:
+            return                                # the test IS the real worker
+        monkeypatch.setattr(v2, "ProcessPoolExecutor", _InProcessPool)
+        monkeypatch.setattr(v2, "play_one_game", _stub_game)
+
     def _owned(self, tmp_path, name="values.csv", **overrides):
         """A CSV that looks like this module's own output."""
         out = tmp_path / name
@@ -1253,9 +1306,11 @@ class TestOutputGuard:
                       model_path=checkpoint, workers=1, chunk=4,
                       random_move=False)
         n = v2.generate(12, seed=0, **common)
-        rows = out.read_text().splitlines()
+        before = out.read_text()
+        rows = before.splitlines()
         out.write_text("\n".join(reversed(rows)) + "\n")   # same count, new bytes
         assert len(out.read_text().splitlines()) == n
+        assert out.read_text() != before, "rows identical: reversal is a no-op"
         with pytest.raises(ValueError, match="not the same contents"):
             v2.generate(12, seed=1, **common)
 
