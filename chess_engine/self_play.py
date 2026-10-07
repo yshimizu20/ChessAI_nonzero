@@ -28,10 +28,8 @@ from chess_engine.utils.state import createStateObj, canonicalize_move
 from chess_engine.utils.utils import get_73_plane_move_encoding
 from chess_engine.utils.dataloader import DataLoader, TestLoader
 from chess_engine import rules
+from chess_engine.losses import masked_label_smoothing_loss
 from chess_engine.search import run_search, root_visit_policy
-# masked_label_smoothing_loss is imported lazily inside train()'s dataset branch:
-# importing supervised_learning at module load builds a DataLoaderCluster that
-# reads data/training (H15), which would break importing this module.
 
 if torch.cuda.is_available():
     device = torch.device("cuda")
@@ -167,7 +165,6 @@ def train(start_epoch=0, end_epoch=5000, data_source="self-play", model_path=Non
     # Lazy dataset loaders: only touch disk when the dataset path is used.
     training_iterators, testing_iterator, training_idx = None, None, 0
     if data_source == "dataset":
-        from chess_engine.supervised_learning import masked_label_smoothing_loss
         training_iterators = [
             DataLoader(f"filtered/output-{year}_{month:02d}.pgn")
             for year in range(2015, 2018)

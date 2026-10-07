@@ -1,4 +1,5 @@
-python-chess==1.999
-torch==2.0.1
-numpy==1.25.1
-pytest
+chess==1.11.2
+torch==2.5.1
+numpy==2.4.1
+pytest==8.4.2
+pytest-xdist==3.8.0

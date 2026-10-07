@@ -16,9 +16,10 @@ A chess engine trained with an AlphaZero-style approach. A CNN with a shared Res
 ## Directory map
 
 ```
-run.py                          # entry: resume SL training for +10k steps from latest checkpoint
+run.py                          # entry: resume SL training for +100k steps from latest checkpoint
 chess_engine/
-  supervised_learning.py        # MAIN training loop, loss, eval, profiling, error-checkpoint
+  supervised_learning.py        # MAIN training loop, eval, profiling, error-checkpoint; build_data(run_name)
+  losses.py                     # masked_label_smoothing_loss, LABEL_SMOOTHING
   self_play.py                  # RL self-play loop (secondary; has stale refs — see notes)
   model/model.py                # ChessModel: ResNet trunk + 8x8x73 policy head + value head
   utils/
@@ -105,7 +106,7 @@ The policy target space. `get_73_plane_move_encoding(move) -> (from_square 0-63,
 - `PRINT_MAX_LOGITS` flag → per-step ASCII board dump of the most-confident sample (uses `debug_visualization`).
 
 ### `run.py` — entry point
-Finds latest `checkpoint/saved_models/model_{step}.pth`, resumes training for **+10000 steps**. Flags: `--debug` (board viz), `--err-checkpoint` (use `error_checkpoint/` dirs; sets `CHESS_CHECKPOINT_DIR` **before** importing, since `cluster` instantiates at import time).
+Finds latest `checkpoint/saved_models/model_{step}.pth`, resumes training for **+100000 steps**. Flags: `--run <name>`, `--debug` (board viz), `--err-checkpoint` (resume from the run's own `error_checkpoint/`). `main(argv)` resolves the run once and passes it to `supervised_learning.build_data(run_name)`; importing the trainer does no work.
 
 ### Data loading — `chess_engine/utils/dataloader.py`
 - `DataLoader` — one PGN file; tracks byte position (`get_position`/`seek_to_position`) + `game_count`; wraps to start on EOF.
@@ -127,6 +128,10 @@ Finds latest `checkpoint/saved_models/model_{step}.pth`, resumes training for **
 ---
 
 ## Tests — `tests/` (CI: `.github/workflows/tests.yml`, py3.9/3.10/3.11, `pytest -v`)
+- **Local loop** (CI still runs the full suite serially on every push):
+  - `python tests/affected.py -- -n 4` — only the test files whose import closure (or conftest's) contains a file changed since the last push; `--explain` says why each was picked, `--list` only lists. Docs/notebooks select nothing; conftest/requirements/unplaceable files run everything.
+  - `pytest -n 4` — whole suite on 4 xdist workers (~2 min vs ~8 serial). `pytest --lf -x` reruns last failures.
+  - `conftest.py` pins `OMP_NUM_THREADS=1`: tiny nets run faster single-threaded, and workers don't oversubscribe.
 - `test_73_plane_encoding.py` — 73-plane encode/decode round-trips.
 - `test_canonicalization.py` — `rot`, `canonicalize_move`, canonical state symmetry White vs Black.
 - `test_gamma_discounting.py` — gamma value-target decay (real games; params 0.99/0.95/1.0).

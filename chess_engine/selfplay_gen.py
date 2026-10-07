@@ -80,14 +80,13 @@ import torch
 
 import play
 from chess_engine import rules
-from chess_engine.detach_policy import _under_saved_models, sha256_file
 from chess_engine.inference import policy_value_eval_batch
 from chess_engine.model.model import is_policy_only
-from chess_engine.rl_policy import (_atomic_write, git_head, legal_flat_indices,
-                                    save_json, state_int8)
 from chess_engine.search.lockstep import run_lockstep
 from chess_engine.search.mcts import root_visit_policy, run_search, subtree
-from chess_engine.value_data_gen import z_from_result
+from chess_engine.utils.fileio import (_atomic_write, _under_saved_models, git_head,
+                                       save_json, sha256_file)
+from chess_engine.utils.moves import legal_flat_indices, state_int8, z_from_result
 
 GAME_SEED_STRIDE = 1_000_003
 PART_KEYS = ("states", "pi_off", "pi_idx", "pi_prob", "z", "game", "ply", "stats")
