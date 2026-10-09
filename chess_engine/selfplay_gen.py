@@ -11,11 +11,14 @@ move at each recorded position. Games end by chess_engine.rules.outcome
 that hit --max-plies are discarded whole (no trustworthy z) and counted as
 `capped`.
 
---tree-reuse on (default off): the next search starts from the subtree under
-the move just played (mcts.subtree / run_search reuse_root) and tops its root
-up to --sims visits, so pi keeps the same total mass but about half of it was
-searched before this root got its Dirichlet noise. Off is today's search;
-on prints a warning (training data searched partly before the root noise).
+--tree-reuse on (the default since 2026-10-07): the next search starts from
+the subtree under the move just played (mcts.subtree / run_search reuse_root)
+and tops its root up to --sims visits, so pi keeps the same total mass but
+about half of it was searched before this root got its Dirichlet noise
+(tasks/todo_reuse_noise.md: reuse keeps about 0.78 of the root noise). On
+prints a warning every run as a reminder that pi is not the fresh-search pi.
+--tree-reuse off: each search starts from a fresh root (the search before
+2026-10-07).
 
 --lockstep on (default off): each worker plays --lockstep-games games of its
 chunk at once. Every step collects the one position each game's search is
@@ -143,7 +146,7 @@ def _game_coroutine(game_seed, cfg):
     board = chess.Board(cfg["start_fen"]) if cfg.get("start_fen") else chess.Board()
     gen = torch.Generator().manual_seed(game_seed)
     records, fens = [], []
-    tree_reuse = cfg.get("tree_reuse", False)  # absent = off, which is today's search
+    tree_reuse = cfg.get("tree_reuse", False)  # absent = off (a fresh root); the CLI default is on
     reuse = None
     while rules.outcome(board) is None and len(board.move_stack) < cfg["max_plies"]:
         root = yield board, dict(num_simulations=cfg["sims"], c_puct=cfg["c_puct"],
@@ -370,13 +373,14 @@ def chunk_warning(args):
 
 
 def reuse_warning(args):
-    """Warning when self-play reuses trees, or None. Not a refusal: reuse is
-    faster, but part of each pi was searched before the root's Dirichlet
-    noise, so the training data differs from the default (off)."""
+    """Warning when self-play reuses trees (the default), or None. Not a
+    refusal: reuse is faster, but part of each pi was searched before the
+    root's Dirichlet noise, so the training data differs from a fresh-root
+    search (--tree-reuse off)."""
     if args.tree_reuse == "on":
-        return ("warning: --tree-reuse on: about half of each move's visits were "
-                "searched before this root's Dirichlet noise, so pi differs from the "
-                "default (off) search")
+        return ("warning: --tree-reuse on (default): about half of each move's visits "
+                "were searched before this root's Dirichlet noise, so pi differs from "
+                "a fresh-root (--tree-reuse off) search")
     return None
 
 
@@ -518,9 +522,10 @@ def parse_args(argv=None):
                    help="the search scores repeated positions as draws (off = "
                         "fivefold only). A meta.json written before this flag "
                         "existed lacks it, so such a run refuses to resume")
-    p.add_argument("--tree-reuse", default="off", choices=["on", "off"],
+    p.add_argument("--tree-reuse", default="on", choices=["on", "off"],
                    help="start each search from the previous search's subtree "
-                        "under the move played, topped up to --sims root visits. "
+                        "under the move played, topped up to --sims root visits "
+                        "(default on since 2026-10-07; off = a fresh root each move). "
                         "A meta.json written before this flag existed lacks it, "
                         "so such a run refuses to resume")
     p.add_argument("--lockstep", default="off", choices=["on", "off"],

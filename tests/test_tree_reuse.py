@@ -702,7 +702,7 @@ def test_selfplay_on_with_nothing_kept_searches_fresh(model, monkeypatch):
     assert len(seen) > 1 and all(r is None for r in seen)
 
 
-@pytest.mark.parametrize("flag, want", [("on", True), ("off", False), (None, False)])
+@pytest.mark.parametrize("flag, want", [("on", True), ("off", False), (None, True)])
 def test_selfplay_cli_sets_the_flag(model, monkeypatch, tmp_path, flag, want):
     path = tmp_path / "model.pth"
     torch.save(model.state_dict(), path)
@@ -720,7 +720,7 @@ def test_selfplay_cli_sets_the_flag(model, monkeypatch, tmp_path, flag, want):
     assert selfplay_gen.main(argv) == 0
     assert got == [want]
     with open(tmp_path / "sp" / "meta.json") as f:
-        assert json.load(f)["args"]["tree_reuse"] == (flag or "off")
+        assert json.load(f)["args"]["tree_reuse"] == (flag or "on")
 
 
 _MOPTS = dict(sims=6, c_puct=1.5, prior_temp=1.0, dirichlet_eps=0.0,
