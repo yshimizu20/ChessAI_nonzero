@@ -23,6 +23,7 @@ import chess
 import torch
 import torch.nn.functional as F
 
+from chess_engine import rules
 from chess_engine.utils.state import createStateObj
 from chess_engine.utils.utils import _MOVE_ENCODING_TABLE
 
@@ -192,6 +193,41 @@ def select_policy_move(model, board, device, temperature=0.0, generator=None):
         idx = torch.multinomial(probs, 1, generator=generator).item()
         return moves[idx]
     return moves[int(torch.argmax(values).item())]
+
+
+def select_value_move(model, board, device):
+    """Value-head-only engine: 1-ply greedy over ALL legal moves, no policy.
+
+    A checkmating move is played at once (the first one in board.legal_moves
+    order). Any other finished child (rules.outcome: stalemate, insufficient
+    material, 75-move, fivefold, threefold) scores 0, a draw. The other
+    children get one batched forward; the move whose child has the LOWEST
+    value wins (the child's side to move is the opponent, the same sign as
+    select_policy_topk_value_move). Ties -> first in board.legal_moves order.
+
+    Raises ValueError for a policy-only model (unless every child is finished,
+    when the net is never run) and when `board` has no legal moves.
+    """
+    moves, scores, children = [], [], []
+    for move in board.legal_moves:
+        board.push(move)
+        outcome = rules.outcome(board)
+        if outcome is None:
+            children.append(board.copy(stack=False))  # the state needs no history
+        board.pop()
+        if outcome is not None and outcome.termination == chess.Termination.CHECKMATE:
+            return move
+        moves.append(move)
+        scores.append(None if outcome is None else 0.0)  # finished, not mate: a draw
+    if not moves:
+        raise ValueError("No legal moves in this position")
+
+    if children:
+        _, values = _forward_policy_value_batch(model, children, device)
+        net_values = iter(values)
+        scores = [next(net_values) if s is None else s for s in scores]
+    best = min(range(len(moves)), key=scores.__getitem__)  # min keeps the first tie
+    return moves[best]
 
 
 def select_policy_topk_value_move(model, board, device, top_k=10):

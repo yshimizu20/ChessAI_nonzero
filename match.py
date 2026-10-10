@@ -84,13 +84,14 @@ import torch
 from play import load_model
 from chess_engine import rules
 from chess_engine.inference import (policy_value_eval_batch, select_policy_move,
-                                    select_policy_topk_value_move)
+                                    select_policy_topk_value_move,
+                                    select_value_move)
 from chess_engine.rl_policy import elo_from_counts
 from chess_engine.search import select_mcts_move
 from chess_engine.search.lockstep import run_lockstep
 from chess_engine.search.mcts import pick_move, run_search, subtree
 
-ENGINES = ["policy", "topk-value", "mcts"]
+ENGINES = ["policy", "topk-value", "value", "mcts"]
 
 
 def random_opening(seed, n_plies):
@@ -131,6 +132,8 @@ def select_move(model, board, device, engine, temperature, mcts_opts,
         )
     if engine == "topk-value":
         return select_policy_topk_value_move(model, board, device)
+    if engine == "value":
+        return select_value_move(model, board, device)
     return select_policy_move(model, board, device, temperature=temperature)
 
 
@@ -448,7 +451,7 @@ def main():
     parser.add_argument("--engine-b", default=None, choices=ENGINES,
                         help="engine for Model B (defaults to --engine)")
     parser.add_argument("--temperature", type=float, default=0.0,
-                        help="sampling temperature (0 = argmax; ignored by topk-value)")
+                        help="sampling temperature (0 = argmax; ignored by topk-value and value)")
     parser.add_argument("--sims", type=int, default=100, help="mcts: simulations per move")
     parser.add_argument("--c-puct", type=float, default=1.5, help="mcts: exploration constant")
     parser.add_argument("--c-puct-a", type=float, default=None,
