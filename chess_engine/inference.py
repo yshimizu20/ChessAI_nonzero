@@ -19,6 +19,8 @@ to batch-1 forwards, on CPU or MPS (logits differ by ~1e-4 batched on CPU,
 bytes.
 """
 
+import math
+
 import chess
 import torch
 import torch.nn.functional as F
@@ -118,13 +120,15 @@ def legal_move_logits(model, board, device):
     return _legal_logits_from_policy(board, policy)
 
 
-def policy_value_eval(model, board, device, prior_temp=1.0):
+def policy_value_eval(model, board, device, prior_temp=1.0, prior_reshape=None):
     """One forward pass -> (priors, value) for MCTS leaf expansion.
 
     priors: {legal chess.Move: probability}, a softmax over the legal moves'
     logits only (÷ prior_temp; > 1 flattens, < 1 sharpens). This matches the
     training convention (log-softmax over legal moves) and, unlike normalizing
-    raw logits by their sum, stays valid for negative logits.
+    raw logits by their sum, stays valid for negative logits. A float
+    `prior_reshape` then moves that much mass onto rank 1 (reshape_priors;
+    None = off).
     value: side-to-move value estimate in [-1, 1].
 
     The softmax input is cast to torch's default dtype: the old code rebuilt it
@@ -135,20 +139,57 @@ def policy_value_eval(model, board, device, prior_temp=1.0):
     policy, value = _forward_policy_value(model, board, device)
     if value is None:
         raise ValueError(_NO_VALUE_HEAD)
-    return _priors_from_policy(board, policy, prior_temp), value
+    return _priors_from_policy(board, policy, prior_temp, prior_reshape), value
 
 
-def _priors_from_policy(board, policy, prior_temp):
+def _priors_from_policy(board, policy, prior_temp, prior_reshape=None):
     """{legal chess.Move: prior} from a (8, 8, 73) policy: softmax over the
-    legal moves' logits / prior_temp, in board.legal_moves order ({} if no
-    legal move is encodable). policy_value_eval's math, shared with the
-    batched path so both compute priors the same way."""
+    legal moves' logits / prior_temp, then reshape_priors(prior_reshape), in
+    board.legal_moves order ({} if no legal move is encodable).
+    policy_value_eval's math, shared with the batched path so both compute
+    priors the same way."""
     moves, vals = _legal_values(board, policy)
     if not moves:
         return {}
     scores = vals.to(torch.get_default_dtype())
     probs = F.softmax(scores / prior_temp, dim=0)
-    return dict(zip(moves, probs.tolist()))
+    return reshape_priors(dict(zip(moves, probs.tolist())), prior_reshape)
+
+
+def reshape_priors(priors, delta):
+    """Move `delta` of prior mass onto rank 1, taken from ranks 3-10.
+
+    A synthetic copy of the gen_03 -> gen_08 prior shift
+    (tasks/todo_prior_reshape_gen03.md): the move ranking is kept, only the
+    mass moves. Moves are ranked by prior, descending, ties broken by UCI
+    string. Band B = ranks 3..min(10, n) with mass m; delta is clipped to
+    [-0.9 * p(rank 1), +0.9 * m] so no prior goes negative. Rank 1 gains d,
+    each move in B is scaled by (1 - d / m); rank 2 and ranks 11+ are
+    untouched, so the total is kept. delta < 0 moves mass the other way.
+
+    Returns `priors` itself (no copy) when delta is None or 0, with fewer than
+    3 moves, or when B holds no mass; otherwise a new dict in the same key
+    order. A non-finite delta raises ValueError (NaN would pass the clip).
+    """
+    if not delta:
+        return priors
+    if not math.isfinite(delta):
+        raise ValueError(f"prior_reshape must be finite, got {delta}")
+    if len(priors) < 3:
+        return priors
+    ranked = sorted(priors, key=lambda mv: (-priors[mv], mv.uci()))
+    band = ranked[2:10]
+    m = sum(priors[mv] for mv in band)
+    if m <= 0:  # nothing to scale (underflowed priors)
+        return priors
+    top = ranked[0]
+    d = min(max(delta, -0.9 * priors[top]), 0.9 * m)
+    out = dict(priors)
+    out[top] += d
+    scale = 1.0 - d / m
+    for mv in band:
+        out[mv] *= scale
+    return out
 
 
 def _forward_policy_value_batch(model, boards, device):
@@ -167,11 +208,12 @@ def _forward_policy_value_batch(model, boards, device):
     return policy.permute(0, 2, 3, 1).cpu(), value.reshape(-1).cpu().tolist()
 
 
-def policy_value_eval_batch(model, boards, device, prior_temp=1.0):
+def policy_value_eval_batch(model, boards, device, prior_temp=1.0,
+                            prior_reshape=None):
     """[(priors, value)] per board, in `boards` order: one forward for the
     whole batch, then policy_value_eval's per-board math."""
     policy, values = _forward_policy_value_batch(model, boards, device)
-    return [(_priors_from_policy(b, policy[i], prior_temp), values[i])
+    return [(_priors_from_policy(b, policy[i], prior_temp, prior_reshape), values[i])
             for i, b in enumerate(boards)]
 
 

@@ -72,7 +72,8 @@ request for the leaf, expands it (`_expand_with`) and backs up (`_backup`):
 simulations inside one search stay strictly sequential. `run_search` drives
 it with the per-position evaluator (`_single_evaluator`); the lockstep
 self-play driver (chess_engine/selfplay_gen.py) multiplexes many searches
-over one batched forward. The evaluator owns `prior_temp` and `value_model`.
+over one batched forward. The evaluator owns `prior_temp`, `prior_reshape`
+and `value_model`.
 """
 
 import math
@@ -390,7 +391,8 @@ def search_coroutine(board, num_simulations=100, c_puct=1.5, dirichlet_eps=0.0,
                      dirichlet_alpha=0.3, generator=None, repetition_draws=True,
                      reuse_root=None):
     """The search of run_search as a generator (see run_search for the
-    arguments; prior_temp and value_model belong to the evaluator).
+    arguments; prior_temp, prior_reshape and value_model belong to the
+    evaluator).
 
     Yields `(board, need_value)` requests and receives `(priors, value)`
     through send(): priors {legal move: prior} in board.legal_moves order,
@@ -463,17 +465,20 @@ def search_coroutine(board, num_simulations=100, c_puct=1.5, dirichlet_eps=0.0,
     return root
 
 
-def _single_evaluator(model, device, prior_temp=1.0, value_model=None):
+def _single_evaluator(model, device, prior_temp=1.0, value_model=None,
+                      prior_reshape=None):
     """evaluate(board, need_value) -> (priors, value): one forward per
-    position. With `value_model` a leaf's value comes from a SECOND network
-    instead of `model`'s value head (AlphaGo 2016's split: separate policy and
-    value nets), at the cost of a second forward per expansion; only the
-    value is taken from it. It is skipped where the value is not used: the
+    position; priors as policy_value_eval(prior_temp, prior_reshape). With
+    `value_model` a leaf's value comes from a SECOND network instead of
+    `model`'s value head (AlphaGo 2016's split: separate policy and value
+    nets), at the cost of a second forward per expansion; only the value is
+    taken from it. It is skipped where the value is not used: the
     root (need_value False) and a leaf with no encodable move (the search
     raises there)."""
     def evaluate(board, need_value):
         # Module globals, looked up per call: tests patch them on the module.
-        priors, value = policy_value_eval(model, board, device, prior_temp=prior_temp)
+        priors, value = policy_value_eval(model, board, device, prior_temp=prior_temp,
+                                          prior_reshape=prior_reshape)
         if need_value and value_model is not None and priors:
             _, value = _forward_policy_value(value_model, board, device)
         return priors, value
@@ -500,7 +505,7 @@ def drive(search, evaluate):
 def run_search(model, board, device, num_simulations=100, c_puct=1.5,
                prior_temp=1.0, dirichlet_eps=0.0, dirichlet_alpha=0.3,
                generator=None, value_model=None, repetition_draws=True,
-               reuse_root=None):
+               reuse_root=None, prior_reshape=None):
     """Run MCTS from `board` without mutating it.
 
     Returns the expanded root _Node; inspect root.children[move].n / .q for
@@ -516,6 +521,10 @@ def run_search(model, board, device, num_simulations=100, c_puct=1.5,
     single-network behaviour exactly: the root call below already discards its
     value, so nothing else in the search changes.
 
+    `prior_reshape` (None = off) moves that much prior mass onto rank 1 at
+    every expansion, root included, before any noise
+    (inference.reshape_priors).
+
     `repetition_draws` scores repeated positions below the root as draws (see
     the module docstring); False keeps python-chess's fivefold-only rule. The
     pre-root history comes from `board.move_stack`: a board built from a FEN
@@ -527,15 +536,17 @@ def run_search(model, board, device, num_simulations=100, c_puct=1.5,
     re-evaluated: they are the same pure priors a fresh root would get), and
     only num_simulations - reuse_root.sum_n new simulations run. The caller
     guarantees that `board` is the earlier board plus exactly `moves`, with
-    its move_stack intact, and the same model, c_puct, prior_temp, value_model
-    and repetition_draws; the checks here only catch gross misuse (wrong move
-    set, wrong position key, the other repetition rule, a terminal or
-    unexpanded node, a budget already spent) and raise ValueError.
+    its move_stack intact, and the same model, c_puct, prior_temp,
+    prior_reshape, value_model and repetition_draws; the checks here only
+    catch gross misuse (wrong move set, wrong position key, the other
+    repetition rule, a terminal or unexpanded node, a budget already spent)
+    and raise ValueError.
     """
     return drive(search_coroutine(board, num_simulations, c_puct, dirichlet_eps,
                                   dirichlet_alpha, generator, repetition_draws,
                                   reuse_root),
-                 _single_evaluator(model, device, prior_temp, value_model))
+                 _single_evaluator(model, device, prior_temp, value_model,
+                                   prior_reshape=prior_reshape))
 
 
 def root_visit_policy(root):
@@ -556,7 +567,7 @@ def root_visit_policy(root):
 def select_mcts_move(model, board, device, num_simulations=100, c_puct=1.5,
                      temperature=0.0, prior_temp=1.0, dirichlet_eps=0.0,
                      dirichlet_alpha=0.3, generator=None, value_model=None,
-                     repetition_draws=True):
+                     repetition_draws=True, prior_reshape=None):
     """Pick a move by running MCTS and reading the root visit counts
     (run_search + pick_move; a fresh tree every call).
 
@@ -567,6 +578,7 @@ def select_mcts_move(model, board, device, num_simulations=100, c_puct=1.5,
         prior_temp=prior_temp, dirichlet_eps=dirichlet_eps,
         dirichlet_alpha=dirichlet_alpha, generator=generator,
         value_model=value_model, repetition_draws=repetition_draws,
+        prior_reshape=prior_reshape,
     )
     return pick_move(root, temperature, generator)
 

@@ -22,7 +22,7 @@ import pytest
 import torch
 
 import match
-from chess_engine.inference import policy_value_eval
+from chess_engine.inference import policy_value_eval, reshape_priors
 from chess_engine.model.model import ChessModel
 from chess_engine.search import lockstep, mcts
 
@@ -43,7 +43,7 @@ def fake_eval(monkeypatch):
     and the searches that start from a kept subtree."""
     count = Counter()
 
-    def evaluate(model, board, device, prior_temp=1.0):
+    def evaluate(model, board, device, prior_temp=1.0, prior_reshape=None):
         count["evaluations"] += 1
         tag = "a" if model is match._CFG["model_a"] else "b"
         fen = board.fen()
@@ -181,7 +181,8 @@ def test_lockstep_search_without_request(monkeypatch, paths):
 
 @pytest.mark.parametrize("extra", [
     ["--temperature", "0.5"], ["--dirichlet-eps", "0.25"], ["--value-model-a", "v"],
-    ["--engine-b", "policy"], ["--lockstep-games", "0"], ["--workers", "0"]])
+    ["--engine-b", "policy"], ["--lockstep-games", "0"], ["--workers", "0"],
+    ["--prior-boost-a", "0.016"], ["--prior-boost-b", "-0.016"]])
 def test_lockstep_cli_refusals(monkeypatch, extra):
     monkeypatch.setattr(match, "_init_worker", lambda *a: pytest.fail("ran"))
     monkeypatch.setattr(sys, "argv", ["match.py", "--model-a", "x", "--model-b", "y",
@@ -199,6 +200,64 @@ def _main(monkeypatch, paths, tmp_path, name, *extra):
         "--results-json", str(out), "--summary-json", str(summ), *extra])
     match.main()
     return out.read_bytes(), json.loads(summ.read_text())
+
+
+@pytest.mark.parametrize("extra", [
+    ["--prior-boost-a", "0.016"],  # the default engine is policy
+    ["--engine", "mcts", "--engine-b", "value", "--prior-boost-b", "0.016"],
+    ["--engine", "mcts", "--prior-boost-a", "nan"],
+    ["--engine", "mcts", "--prior-boost-b", "inf"]])
+def test_prior_boost_cli_refusals(monkeypatch, extra):
+    monkeypatch.setattr(match, "_init_worker", lambda *a: pytest.fail("ran"))
+    monkeypatch.setattr(sys, "argv", ["match.py", "--model-a", "x", "--model-b", "y"] + extra)
+    with pytest.raises(SystemExit) as e:
+        match.main()
+    assert e.value.code == 2
+
+
+@pytest.mark.parametrize("side", ["a", "b"])
+def test_lockstep_refuses_prior_reshape(paths, side):
+    """play_jobs_lockstep itself refuses it: its batched driver never applies it."""
+    _init(paths, reuse_a=True)
+    match._CFG[f"mcts_opts_{side}"] = {**match._CFG[f"mcts_opts_{side}"], "prior_reshape": 0.016}
+    with pytest.raises(ValueError, match="prior_reshape"):
+        match.play_jobs_lockstep(match.build_jobs(2, seed=1), 2)
+
+
+@pytest.mark.parametrize("reuse", ["on", "off"])
+def test_prior_boost_reaches_each_sides_evaluator(monkeypatch, paths, tmp_path, capsys, reuse):
+    """Each side's --prior-boost reaches every evaluation of that side's
+    searches and none of the other's, on the tree-reuse path (run_search,
+    kept subtrees asserted) and the fresh one (select_mcts_move)."""
+    seen = {"a": set(), "b": set()}
+    kept = Counter()
+
+    def evaluate(model, board, device, prior_temp=1.0, prior_reshape=None):
+        # peaked priors (as fake_eval), so searches keep subtrees for reuse
+        seen["a" if model is match._CFG["model_a"] else "b"].add(prior_reshape)
+        fen = board.fen()
+        moves = sorted(board.legal_moves, key=lambda m: zlib.crc32(f"{fen}{m}".encode()))
+        weights = [0.5 ** i for i in range(len(moves))]
+        priors = {m: w / sum(weights) for m, w in zip(moves, weights)}
+        return reshape_priors(priors, prior_reshape), 0.0
+
+    real_reuse = match._reuse_root
+
+    def reuse_root(tree, board):
+        root = real_reuse(tree, board)
+        kept["reused"] += root is not None
+        return root
+
+    monkeypatch.setattr(mcts, "policy_value_eval", evaluate)
+    monkeypatch.setattr(match, "_reuse_root", reuse_root)
+    _, summary = _main(monkeypatch, paths, tmp_path, f"boost_{reuse}", "--sims", "24",
+                       "--prior-boost-a", "0.016", "--prior-boost-b", "-0.008",
+                       "--tree-reuse", reuse)
+    assert seen == {"a": {0.016}, "b": {-0.008}}
+    assert (kept["reused"] > 0) == (reuse == "on")
+    assert summary["args"]["prior_boost_a"] == 0.016 and summary["args"]["prior_boost_b"] == -0.008
+    head = capsys.readouterr().out.splitlines()
+    assert "prior_boost=+0.016" in head[0] and "prior_boost=-0.008" in head[1]
 
 
 def test_lockstep_cli_results_independent_of_batch(monkeypatch, paths, tmp_path):

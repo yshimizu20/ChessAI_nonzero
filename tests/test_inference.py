@@ -13,6 +13,9 @@ from chess_engine import rules
 from chess_engine.model.model import ChessModel, PolicyModel
 from chess_engine.inference import (
     legal_move_logits,
+    policy_value_eval,
+    policy_value_eval_batch,
+    reshape_priors,
     select_policy_move,
     select_policy_topk_value_move,
     select_value_move,
@@ -205,3 +208,106 @@ def test_value_move_errors():
         board.push_san(mv)
     with pytest.raises(ValueError):  # finished game: no legal moves
         select_value_move(_NeverCalledNet(), board, DEVICE)
+
+
+# ---- reshape_priors (match.py --prior-boost-a/-b) ----
+
+def _ranked_priors(n):
+    """{move: prior} over the first n legal moves of a middlegame position:
+    geometric (ratio 0.8, so neighbouring ranks are 20 % apart), assigned in
+    a shuffled order so rank != key order."""
+    board = chess.Board("r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3")
+    moves = list(board.legal_moves)[:n]
+    w = [0.8 ** ((7 * i) % n) for i in range(n)]  # 7 is coprime to 25 and 5
+    return {mv: x / sum(w) for mv, x in zip(moves, w)}
+
+
+def _ranks(priors):
+    return sorted(priors, key=lambda mv: (-priors[mv], mv.uci()))
+
+
+@pytest.mark.parametrize("delta", [0.016, 0.008, 0.032, -0.016])
+def test_reshape_moves_delta_from_band_to_rank1(delta):
+    pr = _ranked_priors(25)
+    out = reshape_priors(pr, delta)
+    r = _ranks(pr)
+    m = sum(pr[mv] for mv in r[2:10])
+    assert list(out) == list(pr)  # key order kept
+    assert sum(out.values()) == pytest.approx(1.0, abs=1e-12)
+    assert out[r[0]] - pr[r[0]] == pytest.approx(delta, abs=1e-15)
+    assert out[r[1]] == pr[r[1]]  # rank 2 untouched
+    assert all(out[mv] == pr[mv] for mv in r[10:])  # ranks 11+ untouched
+    for mv in r[2:10]:  # one factor for the whole band
+        assert out[mv] / pr[mv] == pytest.approx(1 - delta / m, rel=1e-12)
+    assert _ranks(out) == r  # small |delta|: ranking kept
+
+
+def test_reshape_identity():
+    pr = _ranked_priors(25)
+    assert reshape_priors(pr, 0) is pr and reshape_priors(pr, 0.0) is pr
+    assert reshape_priors(pr, None) is pr
+    two = _ranked_priors(2)
+    assert reshape_priors(two, 0.016) is two  # fewer than 3 moves
+    zero_band = {mv: (0.6 if i == 0 else 0.4 if i == 1 else 0.0)
+                 for i, mv in enumerate(_ranked_priors(5))}
+    assert reshape_priors(zero_band, -0.016) is zero_band  # no mass to scale
+
+
+@pytest.mark.parametrize("delta", [float("nan"), float("inf"), float("-inf")])
+def test_reshape_refuses_non_finite(delta):
+    with pytest.raises(ValueError, match="finite"):
+        reshape_priors(_ranked_priors(25), delta)
+
+
+def test_reshape_short_band():
+    """5 moves: the band is ranks 3-5."""
+    pr = _ranked_priors(5)
+    out = reshape_priors(pr, 0.01)
+    r = _ranks(pr)
+    m = sum(pr[mv] for mv in r[2:])
+    assert out[r[0]] == pytest.approx(pr[r[0]] + 0.01, abs=1e-15) and out[r[1]] == pr[r[1]]
+    assert all(out[mv] == pytest.approx(pr[mv] * (1 - 0.01 / m), rel=1e-12) for mv in r[2:])
+    assert sum(out.values()) == pytest.approx(1.0, abs=1e-12)
+
+
+def test_reshape_caps():
+    pr = _ranked_priors(25)
+    r = _ranks(pr)
+    m = sum(pr[mv] for mv in r[2:10])
+    up = reshape_priors(pr, 0.9)  # far above 0.9 * m
+    assert up[r[0]] == pytest.approx(pr[r[0]] + 0.9 * m, abs=1e-15)
+    assert all(up[mv] == pytest.approx(0.1 * pr[mv], rel=1e-9) for mv in r[2:10])
+    down = reshape_priors(pr, -5.0)  # far below -0.9 * p(rank 1)
+    assert down[r[0]] == pytest.approx(0.1 * pr[r[0]], rel=1e-12)
+    for out in (up, down):
+        assert min(out.values()) > 0
+        assert sum(out.values()) == pytest.approx(1.0, abs=1e-12)
+
+
+def test_reshape_ties_break_by_uci():
+    """Equal priors: rank 1 is the smallest UCI string, whatever the dict
+    order, so both orders give the same reshaped priors."""
+    moves = list(chess.Board().legal_moves)
+    flat = {mv: 1 / len(moves) for mv in moves}
+    out = reshape_priors(flat, 0.02)
+    top = min(moves, key=lambda mv: mv.uci())
+    assert out[top] == pytest.approx(1 / len(moves) + 0.02)
+    band = sorted(moves, key=lambda mv: mv.uci())[2:10]
+    assert all(out[mv] < flat[mv] for mv in band)
+    rev = reshape_priors(dict(reversed(list(flat.items()))), 0.02)
+    assert {mv: rev[mv] for mv in out} == out
+
+
+def test_reshape_through_both_eval_paths(model):
+    """policy_value_eval and policy_value_eval_batch apply the reshape to
+    their own softmax: each equals reshape_priors of its unshaped priors."""
+    boards = [chess.Board(),
+              chess.Board("r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3"),
+              chess.Board("8/8/8/4k3/8/8/4P3/4K3 w - - 0 1")]
+    plain = policy_value_eval_batch(model, boards, DEVICE)
+    shaped = policy_value_eval_batch(model, boards, DEVICE, prior_reshape=0.016)
+    for b, (p0, v0), (p1, v1) in zip(boards, plain, shaped):
+        assert v1 == v0 and p1 == reshape_priors(p0, 0.016)
+        s0, sv0 = policy_value_eval(model, b, DEVICE, prior_temp=1.2)
+        s1, sv1 = policy_value_eval(model, b, DEVICE, prior_temp=1.2, prior_reshape=0.016)
+        assert sv1 == sv0 and s1 == reshape_priors(s0, 0.016)

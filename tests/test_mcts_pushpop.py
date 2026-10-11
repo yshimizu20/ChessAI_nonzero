@@ -95,7 +95,7 @@ def test_run_search_evaluator_raises_leaves_board(monkeypatch):
     before = _snapshot(board)
     calls = []
 
-    def evaluator(model, device, prior_temp=1.0, value_model=None):
+    def evaluator(model, device, prior_temp=1.0, value_model=None, prior_reshape=None):
         def evaluate(b, need):
             calls.append(1)
             if len(calls) == 7:

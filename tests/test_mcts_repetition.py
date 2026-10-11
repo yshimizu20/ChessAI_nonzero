@@ -28,7 +28,7 @@ def _board(*sans):
 def _stub(monkeypatch, value_for_black):
     """Uniform priors; value +value_for_black with Black to move, the negation
     with White to move (so it is one consistent evaluation of the game)."""
-    def fake(model, board, device, prior_temp=1.0):
+    def fake(model, board, device, prior_temp=1.0, prior_reshape=None):
         moves = list(board.legal_moves)
         v = value_for_black if board.turn == chess.BLACK else -value_for_black
         return {m: 1.0 / len(moves) for m in moves}, v
@@ -39,7 +39,7 @@ def _stub(monkeypatch, value_for_black):
 def _stub_cycle(monkeypatch):
     """~0.999 of the prior on the knight-shuffle move of the moment (Nf3, Nf6,
     Ng1, Ng8 in turn, by ply from an empty stack), value 0 everywhere."""
-    def fake(model, board, device, prior_temp=1.0):
+    def fake(model, board, device, prior_temp=1.0, prior_reshape=None):
         want = board.parse_san(SHUFFLE[len(board.move_stack) % 4])
         moves = list(board.legal_moves)
         rest = 0.001 / (len(moves) - 1)

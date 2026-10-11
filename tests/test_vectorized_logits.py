@@ -51,9 +51,10 @@ def _reference_logits(board, policy):
     return logits
 
 
-def _reference_policy_value_eval(model, board, device, prior_temp=1.0):
+def _reference_policy_value_eval(model, board, device, prior_temp=1.0, prior_reshape=None):
     # Looked up at call time so a monkeypatched _forward_policy_value applies
     # to the reference and the production path alike.
+    assert prior_reshape is None  # the reference predates prior_reshape
     policy, value = inference._forward_policy_value(model, board, device)
     if value is None:
         raise ValueError(_NO_VALUE_HEAD)

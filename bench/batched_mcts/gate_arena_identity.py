@@ -51,10 +51,10 @@ def stub(model, boards, device, prior_temp):
     return [policy_value_eval(model, b, device, prior_temp) for b in boards]
 
 
-def counting_eval(model, board, device, prior_temp=1.0):
+def counting_eval(model, board, device, prior_temp=1.0, prior_reshape=None):
     """The sequential path's per-board evaluator (mcts module global), counted."""
     COUNT["single"] += 1
-    return policy_value_eval(model, board, device, prior_temp=prior_temp)
+    return policy_value_eval(model, board, device, prior_temp=prior_temp, prior_reshape=prior_reshape)
 
 
 def _sha(path):

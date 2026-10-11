@@ -40,6 +40,12 @@ reused search matched the fresh search's move on every ply tested
 byte-identical to an off one. --tree-reuse off (or -a/-b off on an mcts side)
 prints a warning. Arenas before 2026-10-07 ran off.
 
+--prior-boost-a/-b DELTA (default off): that side's search moves DELTA of
+prior mass onto rank 1 at every expansion, taken from ranks 3-10
+(inference.reshape_priors; tasks/todo_prior_reshape_gen03.md). A negative
+DELTA moves it the other way. Refused unless that side's engine is mcts and
+DELTA is finite.
+
 --cpu-freeze on (the default; --device cpu only): every net is loaded with
 play.load_model(inference=True), a frozen channels_last copy (play.freeze_for_cpu).
 A 500-game gen_03 vs gen_00 arena at 5 workers ran 1.79x faster than eager
@@ -64,13 +70,14 @@ A batched forward rounds differently from batch-1 forwards, so real lockstep
 games can differ. Refused with --temperature above 0 (the move draw uses the
 global torch RNG, whose order lockstep would change) and --dirichlet-eps above
 0 (the noise is seeded from OS entropy, so no run reproduces another and no
-identity check is possible), with --value-model-a/-b, with non-mcts engines
-and with --workers below 1. Game order, openings and
-seeds do not depend on --lockstep-games or --workers.
+identity check is possible), with --value-model-a/-b, with
+--prior-boost-a/-b, with non-mcts engines and with --workers below 1. Game
+order, openings and seeds do not depend on --lockstep-games or --workers.
 """
 
 import argparse
 import json
+import math
 import random
 import sys
 import time
@@ -129,6 +136,8 @@ def select_move(model, board, device, engine, temperature, mcts_opts,
             value_model=value_model,
             # required: an arena log must say which search rule it ran under
             repetition_draws=mcts_opts["repetition_draws"],
+            # absent key = off: old option dicts are safe
+            prior_reshape=mcts_opts.get("prior_reshape"),
         )
     if engine == "topk-value":
         return select_policy_topk_value_move(model, board, device)
@@ -139,7 +148,7 @@ def select_move(model, board, device, engine, temperature, mcts_opts,
 
 def _search_kwargs(mcts_opts, reuse_root):
     """search_coroutine keyword arguments from a side's mcts options
-    (run_search takes these plus prior_temp and value_model)."""
+    (run_search takes these plus prior_temp, prior_reshape and value_model)."""
     return dict(num_simulations=mcts_opts["sims"], c_puct=mcts_opts["c_puct"],
                 dirichlet_eps=mcts_opts["dirichlet_eps"],
                 dirichlet_alpha=mcts_opts["dirichlet_alpha"],
@@ -168,6 +177,7 @@ def select_mcts_move_reusing(model, board, device, temperature, mcts_opts,
     None on its first move (_reuse_root).
     """
     root = run_search(model, board, device, prior_temp=mcts_opts["prior_temp"],
+                      prior_reshape=mcts_opts.get("prior_reshape"),
                       value_model=value_model,
                       **_search_kwargs(mcts_opts, _reuse_root(tree, board)))
     return pick_move(root, temperature), (root, len(board.move_stack))
@@ -371,6 +381,8 @@ def play_jobs_lockstep(jobs, batch_games, batch_hist=None):
         raise ValueError("lockstep needs the mcts engine on both sides")
     if cfg["value_a"] is not None or cfg["value_b"] is not None:
         raise ValueError("lockstep does not support value models")
+    if any(cfg[k].get("prior_reshape") is not None for k in ("mcts_opts_a", "mcts_opts_b")):
+        raise ValueError("lockstep does not support prior_reshape")
     if cfg["temperature"] > 0 or any(cfg[k]["dirichlet_eps"] > 0
                                      for k in ("mcts_opts_a", "mcts_opts_b")):
         raise ValueError("lockstep needs temperature 0 and Dirichlet eps 0")
@@ -480,6 +492,12 @@ def main():
     parser.add_argument("--tree-reuse-b", default=None, choices=["on", "off"],
                         help="mcts: --tree-reuse for Model B (defaults to --tree-reuse)")
     parser.add_argument("--prior-temp", type=float, default=1.0, help="mcts: policy-prior temperature")
+    parser.add_argument("--prior-boost-a", type=float, default=None,
+                        help="mcts: Model A's search moves this much prior mass "
+                             "onto rank 1 from ranks 3-10 at every expansion "
+                             "(inference.reshape_priors; default off)")
+    parser.add_argument("--prior-boost-b", type=float, default=None,
+                        help="mcts: --prior-boost-a for Model B")
     parser.add_argument("--dirichlet-eps", type=float, default=0.0, help="mcts: root noise weight (0 = off)")
     parser.add_argument("--dirichlet-alpha", type=float, default=0.3, help="mcts: root noise alpha")
     parser.add_argument("--open-plies", type=int, default=6, help="random plies injected per opening")
@@ -522,6 +540,11 @@ def main():
     reuse_b = args.tree_reuse_b or args.tree_reuse
     if (msg := reuse_warning(engine_a, engine_b, reuse_a, reuse_b)) is not None:
         print(f"match: {msg}", file=sys.stderr)
+    for side, boost, engine in (("a", args.prior_boost_a, engine_a),
+                                ("b", args.prior_boost_b, engine_b)):
+        if boost is not None and (engine != "mcts" or not math.isfinite(boost)):
+            parser.error(f"--prior-boost-{side} needs the mcts engine on that side "
+                         "and a finite value")
     lockstep = args.lockstep == "on"
     if lockstep:
         if engine_a != "mcts" or engine_b != "mcts":
@@ -532,24 +555,27 @@ def main():
                          "reproducible)")
         if args.value_model_a or args.value_model_b:
             parser.error("--lockstep on does not support --value-model-a/-b")
+        if args.prior_boost_a is not None or args.prior_boost_b is not None:
+            parser.error("--lockstep on does not support --prior-boost-a/-b")
         if args.lockstep_games < 1:
             parser.error("--lockstep-games must be >= 1")
         if args.workers < 1:
             parser.error("--lockstep on needs --workers >= 1")
 
-    def _opts(c_puct, rep, reuse):
+    def _opts(c_puct, rep, reuse, boost):
         return {
             "sims": args.sims,
             "c_puct": c_puct,
             "prior_temp": args.prior_temp,
+            "prior_reshape": boost,
             "dirichlet_eps": args.dirichlet_eps,
             "dirichlet_alpha": args.dirichlet_alpha,
             "repetition_draws": rep == "on",
             "tree_reuse": reuse == "on",
         }
 
-    mcts_opts_a = _opts(c_puct_a, rep_a, reuse_a)
-    mcts_opts_b = _opts(c_puct_b, rep_b, reuse_b)
+    mcts_opts_a = _opts(c_puct_a, rep_a, reuse_a, args.prior_boost_a)
+    mcts_opts_b = _opts(c_puct_b, rep_b, reuse_b, args.prior_boost_b)
 
     cpu_freeze = args.cpu_freeze == "on"
     jobs = build_jobs(args.games, args.seed)
@@ -563,8 +589,10 @@ def main():
     ta = f"  tree_reuse={reuse_a}" if reuse_a != reuse_b else ""
     tb = f"  tree_reuse={reuse_b}" if reuse_a != reuse_b else ""
     reuse = f" | tree_reuse={reuse_a}" if reuse_a == reuse_b else ""
-    print(f"Model A: {args.model_a}  (engine={engine_a}){va}{ca}{ra}{ta}")
-    print(f"Model B: {args.model_b}  (engine={engine_b}){vb}{cb}{rb}{tb}")
+    pa = f"  prior_boost={args.prior_boost_a:+g}" if args.prior_boost_a is not None else ""
+    pb = f"  prior_boost={args.prior_boost_b:+g}" if args.prior_boost_b is not None else ""
+    print(f"Model A: {args.model_a}  (engine={engine_a}){va}{ca}{ra}{ta}{pa}")
+    print(f"Model B: {args.model_b}  (engine={engine_b}){vb}{cb}{rb}{tb}{pb}")
     freeze = f" | cpu_freeze={args.cpu_freeze}" if args.device == "cpu" else ""
     ls = f" | lockstep_games={args.lockstep_games}" if lockstep else ""
     print(f"{args.games} games | device={args.device}{freeze} | "

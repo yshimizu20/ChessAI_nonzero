@@ -56,7 +56,7 @@ def _stub_cycle(monkeypatch, value=lambda board: 0.0):
     """~0.999 of the prior on the knight-shuffle move of the moment (Nf3, Nf6,
     Ng1, Ng8 in turn, by ply from an empty stack), value(board) for the side
     to move."""
-    def fake(model, board, device, prior_temp=1.0):
+    def fake(model, board, device, prior_temp=1.0, prior_reshape=None):
         want = board.parse_san(SHUFFLE[len(board.move_stack) % 4])
         moves = list(board.legal_moves)
         rest = 0.001 / (len(moves) - 1)
