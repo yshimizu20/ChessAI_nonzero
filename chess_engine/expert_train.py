@@ -1,4 +1,4 @@
-"""Expert-iteration trainer: fit BOTH heads to self-play search targets.
+"""Expert-iteration trainer: fit the net to self-play search targets.
 
 Plan: tasks/todo_expert_iteration.md §5 in the main checkout. Starting from
 the current best full ChessModel, train the policy head toward the recorded
@@ -8,22 +8,37 @@ ordinary supervised training (BatchNorm in train mode), not on-policy RL.
 
     loss = -sum(pi * log softmax_legal(policy)) + (tanh(value) - z)^2
 
+--train picks what trains (tasks/todo_value_only_round1.md §2):
+    both        trunk + policy head + value head, the loss above (default)
+    value       trunk + value head on z alone; policy head locked, its CE not in
+                the loss. The policy head then no longer matches the trunk
+                (meta: policy_head_stale), so <out> is only a separate value net.
+    value-head  value head alone on z; trunk + policy head locked (prior and
+                trunk features bit-identical to the start net)
+A locked module has requires_grad False, is not in the optimizer and is put
+back in eval mode after every model.train(), so its BatchNorm buffers stay put.
+Before anything is written, every state_dict entry (params and buffers) of a
+locked module is checked torch.equal against the start net (exit 3 if not).
+
 Usage:
     python -m chess_engine.expert_train --model <best.pth> \\
         --data <gen_N/selfplay> [<gen_N-1/selfplay> ...] --out <gen_N/model.pth> \\
-        [--epochs 8] [--batch 1024] [--lr 1e-4] [--wd 1e-4] [--holdout-frac 0.05] \\
-        [--patience 2] [--seed 0] [--device mps]
+        [--train both|value|value-head] [--epochs 8] [--batch 1024] [--lr 1e-4] \\
+        [--wd 1e-4] [--holdout-frac 0.05] [--patience 2] [--seed 0] [--device mps]
 
 Holdout is split by GAME, keyed by (recorder seed, game index), so a game is
 on the same side of the split in every generation whose window contains it.
 Each epoch ends with a holdout evaluation (eval mode); the best epoch by
-holdout_policy_ce + holdout_value_mse is kept (epoch 0 = the start net, so a
-run that never improves writes the start weights back, best_epoch 0).
+holdout_policy_ce + holdout_value_mse (--train both) or holdout_value_mse
+alone (value, value-head) is kept (epoch 0 = the start net, so a run that
+never improves writes the start weights back, best_epoch 0). Holdout policy
+CE and top1 are reported in every mode.
 
 Writes <out> (state_dict, loadable by play.load_model), <out stem>.meta.json
 and train.report.json beside <out>. Refuses if any of them exists.
 
-Exit codes: 0 done, 1 refused, 2 non-finite loss (<out stem>.error.pth saved).
+Exit codes: 0 done, 1 refused, 2 non-finite loss (<out stem>.error.pth saved),
+3 a locked state_dict entry differs from the start net (nothing written).
 """
 
 import argparse
@@ -42,13 +57,23 @@ import torch
 import torch.nn.functional as F
 
 import play
-from chess_engine.model.model import is_policy_only
+from chess_engine.model.model import VALUE_HEAD_MODULES, is_policy_only
 from chess_engine.policy_metrics import build_probe, masked_log_probs, policy_drift
 from chess_engine.utils.fileio import (_fsync_dir, _under_saved_models, cpu_state_dict,
                                        git_head, sha256_file)
 from chess_engine.utils.moves import N_MOVES, flatten_logits
 
 HOLDOUT_BUCKETS = 10_000
+
+# ChessModel's parameter/buffer-holding top-level modules (model/model.py).
+# lock() refuses a model with any other such module, so a new one cannot
+# silently escape the locked-entry check.
+TRUNK_MODULES = ("conv_input", "bn_input", "res_layers")
+POLICY_HEAD_MODULES = ("conv_policy", "bn_policy", "conv_policy_out")
+ALL_MODULES = TRUNK_MODULES + POLICY_HEAD_MODULES + VALUE_HEAD_MODULES
+TRAINED_MODULES = {"both": ALL_MODULES,
+                   "value": TRUNK_MODULES + VALUE_HEAD_MODULES,
+                   "value-head": VALUE_HEAD_MODULES}
 
 
 def fail(msg):
@@ -195,6 +220,73 @@ def batch(data, rows, device):
 
 
 # ---------------------------------------------------------------------------
+# What trains (--train)
+# ---------------------------------------------------------------------------
+
+@dataclass
+class Locked:
+    mode: str           # --train
+    trained: tuple      # top-level module names that train
+    frozen: tuple       # the other modules (nn.Module): no grad, kept in eval mode
+    params: list        # trainable parameters, in model.parameters() order
+    names: list         # their state_dict names
+
+    @property
+    def policy_loss(self):
+        """The policy CE is part of the training loss (else a diagnostic only)."""
+        return self.mode == "both"
+
+
+def lock(model, mode):
+    """requires_grad_(False) on every module outside TRAINED_MODULES[mode].
+    Raises ValueError if the model's parameter/buffer-holding top-level modules
+    are not exactly ALL_MODULES."""
+    holders = {n for n, m in model.named_children()
+               if next(m.parameters(), None) is not None or next(m.buffers(), None) is not None}
+    if holders != set(ALL_MODULES):
+        raise ValueError(f"model modules {sorted(holders)} != expected {sorted(ALL_MODULES)}")
+    trained = TRAINED_MODULES[mode]
+    frozen = tuple(getattr(model, n) for n in ALL_MODULES if n not in trained)
+    for m in frozen:
+        m.requires_grad_(False)
+    named = [(n, p) for n, p in model.named_parameters() if p.requires_grad]
+    return Locked(mode=mode, trained=trained, frozen=frozen,
+                  params=[p for _, p in named], names=[n for n, _ in named])
+
+
+def train_mode(model, locked):
+    """model.train(), then every locked module back to eval. ChessModel.forward
+    runs every branch, so a locked BatchNorm left in train mode would move its
+    running_mean / running_var / num_batches_tracked."""
+    model.train()
+    for m in locked.frozen:
+        m.eval()
+
+
+def selection_metric(row, mode):
+    """Best-epoch metric: CE + MSE when the policy trains, value MSE alone otherwise."""
+    if mode == "both":
+        return row["holdout_policy_ce"] + row["holdout_value_mse"]
+    return row["holdout_value_mse"]
+
+
+def locked_entries(state, trained):
+    """state_dict keys outside the trained modules (params AND buffers)."""
+    return [k for k in state if k.split(".")[0] not in trained]
+
+
+def first_locked_change(best_state, start_state, trained):
+    """First locked key whose tensor is not torch.equal to the start net's, or None.
+    A key present in only one of the two state_dicts counts as a change."""
+    if best_state.keys() != start_state.keys():
+        return sorted(best_state.keys() ^ start_state.keys())[0]
+    for k in locked_entries(start_state, trained):
+        if not torch.equal(best_state[k], start_state[k]):
+            return k
+    return None
+
+
+# ---------------------------------------------------------------------------
 # Loss, epoch, evaluation
 # ---------------------------------------------------------------------------
 
@@ -214,22 +306,26 @@ class NonFinite(Exception):
     pass
 
 
-def train_epoch(model, opt, data, rows, batch_size, device, gen):
-    model.train()
+def train_epoch(model, opt, data, rows, batch_size, device, gen, locked):
+    train_mode(model, locked)
     perm = rows[torch.randperm(len(rows), generator=gen)]
     sums, n = np.zeros(2), 0
     for lo in range(0, len(perm), batch_size):
         b = perm[lo:lo + batch_size]
         x, T, M, z = batch(data, b, device)
         policy, value = model(x, apply_tanh=True)
+        if not locked.policy_loss:
+            policy = policy.detach()  # CE is a diagnostic: no graph, no grads
         policy_loss, value_loss, _ = expert_loss(policy, value, T, M, z)
-        loss = policy_loss + value_loss
+        # The policy CE is dropped, not 0-weighted: a 0-weighted loss would
+        # still give the policy head zero grads, and AdamW would decay it.
+        loss = policy_loss + value_loss if locked.policy_loss else value_loss
         losses = torch.stack([policy_loss, value_loss]).detach().cpu().numpy()
         if not np.isfinite(losses).all():
             raise NonFinite(f"non-finite loss {losses.tolist()} at batch offset {lo}")
         opt.zero_grad(set_to_none=True)
         loss.backward()
-        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        torch.nn.utils.clip_grad_norm_(locked.params, 1.0)
         opt.step()
         sums += losses * len(b)
         n += len(b)
@@ -306,25 +402,26 @@ def _fmt(row):
             f"{row['holdout_value_mse_const0']:7.4f}  {row['seconds']:7.1f}")
 
 
-def fit(model, opt, data, train_rows, hold_rows, args, device, gen):
-    """Epoch 0 evaluation, then up to args.epochs epochs with early stopping.
-    -> (per-epoch rows, best state_dict on CPU, best epoch). Raises NonFinite."""
+def fit(model, opt, data, train_rows, hold_rows, args, device, gen, locked):
+    """Epoch 0 evaluation, then up to args.epochs epochs with early stopping on
+    selection_metric. -> (per-epoch rows, best state_dict on CPU, best epoch).
+    Raises NonFinite."""
     t0 = time.perf_counter()
     row = {"epoch": 0, **evaluate(model, data, hold_rows, args.batch, device)}
     row["seconds"] = time.perf_counter() - t0
     rows = [row]
     print(_fmt(row), flush=True)
-    best_metric = row["holdout_policy_ce"] + row["holdout_value_mse"]
+    best_metric = selection_metric(row, args.train)
     best_state, best_epoch, bad = cpu_state_dict(model), 0, 0
     for epoch in range(1, args.epochs + 1):
         t0 = time.perf_counter()
         row = {"epoch": epoch,
-               **train_epoch(model, opt, data, train_rows, args.batch, device, gen)}
+               **train_epoch(model, opt, data, train_rows, args.batch, device, gen, locked)}
         row.update(evaluate(model, data, hold_rows, args.batch, device))
         row["seconds"] = time.perf_counter() - t0
         rows.append(row)
         print(_fmt(row), flush=True)
-        metric = row["holdout_policy_ce"] + row["holdout_value_mse"]
+        metric = selection_metric(row, args.train)
         if metric < best_metric:
             best_metric, best_state, best_epoch, bad = metric, cpu_state_dict(model), epoch, 0
         else:
@@ -339,8 +436,9 @@ def train(args):
     paths = output_paths(args.out)
     if (msg := validate(args, paths)) is not None:
         return fail(msg)
-    if is_policy_only(torch.load(args.model, map_location="cpu", weights_only=True)):
-        return fail(f"{args.model} is policy-only; expert iteration trains both heads")
+    start_state = torch.load(args.model, map_location="cpu", weights_only=True)
+    if is_policy_only(start_state):
+        return fail(f"{args.model} is policy-only; expert iteration needs a value head")
     try:
         data = load_data(args.data, args.holdout_frac)
     except ValueError as e:
@@ -359,7 +457,15 @@ def train(args):
     device = torch.device(args.device)
     model = play.load_model(args.model, device)
     start = play.load_model(args.model, device)
-    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.wd)
+    try:
+        locked = lock(model, args.train)
+    except ValueError as e:
+        return fail(str(e))
+    trainable_numel = sum(p.numel() for p in locked.params)
+    print(f"train {args.train}: {len(locked.names)} trainable tensors / {trainable_numel} "
+          f"params; locked modules: {[n for n in ALL_MODULES if n not in locked.trained]}",
+          flush=True)
+    opt = torch.optim.AdamW(locked.params, lr=args.lr, weight_decay=args.wd)
     gen = torch.Generator().manual_seed(args.seed)
 
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
@@ -368,28 +474,44 @@ def train(args):
           flush=True)
     try:
         rows, best_state, best_epoch = fit(model, opt, data, train_rows, hold_rows, args,
-                                           device, gen)
+                                           device, gen, locked)
     except NonFinite as e:
         publish_exclusive(_torch_writer(cpu_state_dict(model)), paths["error"])
         print(f"expert_train: {e}; weights saved to {paths['error']}", file=sys.stderr)
         return 2
     train_seconds = time.perf_counter() - t_start
 
+    # The start file's own entries, plus any the loader filled in: a checkpoint
+    # saved without BatchNorm num_batches_tracked loads with the default counter.
+    reference = {**cpu_state_dict(start), **start_state}
+    n_locked = len(locked_entries(reference, locked.trained))
+    if (key := first_locked_change(best_state, reference, locked.trained)) is not None:
+        print(f"expert_train: locked entry {key} of the best-epoch ({best_epoch}) state "
+              f"differs from the start net; nothing written", file=sys.stderr)
+        return 3
+    print(f"locked check: {n_locked} state_dict entries outside the trained modules "
+          f"equal the start net", flush=True)
+
     model.load_state_dict(best_state)
     drift = drift_vs_start(model, start, device)
-    print(f"best epoch {best_epoch} | drift vs start on human probe: "
+    by = "" if args.train == "both" else " (by holdout_value_mse)"
+    print(f"best epoch {best_epoch}{by} | drift vs start on human probe: "
           f"kl {drift['kl_start']:.4f}  entropy {drift['entropy']:.3f} "
           f"(start {drift['entropy_start']:.3f})  top1_agree {drift['top1_agree_start']:.3f}",
           flush=True)
 
     best_row = next(r for r in rows if r["epoch"] == best_epoch)
+    trainable = {"train": args.train, "trainable_params": locked.names,
+                 "trainable_tensors": len(locked.names), "trainable_numel": trainable_numel,
+                 "policy_head_stale": args.train == "value",
+                 "locked_check": {"entries": n_locked, "passed": True}}
     meta = {
         "start_model": os.path.abspath(args.model),
         "start_sha256": sha256_file(args.model),
         "data": data.sources,
         "positions": {"train": int(len(train_rows)), "holdout": int(len(hold_rows))},
         "games": split_games,
-        "epochs_run": len(rows) - 1, "best_epoch": best_epoch,
+        "epochs_run": len(rows) - 1, "best_epoch": best_epoch, **trainable,
         "args": vars(args), "git_head": git_head(), "finished_utc": _utc_now(),
     }
     report = {
@@ -401,7 +523,7 @@ def train(args):
         "holdout_top1_vs_pi": {"start": rows[0]["holdout_top1_vs_pi"],
                                "best": best_row["holdout_top1_vs_pi"]},
         "drift": drift, "train_seconds": round(train_seconds, 1),
-        "positions": meta["positions"], "games": split_games,
+        "positions": meta["positions"], "games": split_games, **trainable,
     }
     published = []
     try:
@@ -424,6 +546,9 @@ def parse_args(argv=None):
     p.add_argument("--model", required=True, help="start net: full ChessModel .pth (current best)")
     p.add_argument("--data", required=True, nargs="+", help="selfplay_gen output dir(s)")
     p.add_argument("--out", required=True, help="candidate .pth to write")
+    p.add_argument("--train", default="both", choices=sorted(TRAINED_MODULES),
+                   help="what trains: both (default), value (trunk + value head, z only; "
+                        "policy head locked and stale), value-head (value head only)")
     p.add_argument("--epochs", type=int, default=8)
     p.add_argument("--batch", type=int, default=1024)
     p.add_argument("--lr", type=float, default=1e-4)

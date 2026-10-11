@@ -24,6 +24,16 @@ from chess_engine.utils.moves import (N_MOVES, flatten_logits, legal_flat_indice
 
 CPU = torch.device("cpu")
 
+# ChessModel's module groups, spelled out here (not imported from the trainer)
+# so the --train tests check the trainer's own lists.
+GROUPS = {"trunk": ("conv_input", "bn_input", "res_layers"),
+          "policy": ("conv_policy", "bn_policy", "conv_policy_out"),
+          "value": ("conv_value", "bn_value", "fc_value1", "fc_value2")}
+
+
+def _keys_in(state, groups):
+    return [k for k in state if any(k.split(".")[0] in GROUPS[g] for g in groups)]
+
 
 @pytest.fixture(scope="module")
 def model_path(tmp_path_factory):
@@ -244,10 +254,7 @@ def test_three_epoch_run(model_path, tmp_path, small_probe, capsys):
     trained = torch.load(out, weights_only=True)
     params = [n for n, _ in ChessModel(verbose=False).named_parameters()]  # no BN buffers
     moved = {n for n in params if not torch.equal(start[n], trained[n])}
-    groups = {"trunk": ("conv_input", "bn_input", "res_layers"),
-              "policy": ("conv_policy", "bn_policy", "conv_policy_out"),
-              "value": ("conv_value", "bn_value", "fc_value1", "fc_value2")}
-    for name, prefixes in groups.items():
+    for name, prefixes in GROUPS.items():
         group = [n for n in params if n.split(".")[0] in prefixes]
         assert group and set(group) <= moved, f"{name} params frozen: {set(group) - moved}"
     assert "epoch" in capsys.readouterr().out
@@ -279,8 +286,9 @@ def test_best_epoch_weights_are_written(model_path, tmp_path, small_probe, monke
 
 
 def _rig_evaluate(monkeypatch, best_epoch):
-    """Holdout CE is made worse by 100 for every evaluation except epoch
-    `best_epoch`'s (calls are numbered 0, 1, ... = epochs)."""
+    """Holdout CE and value MSE are made worse by 100 for every evaluation
+    except epoch `best_epoch`'s (calls are numbered 0, 1, ... = epochs), so
+    that epoch is best under every --train mode's metric."""
     calls = {"n": 0}
     real = expert_train.evaluate
 
@@ -288,6 +296,7 @@ def _rig_evaluate(monkeypatch, best_epoch):
         row = real(*a, **kw)
         if calls["n"] != best_epoch:
             row["holdout_policy_ce"] += 100.0
+            row["holdout_value_mse"] += 100.0
         calls["n"] += 1
         return row
 
@@ -492,3 +501,240 @@ def test_refusal_cases_are_valid_runs_without_the_defect(model_path, tmp_path, s
     """Control: the untouched fixture trains fine, so each refusal is the guard's doing."""
     data, out = _refusal_case("control", tmp_path)
     assert _run(model_path, data, out) == 0
+
+
+# 12. --train modes -----------------------------------------------------------
+
+def _mode_run(model_path, data_dir, out, mode, epochs, *extra):
+    argv = ["--model", model_path, "--data", data_dir, "--out", str(out),
+            "--epochs", str(epochs), "--batch", "32", "--lr", "1e-3", "--patience", "5",
+            "--holdout-frac", "0.2", "--device", "cpu", *extra]
+    if mode is not None:
+        argv += ["--train", mode]
+    return expert_train.main(argv)
+
+
+def _reference_both(model_path, data_dir, epochs, holdout_frac=0.2, batch_size=32, lr=1e-3,
+                    seed=0):
+    """The training loop as it was before --train: AdamW over model.parameters(),
+    loss = policy CE + value MSE, model.train() every epoch, clip over all params.
+    (Holdout evaluation runs in eval mode under no_grad and draws no RNG, so it
+    is left out.)"""
+    data = expert_train.load_data([data_dir], holdout_frac)
+    rows = torch.nonzero(~data.holdout).squeeze(1)
+    torch.manual_seed(seed)
+    model = play.load_model(model_path, CPU)
+    opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
+    gen = torch.Generator().manual_seed(seed)
+    for _ in range(epochs):
+        model.train()
+        perm = rows[torch.randperm(len(rows), generator=gen)]
+        for lo in range(0, len(perm), batch_size):
+            x, T, M, z = expert_train.batch(data, perm[lo:lo + batch_size], CPU)
+            policy, value = model(x, apply_tanh=True)
+            policy_loss, value_loss, _ = expert_train.expert_loss(policy, value, T, M, z)
+            opt.zero_grad(set_to_none=True)
+            (policy_loss + value_loss).backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            opt.step()
+    return {k: v.detach().clone() for k, v in model.state_dict().items()}
+
+
+@pytest.mark.parametrize("mode", [None, "both"])
+def test_train_both_is_the_pre_flag_loop(mode, model_path, tmp_path, small_probe, monkeypatch):
+    """Default and --train both write exactly the weights of the old loop."""
+    data_dir = _write_dir(tmp_path / "sp", list(range(20)), chunk=10)
+    _rig_evaluate(monkeypatch, best_epoch=2)
+    out = tmp_path / "gen" / "model.pth"
+    assert _mode_run(model_path, data_dir, out, mode, 2) == 0
+    trained = torch.load(out, weights_only=True)
+    ref = _reference_both(model_path, data_dir, 2)
+    assert trained.keys() == ref.keys()
+    assert all(torch.equal(trained[k], ref[k]) for k in ref)
+    meta = json.loads((tmp_path / "gen" / "model.meta.json").read_text())
+    assert meta["train"] == "both" and meta["policy_head_stale"] is False
+    assert meta["trainable_numel"] == sum(p.numel() for p in ChessModel(verbose=False).parameters())
+    assert meta["locked_check"] == {"entries": 0, "passed": True}
+
+
+LOCKED_GROUPS = {"value-head": ("trunk", "policy"), "value": ("policy",)}
+
+
+@pytest.mark.parametrize("mode", ["value-head", "value"])
+def test_locked_entries_stay_bit_identical(mode, model_path, tmp_path, small_probe, monkeypatch,
+                                           capsys):
+    """2 epochs, best = epoch 2: every locked entry (params AND BN buffers) is
+    torch.equal to the start net; every trained param and some trained BN
+    buffer moved."""
+    data_dir = _write_dir(tmp_path / "sp", list(range(20)), chunk=10)
+    _rig_evaluate(monkeypatch, best_epoch=2)
+    out = tmp_path / "gen" / "model.pth"
+    assert _mode_run(model_path, data_dir, out, mode, 2) == 0
+    start, trained = (torch.load(p, weights_only=True) for p in (model_path, out))
+    locked = _keys_in(start, LOCKED_GROUPS[mode])
+    assert any("running_mean" in k for k in locked) and any("num_batches" in k for k in locked)
+    changed = [k for k in locked if not torch.equal(start[k], trained[k])]
+    assert changed == []
+    params = {n for n, _ in ChessModel(verbose=False).named_parameters()}
+    for g in sorted(set(GROUPS) - set(LOCKED_GROUPS[mode])):
+        keys = _keys_in(start, (g,))
+        moved = {k for k in keys if not torch.equal(start[k], trained[k])}
+        assert {k for k in keys if k in params} <= moved, f"{g} params did not move"
+        assert any(k not in params for k in moved), f"no {g} BN buffer moved"
+    meta = json.loads((tmp_path / "gen" / "model.meta.json").read_text())
+    report = json.loads((tmp_path / "gen" / "train.report.json").read_text())
+    for rec in (meta, report):
+        assert rec["train"] == mode and rec["best_epoch"] == 2
+        assert rec["policy_head_stale"] is (mode == "value")
+        assert rec["locked_check"] == {"entries": len(locked), "passed": True}
+        assert set(rec["trainable_params"]) == {
+            n for n in params if n not in _keys_in(start, LOCKED_GROUPS[mode])}
+    if mode == "value-head":
+        assert meta["trainable_numel"] == 33_293  # default 4-channel / 128-hidden head
+    assert "locked check:" in capsys.readouterr().out
+
+
+TRAINED_GROUPS = {"both": ("trunk", "policy", "value"), "value": ("trunk", "value"),
+                  "value-head": ("value",)}
+
+
+@pytest.mark.parametrize("mode", ["both", "value", "value-head"])
+def test_optimizer_holds_exactly_the_trainable_parameters(mode, model_path, tmp_path,
+                                                          small_probe, monkeypatch):
+    data_dir = _write_dir(tmp_path / "sp", list(range(20)), chunk=10)
+    real_opt, real_load = torch.optim.AdamW, play.load_model
+    opts, models = [], []
+
+    def spy_opt(params, **kw):
+        opts.append(real_opt(params, **kw))
+        return opts[-1]
+
+    def spy_load(*a, **kw):
+        models.append(real_load(*a, **kw))
+        return models[-1]
+
+    monkeypatch.setattr(torch.optim, "AdamW", spy_opt)
+    monkeypatch.setattr(play, "load_model", spy_load)
+    assert _mode_run(model_path, data_dir, tmp_path / "m.pth", mode, 1) == 0
+    assert len(opts) == 1
+    model = models[0]  # the trained one; models[1] is the drift reference
+    in_opt = {id(p) for group in opts[0].param_groups for p in group["params"]}
+    assert len(in_opt) == sum(len(g["params"]) for g in opts[0].param_groups)
+    names = {n for n, p in model.named_parameters() if id(p) in in_opt}
+    expected = {n for n, _ in model.named_parameters()
+                if n.split(".")[0] in sum((GROUPS[g] for g in TRAINED_GROUPS[mode]), ())}
+    assert names == expected and len(in_opt) == len(expected)
+    assert {n for n, p in model.named_parameters() if p.requires_grad} == expected
+
+
+@pytest.mark.parametrize("mode,best", [("both", 2), ("value", 1), ("value-head", 1)])
+def test_best_epoch_metric_by_mode(mode, best, model_path, tmp_path, small_probe, monkeypatch):
+    """Value MSE is best at epoch 1, CE + MSE at epoch 2: --train both picks 2,
+    the value modes pick 1."""
+    data_dir = _write_dir(tmp_path / "sp", list(range(20)), chunk=10)
+    ce, mse = [10.0, 10.0, 0.0], [10.0, 1.0, 2.0]
+    calls = {"n": 0}
+    real = expert_train.evaluate
+
+    def rigged(*a, **kw):
+        row = real(*a, **kw)
+        row["holdout_policy_ce"], row["holdout_value_mse"] = ce[calls["n"]], mse[calls["n"]]
+        calls["n"] += 1
+        return row
+
+    monkeypatch.setattr(expert_train, "evaluate", rigged)
+    assert _mode_run(model_path, data_dir, tmp_path / "m.pth", mode, 2) == 0
+    assert json.loads((tmp_path / "train.report.json").read_text())["best_epoch"] == best
+
+
+def _assert_nothing_written(out):
+    paths = expert_train.output_paths(str(out))
+    assert not any(os.path.lexists(paths[k]) for k in ("model", "meta", "report", "error"))
+
+
+@pytest.mark.parametrize("mode,first_key", [("value-head", "bn_input.running_mean"),
+                                            ("value", "bn_policy.running_mean")])
+def test_locked_bn_left_in_train_mode_exits_3(mode, first_key, model_path, tmp_path,
+                                              small_probe, monkeypatch, capsys):
+    """Without the eval re-apply after model.train(), the locked BN buffers
+    move; the built-in check catches it on the best-epoch state."""
+    data_dir = _write_dir(tmp_path / "sp", list(range(20)), chunk=10)
+    _rig_evaluate(monkeypatch, best_epoch=1)
+    monkeypatch.setattr(expert_train, "train_mode", lambda model, locked: model.train())
+    out = tmp_path / "gen" / "model.pth"
+    assert _mode_run(model_path, data_dir, out, mode, 1) == 3
+    err = capsys.readouterr().err
+    assert f"locked entry {first_key} " in err
+    _assert_nothing_written(out)
+
+
+@pytest.mark.parametrize("mode,key", [("value-head", "res_layers.1.0.weight"),
+                                      ("value", "conv_policy_out.bias")])
+def test_locked_param_change_exits_3(mode, key, model_path, tmp_path, small_probe, monkeypatch,
+                                     capsys):
+    data_dir = _write_dir(tmp_path / "sp", list(range(20)), chunk=10)
+    _rig_evaluate(monkeypatch, best_epoch=1)
+    real = expert_train.train_epoch
+
+    def bump(model, *a, **kw):
+        row = real(model, *a, **kw)
+        with torch.no_grad():
+            model.state_dict()[key].add_(1.0)
+        return row
+
+    monkeypatch.setattr(expert_train, "train_epoch", bump)
+    out = tmp_path / "gen" / "model.pth"
+    assert _mode_run(model_path, data_dir, out, mode, 1) == 3
+    assert f"locked entry {key} " in capsys.readouterr().err
+    _assert_nothing_written(out)
+
+
+def test_lock_refuses_an_unknown_module():
+    model = ChessModel(verbose=False)
+    model.extra = torch.nn.Linear(2, 2)
+    with pytest.raises(ValueError, match="extra"):
+        expert_train.lock(model, "value-head")
+
+
+@pytest.mark.parametrize("mode", ["value", "value-head", "both"])
+def test_value_modes_ignore_the_pi_targets(mode, model_path, tmp_path, small_probe,
+                                           monkeypatch):
+    """Replace pi by uniform-over-legal: the value modes write the same weights
+    (the policy CE is not in their loss, so no policy gradient reaches the
+    trunk); --train both, the control, does not."""
+    data_dir = _write_dir(tmp_path / "sp", list(range(20)), chunk=10)
+    _rig_evaluate(monkeypatch, best_epoch=1)
+    assert _mode_run(model_path, data_dir, tmp_path / "a" / "m.pth", mode, 1) == 0
+    real = expert_train.dense_targets
+
+    def uniform(*a, **kw):
+        _, M = real(*a, **kw)
+        return M.float() / M.float().sum(1, keepdim=True), M
+
+    monkeypatch.setattr(expert_train, "dense_targets", uniform)
+    _rig_evaluate(monkeypatch, best_epoch=1)
+    assert _mode_run(model_path, data_dir, tmp_path / "b" / "m.pth", mode, 1) == 0
+    a, b = (torch.load(tmp_path / d / "m.pth", weights_only=True) for d in "ab")
+    same = all(torch.equal(a[k], b[k]) for k in a)
+    assert same is (mode != "both")
+
+
+@pytest.mark.parametrize("mode", ["both", "value", "value-head"])
+def test_start_file_without_bn_counters_passes_the_check(mode, tmp_path, small_probe,
+                                                         monkeypatch):
+    """A checkpoint saved without num_batches_tracked loads (BatchNorm fills the
+    counter in), so the locked check must not call the missing keys a change."""
+    torch.manual_seed(0)
+    state = {k: v for k, v in ChessModel(verbose=False).state_dict().items()
+             if not k.endswith("num_batches_tracked")}
+    start = tmp_path / "start.pth"
+    torch.save(state, start)
+    data_dir = _write_dir(tmp_path / "sp", list(range(20)), chunk=10)
+    _rig_evaluate(monkeypatch, best_epoch=1)
+    out = tmp_path / "gen" / "model.pth"
+    assert _mode_run(str(start), data_dir, out, mode, 1) == 0
+    trained = torch.load(out, weights_only=True)
+    locked = _keys_in(trained, LOCKED_GROUPS.get(mode, ()))
+    assert all(torch.equal(trained[k], state[k]) for k in locked if k in state)
+    meta = json.loads((tmp_path / "gen" / "model.meta.json").read_text())
+    assert meta["locked_check"] == {"entries": len(locked), "passed": True}
