@@ -9,6 +9,7 @@ ends in a few dozen plies.
 
 import json
 import shutil
+from concurrent.futures import Future
 
 import chess
 import numpy as np
@@ -370,3 +371,65 @@ def test_refuses_policy_only_model(tmp_path):
     torch.save(PolicyModel().state_dict(), path)
     assert selfplay_gen.main(_argv(str(path), tmp_path / "sp")) == 1
     assert not (tmp_path / "sp").exists()
+
+
+# 7. --cpu-freeze -------------------------------------------------------------
+
+def test_worker_init_freezes_only_on_request(model_path):
+    threads = torch.get_num_threads()
+    try:
+        for flag, kind in ((False, ChessModel), (True, torch.jit.ScriptModule)):
+            selfplay_gen._worker_init(model_path, "cpu", flag)
+            assert isinstance(selfplay_gen._W["model"], kind)
+    finally:
+        torch.set_num_threads(threads)
+        selfplay_gen._W.clear()
+
+
+class _InlinePool:
+    """ProcessPoolExecutor stand-in: initializer and jobs run in this process."""
+
+    def __init__(self, max_workers, initializer, initargs):
+        initializer(*initargs)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def submit(self, fn, *args):
+        fut = Future()
+        fut.set_result(fn(*args))
+        return fut
+
+
+@pytest.mark.parametrize("flag, want", [(None, True), ("on", True), ("off", False)])
+@pytest.mark.parametrize("workers", [1, 2])
+def test_cli_passes_cpu_freeze_to_workers(model_path, tmp_path, monkeypatch, capsys,
+                                          flag, want, workers):
+    got, real_init = [], selfplay_gen._worker_init
+
+    def spy(*args):
+        got.append(args[2])
+        real_init(*args)
+
+    monkeypatch.setattr(selfplay_gen, "_worker_init", spy)
+    monkeypatch.setattr(selfplay_gen, "ProcessPoolExecutor", _InlinePool)
+    kw = {} if flag is None else {"cpu_freeze": flag}
+    threads = torch.get_num_threads()
+    try:
+        assert selfplay_gen.main(_argv(model_path, tmp_path / "sp", workers=workers, **kw)) == 0
+    finally:
+        torch.set_num_threads(threads)
+        selfplay_gen._W.clear()
+    word = "on" if want else "off"
+    assert got == [want]
+    assert f"cpu_freeze {word}" in capsys.readouterr().out
+    assert json.loads((tmp_path / "sp" / "meta.json").read_text())["args"]["cpu_freeze"] == word
+
+
+def test_flipping_cpu_freeze_on_an_existing_run_refuses(model_path, tmp_path):
+    out = tmp_path / "sp"
+    assert selfplay_gen.main(_argv(model_path, out)) == 0
+    assert selfplay_gen.main(_argv(model_path, out, cpu_freeze="off")) == 1

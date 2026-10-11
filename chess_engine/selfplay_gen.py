@@ -20,6 +20,15 @@ prints a warning every run as a reminder that pi is not the fresh-search pi.
 --tree-reuse off: each search starts from a fresh root (the search before
 2026-10-07).
 
+--cpu-freeze on (the default since 2026-10-11; --device cpu only, other
+devices ignore it): every worker loads play.load_model(inference=True), a
+frozen channels_last copy (play.freeze_for_cpu), as match.py does. A one-off
+check on 2026-10-11 (240 gen_03 games, 8 workers, tree reuse on, loaded
+machine, no evidence file in the repo) ran 176.3 pos/s frozen vs 103.6 eager
+(1.70x) with the same positions and W-D-L. The frozen net rounds differently
+from eager (~1e-5), so its parts are not byte-comparable with an eager run's;
+--cpu-freeze off restores the eager net (what revisions before this flag ran).
+
 --lockstep on (default off): each worker plays --lockstep-games games of its
 chunk at once. Every step collects the one position each game's search is
 waiting on and evaluates all of them in ONE batched forward
@@ -50,7 +59,7 @@ Usage:
         --games 3000 [--sims 100] [--c-puct 1.5] [--dirichlet-eps 0.25] \\
         [--dirichlet-alpha 0.3] [--temp-plies 30] [--max-plies 300] \\
         [--chunk 50] [--workers 8] [--seed 0] [--device cpu] [--repetition-draws on] \\
-        [--tree-reuse off] [--lockstep off] [--lockstep-games 64]
+        [--tree-reuse off] [--cpu-freeze on] [--lockstep off] [--lockstep-games 64]
 
 Output, in --out-dir:
     meta.json            written FIRST (args, model sha256, git HEAD, start time);
@@ -293,9 +302,11 @@ def part_stats(path):
 _W = {}
 
 
-def _worker_init(model_path, device):
+def _worker_init(model_path, device, cpu_freeze=False):
+    """cpu_freeze: on a CPU device, load the frozen net (play.load_model
+    inference=True); other devices ignore it."""
     torch.set_num_threads(1)
-    _W.update(model=play.load_model(model_path, torch.device(device)),
+    _W.update(model=play.load_model(model_path, torch.device(device), inference=cpu_freeze),
               device=torch.device(device))
 
 
@@ -441,8 +452,9 @@ def generate(args):
         save_json(meta, meta_path)
     for j in skipped:
         print(f"job {j:5d}  skipped (part exists)", flush=True)
+    freeze = f" | cpu_freeze {args.cpu_freeze}" if args.device == "cpu" else ""
     print(f"{len(jobs)} jobs to run, {len(skipped)} skipped | {args.chunk} games/job | "
-          f"sims {args.sims} | workers {args.workers}", flush=True)
+          f"sims {args.sims} | workers {args.workers}{freeze}", flush=True)
 
     t0 = time.perf_counter()
     done_games = 0
@@ -465,15 +477,16 @@ def generate(args):
               f"mean batch {mean_batch} | peak rss {peak_rss_mb:.0f} MB",
               flush=True)
 
+    init_args = (args.model, args.device, args.cpu_freeze == "on")
     if args.workers > 1 and len(jobs) > 1:
         with ProcessPoolExecutor(max_workers=args.workers, initializer=_worker_init,
-                                 initargs=(args.model, args.device)) as ex:
+                                 initargs=init_args) as ex:
             for fut in as_completed([ex.submit(_run_job, job) for job in jobs]):
                 report(*fut.result())
     elif jobs:
         threads = torch.get_num_threads()
         try:
-            _worker_init(args.model, args.device)
+            _worker_init(*init_args)
             for job in jobs:
                 report(*_run_job(job))
         finally:
@@ -528,6 +541,12 @@ def parse_args(argv=None):
                         "(default on since 2026-10-07; off = a fresh root each move). "
                         "A meta.json written before this flag existed lacks it, "
                         "so such a run refuses to resume")
+    p.add_argument("--cpu-freeze", default="on", choices=["on", "off"],
+                   help="--device cpu: on (default) = workers load the frozen "
+                        "channels_last net (play.freeze_for_cpu, see above); off = "
+                        "the eager net. Other devices ignore it. A meta.json written "
+                        "before this flag existed lacks it, so such a run refuses "
+                        "to resume")
     p.add_argument("--lockstep", default="off", choices=["on", "off"],
                    help="play --lockstep-games games per worker at once, one batched "
                         "net call per step (see above; use with --device mps). A "
