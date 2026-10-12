@@ -50,8 +50,9 @@ never run), SKIPPED (not planned: the item is not in ITEMS, or a §6 fallback),
 NOT PASSED (D4 only: a bundle G2 did not pass; the py ratio is still reported).
 decide always writes decisions_<tag>.json: an evidence file it cannot read (cut
 off mid-write, malformed) makes the gates that read it INCONCLUSIVE, with the
-reason; an unreadable manifest makes every gate INCONCLUSIVE (PROD falls back
-to E0).
+reason, and no other gate: each gate reads its own evidence. An unreadable
+micro_mps leaves F_sp and F_ar unknown, so D1, D3 and D2 are INCONCLUSIVE too;
+an unreadable manifest makes every gate INCONCLUSIVE (PROD falls back to E0).
 """
 import contextlib
 import datetime
@@ -426,16 +427,23 @@ def compare_cells(res, tag, gate, item, arms, base, cand, ppg_gate=True, expect=
 
 
 def freeze_from_micro(path):
-    """-> (F_sp, F_ar, [gate dicts]); a variant name or None each."""
+    """-> (F_sp, F_ar, [gate dicts]); a variant name or None each. A file that
+    cannot be read raises (both gates read it); a malformed batch makes its gate
+    alone INCONCLUSIVE."""
     if not os.path.exists(path):
         return None, None, [_gate(g, "INCOMPLETE", f"missing {os.path.basename(path)}")
                             for g in ("G2_F_sp", "G2_F_ar")]
     micro = json.load(open(path))
     out, gates = [], []
     for gate, b in (("G2_F_sp", SP_BATCH), ("G2_F_ar", AR_BATCH)):
-        s = micro["summary"].get(str(b), {})
-        speed = {v: s["eager"]["us_per_call"] / s[v]["us_per_call"]
-                 for v in FREEZE_VARIANTS if v in s and "eager" in s}
+        try:
+            s = micro["summary"].get(str(b), {})
+            speed = {v: s["eager"]["us_per_call"] / s[v]["us_per_call"]
+                     for v in FREEZE_VARIANTS if v in s and "eager" in s}
+        except Exception as e:  # noqa: BLE001
+            out.append(None)
+            gates += _unreadable([gate], e)
+            continue
         try:
             best, speed = check_freeze_g2(micro, b)
             out.append(best)
@@ -450,13 +458,21 @@ def freeze_from_micro(path):
 
 
 def decide_sp(res, tag, man):
-    """-> (F_sp, gates [G2s, D1, D3, PROD], (net, pipeline))."""
-    f_sp, f_ar, gates = freeze_from_micro(os.path.join(res, f"micro_mps_{tag}.json"))
+    """-> (F_sp, F_ar, gates [G2s, D1, D3, PROD], (net, pipeline)). D1 and D3 each
+    read their own cells; F_sp and F_ar are UNKNOWN if micro_mps cannot be read."""
+    try:
+        f_sp, f_ar, gates = freeze_from_micro(os.path.join(res, f"micro_mps_{tag}.json"))
+    except Exception as e:  # noqa: BLE001
+        f_sp = f_ar = UNKNOWN
+        gates = _unreadable(("G2_F_sp", "G2_F_ar"), e)
     no_pipe = str(man.get("no_pipeline", "0")) == "1"
-    layout = sp_layout(f_sp, no_pipe)
+    layout = None if f_sp == UNKNOWN else sp_layout(f_sp, no_pipe)
     if "sp" not in man.get("items", "").split():
         d1 = _gate("D1", "SKIPPED", "sp not in ITEMS")
         d3 = _gate("D3", "SKIPPED", "sp not in ITEMS")
+    elif f_sp == UNKNOWN:
+        d1 = _gate("D1", "INCONCLUSIVE", "F_sp unknown: micro_mps unreadable")
+        d3 = _gate("D3", "INCONCLUSIVE", "F_sp unknown: micro_mps unreadable")
     elif layout is None:
         d1 = _gate("D1", "SKIPPED", "F_sp failed G2 and item 2 is out: sp skipped")
         d3 = _gate("D3", "SKIPPED", "F_sp failed G2 and item 2 is out: sp skipped")
@@ -469,12 +485,14 @@ def decide_sp(res, tag, man):
         if layout == "no_freeze":
             d1 = _gate("D1", "SKIPPED", "F_sp failed G2: no frozen arm (sp = E0 E2 E2 E0)")
         else:
-            d1 = compare_cells(res, tag, "D1", "sp", arms, "E0", "F0", expect=flags.get)
+            d1 = _isolated("D1", compare_cells, res, tag, "D1", "sp", arms, "E0", "F0",
+                           expect=flags.get)
         if layout == "no_pipeline":
             d3 = _gate("D3", "SKIPPED", "item 2 out: no pipeline arm (sp = E0 F0 F0 E0)")
         else:
             net = "F" if d1["verdict"] == "PASS" else "E"
-            d3 = compare_cells(res, tag, "D3", "sp", arms, f"{net}0", f"{net}2", expect=flags.get)
+            d3 = _isolated("D3", compare_cells, res, tag, "D3", "sp", arms, f"{net}0", f"{net}2",
+                           expect=flags.get)
     net, pipe = prod_rule(d1["verdict"], d3["verdict"], f_sp)
     prod = _gate("PROD", "SET", f"--mps-freeze {net} --pipeline {pipe} (D1 {d1['verdict']}, "
                  f"D3 {d3['verdict']}; fallback E0)", net=net, pipeline=pipe)
@@ -498,6 +516,8 @@ def decide_bundle(res, tag):
             out.append(_gate(gate, "PASS", line, ev, ratio=r))
         except (AssertionError, KeyError, TypeError, ZeroDivisionError) as e:
             out.append(_gate(gate, "FAIL", f"{type(e).__name__}: {e}", ev))
+        except Exception as e:  # noqa: BLE001 - this gate alone
+            out += _unreadable([gate], e)
     return out
 
 
@@ -578,11 +598,23 @@ GATES = ("G2_F_sp", "G2_F_ar", "D1", "D3", "PROD", "G2_C9", "G2_C7b", "G2_C8",
          "D5_V4", "D5_V46", "D5", "D4", "D2")
 
 
+UNKNOWN = "unknown"  # F_sp / F_ar when micro_mps cannot be read
+
+
 def _unreadable(names, e):
     """INCONCLUSIVE gates for evidence decide could not read (a file cut off
     mid-write, malformed JSON, a missing key)."""
     return [_gate(g, "INCONCLUSIVE", f"evidence unreadable: {type(e).__name__}: {e}")
             for g in names]
+
+
+def _isolated(gate, fn, *a, **kw):
+    """One gate from its own evidence: fn's gate, or this gate alone INCONCLUSIVE
+    when its evidence cannot be read; every other gate keeps its inputs."""
+    try:
+        return fn(*a, **kw)
+    except Exception as e:  # noqa: BLE001 - every gate says why
+        return _unreadable([gate], e)[0]
 
 
 def _fallback_prod(why):
@@ -615,8 +647,8 @@ def decide(res, tag):
         return _write_decisions(res, tag, out)
     try:
         f_sp, f_ar, gates, (net, pipe) = decide_sp(res, tag, man)
-    except Exception as e:  # noqa: BLE001
-        f_sp = f_ar = None
+    except Exception as e:  # noqa: BLE001 - a backstop: decide_sp isolates each gate
+        f_sp = f_ar = UNKNOWN
         net, pipe = "off", "off"
         gates = _unreadable(("G2_F_sp", "G2_F_ar", "D1", "D3"), e) + [
             _fallback_prod("sp evidence unreadable")]
@@ -630,13 +662,8 @@ def decide(res, tag):
         vl_flags = {"K1": {"vl_k": 1}, "V4": {"vl_k": 4, "vl_frac": 1.0},
                     "V46": {"vl_k": 4, "vl_frac": 0.6}}
         expect = lambda arm: dict(prod_flags, **vl_flags[arm])  # noqa: E731
-        d5 = []
-        for a in ("V4", "V46"):
-            try:
-                d5.append(compare_cells(res, tag, f"D5_{a}", "vl", VL_ARMS, "K1", a,
-                                        ppg_gate=False, expect=expect))
-            except Exception as e:  # noqa: BLE001
-                d5 += _unreadable([f"D5_{a}"], e)
+        d5 = [_isolated(f"D5_{a}", compare_cells, res, tag, f"D5_{a}", "vl", VL_ARMS, "K1", a,
+                        ppg_gate=False, expect=expect) for a in ("V4", "V46")]
         v = [g["verdict"] for g in d5]
         other = [x for x in v if x not in ("PASS", "FAIL")]
         overall = "PASS" if "PASS" in v else other[0] if other else "FAIL"
@@ -645,17 +672,13 @@ def decide(res, tag):
     else:
         gates.append(_gate("D5", "SKIPPED", "vl not in ITEMS"))
     if "py" in items:
-        try:
-            gates.append(decide_d4(res, tag, prod_flags, bundle))
-        except Exception as e:  # noqa: BLE001
-            gates += _unreadable(["D4"], e)
+        gates.append(_isolated("D4", decide_d4, res, tag, prod_flags, bundle))
     else:
         gates.append(_gate("D4", "SKIPPED", "py not in ITEMS"))
-    if "ar" in items:
-        try:
-            gates.append(decide_ar(res, tag, man, f_ar))
-        except Exception as e:  # noqa: BLE001
-            gates += _unreadable(["D2"], e)
+    if "ar" in items and f_ar == UNKNOWN:
+        gates.append(_gate("D2", "INCONCLUSIVE", "F_ar unknown: micro_mps unreadable"))
+    elif "ar" in items:
+        gates.append(_isolated("D2", decide_ar, res, tag, man, f_ar))
     else:
         gates.append(_gate("D2", "SKIPPED", "ar not in ITEMS"))
     out = {"tag": tag, "manifest": os.path.basename(man_p),
@@ -902,6 +925,29 @@ def self_test():
         with tempfile.TemporaryDirectory() as res:
             _fake_queue(res, bundle_ok=True)
             ok = decided(res)
+
+        # one gate's evidence unreadable -> that gate alone INCONCLUSIVE; every other gate
+        # (line and numbers), F_sp, F_ar and PROD as in the clean run (F_ar on_cl: D2 reads it)
+        def full(res):
+            decide(res, "T")
+            d = json.load(open(os.path.join(res, "decisions_T.json")))
+            return {g["gate"]: g for g in d["gates"]}, (d["F_sp"], d["F_ar"], d["prod"])
+        cut_one = {}
+        with tempfile.TemporaryDirectory() as res:
+            _fake_queue(res, f_ar_ok=True)
+            clean = full(res)
+            for gate, f in (("D3", "6d_sp_F2_2_T.meta.json"),
+                            ("D2", "arena_ar_b3_cand_T.summary.json"),
+                            ("micro", "micro_mps_T.json")):
+                p = os.path.join(res, f)
+                text = open(p).read()
+                open(p, "w").write(text[:len(text) // 2])
+                cut_one[gate] = full(res)
+                open(p, "w").write(text)
+            micro = json.load(open(os.path.join(res, "micro_mps_T.json")))
+            micro["summary"]["16"]["on_cl"] = {}  # one batch malformed: G2_F_ar alone
+            json.dump(micro, open(os.path.join(res, "micro_mps_T.json"), "w"))
+            one_batch = freeze_from_micro(os.path.join(res, "micro_mps_T.json"))
     want = {"G2_F_sp": "PASS", "G2_F_ar": "FAIL", "D1": "PASS", "D3": "FAIL", "PROD": "SET",
             "G2_C9": "FAIL", "G2_C7b": "FAIL", "G2_C8": "FAIL",
             "D5_V4": "INCOMPLETE", "D5_V46": "INCOMPLETE", "D5": "INCOMPLETE",
@@ -913,6 +959,25 @@ def self_test():
     assert all(g["verdict"] == ("SET" if g["gate"] == "PROD" else "INCONCLUSIVE")
                for g in no_man["gates"]), no_man
     assert no_man["prod"] == {"mps_freeze": "off", "pipeline": "off"}, no_man
+    gates0, picks0 = clean
+    assert {g: x["verdict"] for g, x in gates0.items()} == dict(want, G2_F_ar="PASS"), gates0
+    assert picks0 == ("on_cl", "on_cl", {"mps_freeze": "on_cl", "pipeline": "off"}), picks0
+    for gate in ("D3", "D2"):
+        gates1, picks1 = cut_one[gate]
+        assert gates1[gate]["verdict"] == "INCONCLUSIVE" and "unreadable" in gates1[gate]["line"], \
+            gates1[gate]
+        assert picks1 == picks0, (gate, picks1)
+        same = lambda g: (gates1[g]["numbers"] == gates0[g]["numbers"] if g == "PROD"  # noqa: E731
+                          else gates1[g] == gates0[g])  # PROD's line quotes D1 and D3
+        changed = sorted(g for g in GATES if g != gate and not same(g))
+        assert not changed, (gate, {g: (gates0[g]["line"], gates1[g]["line"]) for g in changed})
+    gates1, picks1 = cut_one["micro"]  # F_sp, F_ar unknown: the gates that need them too
+    need_f = ("G2_F_sp", "G2_F_ar", "D1", "D3", "D2")
+    assert all(gates1[g]["verdict"] == "INCONCLUSIVE" for g in need_f), gates1
+    assert picks1 == (UNKNOWN, UNKNOWN, {"mps_freeze": "off", "pipeline": "off"}), picks1
+    assert all(gates1[g] == gates0[g] for g in ("G2_C9", "G2_C7b", "G2_C8", "D5_V4", "D5_V46", "D5"))
+    assert one_batch[:2] == ("on_cl", None), one_batch
+    assert [g["verdict"] for g in one_batch[2]] == ["PASS", "INCONCLUSIVE"], one_batch
     print("overnight_speed_lib self-test: freeze G2 (1.10x edge, tie, x 8), clean (CPU arm "
           "GPU rule: first 60 s skipped, 3 in a row; 12 in a row at 6% flagged; GPU numbers in "
           "the dirty line), finished (a missing game, an index twice), positions per game (both "
@@ -921,7 +986,9 @@ def self_test():
           "edge, select not slower, absent), flags, PROD rule, arena orders, validate-cell / "
           "-arena / -micro (source, model sha, a missing game, flags) and decide on fake "
           "evidence (D4 NOT PASSED on a failed bundle G2; a truncated file or manifest -> "
-          "INCONCLUSIVE, decisions written): each passes clean and raises dirty")
+          "INCONCLUSIVE, decisions written; a truncated F2 cell or arena summary -> D3 or D2 "
+          "alone INCONCLUSIVE, every other gate as clean; a truncated micro_mps -> F unknown): "
+          "each passes clean and raises dirty")
 
 
 def _validator_cases(res):
@@ -972,8 +1039,9 @@ def _validator_cases(res):
     _raises(validate_micro, mp, "micro_bundle", "abc1234", "8ab599c0")
 
 
-def _fake_queue(res, tag="T", bundle_ok=False):
-    """Evidence for decide's self-test: micro F_sp on_cl / F_ar none, sp full layout
+def _fake_queue(res, tag="T", bundle_ok=False, f_ar_ok=False):
+    """Evidence for decide's self-test: micro F_sp on_cl / F_ar none (f_ar_ok: on_cl,
+    and the candidate arms run with it), sp full layout
     (F0 +8% pos/s, F2 -1% vs F0; one F2 run contaminated and rerun clean), a PRE-only
     bundle JSON (C9 absent; bundle_ok: a passing pair), vl incomplete, py TIP +10% pos/s
     under PROD (on_cl, off), 6 arena blocks + 1 spare (block 2 contaminated -> spare 7)."""
@@ -983,7 +1051,7 @@ def _fake_queue(res, tag="T", bundle_ok=False):
         "64": {"eager": {"us_per_call": 1200}, "on": {"us_per_call": 1150},
                "on_cl": {"us_per_call": 1000}},
         "16": {"eager": {"us_per_call": 500}, "on": {"us_per_call": 480},
-               "on_cl": {"us_per_call": 470}}}},
+               "on_cl": {"us_per_call": 450 if f_ar_ok else 470}}}},
         open(os.path.join(res, f"micro_mps_{tag}.json"), "w"))
     json.dump({"c9": {"encode_stack_us_per_board": 13.0, "create_state_batch": "absent"},
                "c7b": {"expand_us_per_node": 6.9, "select_us_per_node": 10.0},
@@ -1024,7 +1092,8 @@ def _fake_queue(res, tag="T", bundle_ok=False):
             name = f"arena_ar_b{k}_{arm}_{tag}"
             args = ({"device": "cpu", "lockstep": "off", "cpu_freeze": "on", "workers": 8}
                     if arm == "cpu" else {"device": "mps", "lockstep": "on", "lockstep_games": 64,
-                                          "mps_freeze": "off", "workers": 8})
+                                          "mps_freeze": "on_cl" if f_ar_ok else "off",
+                                          "workers": 8})
             json.dump({"games": 4, "seconds": sec, "s_per_game": sec / 4, "avg_plies": 3.0,
                        "W": 2, "L": 1, "D": 1, "unfinished": 0, "elo": 88.7, "elo_se": 9.9,
                        "args": args}, open(os.path.join(res, name + ".summary.json"), "w"))
