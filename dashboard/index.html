@@ -203,11 +203,9 @@
           <div class="controls">
             <button id="c-start" title="Start (Home)">⏮</button>
             <button id="c-prev" title="Back (←)">◀</button>
-            <button id="c-play" title="Autoplay (space)">▶</button>
-            <button id="c-next" title="Play the engine's move (→)">▶|</button>
+            <button id="c-next" title="Play the engine's move (→)">▶</button>
             <button id="c-end" title="End (End)">⏭</button>
-            <select id="c-speed" style="width:auto"><option value="1500">slow</option><option value="700" selected>normal</option><option value="250">fast</option></select>
-            <button id="c-flip" title="Flip board">⇅</button>
+            <button id="c-flip" title="Flip board (f)">⇅</button>
             <span class="ply" id="c-ply"></span>
           </div>
           <div class="movelist" id="moves"></div>
@@ -244,7 +242,7 @@
 const S = {
   models: [], devices: ['cpu'], defaultDevice: 'cpu',
   jobs: [], openId: null, game: null,  // game = {id, status, cfg, plies, result, ending, ...}
-  k: 0, follow: true, flip: false, metric: 'pi', timer: null, hover: null, showAll: false,
+  k: 0, follow: true, flip: false, metric: 'pi', hover: null, showAll: false,
   cache: {},                          // id -> {plies, meta}
 };
 const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
@@ -378,7 +376,7 @@ $('btn-run').addEventListener('click', async () => {
   $('btn-run').disabled = false;
 });
 
-function showSetup() { S.openId = null; stopAuto(); $('view-setup').classList.remove('hidden'); $('view-game').classList.add('hidden'); renderJobs(); }
+function showSetup() { S.openId = null; $('view-setup').classList.remove('hidden'); $('view-game').classList.add('hidden'); renderJobs(); }
 
 // ------------------------------------------------------------------ jobs
 async function refreshJobs() {
@@ -403,7 +401,7 @@ const shortLabel = s => s.replace(/^default\//, '').replace(/\/model( ·|$)/, '$
 // ------------------------------------------------------------------ game loading
 const LIVE = new Set(['queued', 'loading', 'running', 'stopping']);
 async function openGame(id) {
-  S.openId = id; S.follow = true; $('follow').checked = true; S.showAll = false; S.hover = null; stopAuto();
+  S.openId = id; S.follow = true; $('follow').checked = true; S.showAll = false; S.hover = null;
   if (!S.cache[id]) S.cache[id] = { plies: [], meta: null };
   S.game = S.cache[id];
   S.k = S.game.plies.length;  // never render with a cursor from another game
@@ -515,17 +513,44 @@ function renderArrows() {
   for (const c of top) if (c.uci !== p.uci) draw.push([c, false]);
   if (played) draw.push([played, true]);
   if (S.hover && S.hover !== p.uci) { const h = cands.find(c => c.uci === S.hover); if (h && !draw.some(d => d[0] === h)) draw.push([h, false]); }
-  const defs = `<defs><marker id="ah" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="2.2" markerHeight="2.2" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="context-stroke"/></marker></defs>`;
-  let body = '';
-  for (const [c, isPlayed] of draw) {
-    const [x1, y1] = sqXY(c.uci.slice(0, 2)), [x2, y2] = sqXY(c.uci.slice(2, 4));
-    const m = metricOf_(c), w = 0.08 + 0.22 * Math.sqrt(Math.max(m, 0.02));
-    const hov = S.hover === c.uci;
-    const col = isPlayed ? 'var(--accent-2)' : hov ? '#fff' : 'var(--accent)';
-    const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy) || 1, ex = x2 + 0.5 - dx / len * 0.28, ey = y2 + 0.5 - dy / len * 0.28;
-    body += `<line x1="${x1 + 0.5}" y1="${y1 + 0.5}" x2="${ex}" y2="${ey}" stroke="${col}" stroke-width="${w.toFixed(3)}" stroke-linecap="round" opacity="${isPlayed ? 0.95 : hov ? 0.95 : 0.6}" marker-end="url(#ah)"/>`;
+  // Arrows that share a from-square (the same piece, different targets) are
+  // fanned out sideways so each stays visible; every arrow gets a dark halo
+  // and its own head, the played move is drawn last and on top.
+  // sideways offset per arrow: a fan among arrows sharing the from-square,
+  // plus a smaller one among arrows sharing the to-square
+  const fan = (key, step) => {
+    const groups = {};
+    draw.forEach(d => (groups[key(d[0].uci)] = groups[key(d[0].uci)] || []).push(d));
+    const off = new Map();
+    for (const g of Object.values(groups)) {
+      g.sort((a, b) => metricOf_(a[0]) - metricOf_(b[0]));
+      g.forEach((d, i) => off.set(d, (i - (g.length - 1) / 2) * step));
+    }
+    return off;
+  };
+  const offFrom = fan(u => u.slice(0, 2), 0.16), offTo = fan(u => u.slice(2, 4), 0.1);
+  let halo = '', body = '', playedLayer = '';
+  {
+    draw.forEach(([c, isPlayed], i) => {
+      const [fx, fy] = sqXY(c.uci.slice(0, 2)), [tx, ty] = sqXY(c.uci.slice(2, 4));
+      const m = metricOf_(c), w = 0.07 + 0.2 * Math.sqrt(Math.max(m, 0.02));
+      const hov = S.hover === c.uci;
+      const col = isPlayed ? 'var(--accent-2)' : hov ? '#fff' : 'var(--accent)';
+      let dx = tx - fx, dy = ty - fy; const len = Math.hypot(dx, dy) || 1; dx /= len; dy /= len;
+      const off = offFrom.get(draw[i]) + offTo.get(draw[i]);  // perpendicular to this arrow
+      const ox = -dy * off, oy = dx * off;
+      const x1 = fx + 0.5 + ox, y1 = fy + 0.5 + oy;
+      const headL = 0.38, headW = 0.22 + w * 0.6;
+      const tipX = tx + 0.5 + ox - dx * 0.16, tipY = ty + 0.5 + oy - dy * 0.16;  // stop short of the centre
+      const bx = tipX - dx * headL, by = tipY - dy * headL;                     // base of the head
+      const line = `x1="${x1.toFixed(3)}" y1="${y1.toFixed(3)}" x2="${bx.toFixed(3)}" y2="${by.toFixed(3)}" stroke-linecap="round"`;
+      const head = `points="${tipX.toFixed(3)},${tipY.toFixed(3)} ${(bx - dy * headW).toFixed(3)},${(by + dx * headW).toFixed(3)} ${(bx + dy * headW).toFixed(3)},${(by - dx * headW).toFixed(3)}"`;
+      halo += `<line ${line} stroke="rgba(0,0,0,.55)" stroke-width="${(w + 0.09).toFixed(3)}"/><polygon ${head} fill="none" stroke="rgba(0,0,0,.55)" stroke-width="0.09" stroke-linejoin="round"/>`;
+      const a = `<g opacity="${isPlayed || hov ? 0.95 : 0.7}"><line ${line} stroke="${col}" stroke-width="${w.toFixed(3)}"/><polygon ${head} fill="${col}" stroke="${col}" stroke-width="0.02" stroke-linejoin="round"/></g>`;
+      if (isPlayed) playedLayer += a; else body += a;
+    });
   }
-  svg.innerHTML = defs + body;
+  svg.innerHTML = halo + body + playedLayer;
 }
 
 function renderMoves() {
@@ -640,25 +665,17 @@ function goTo(k) {
   S.k = k; S.hover = null; S.showAll = false;
   renderBoard(); renderMoves(); renderAnalysis(); renderEval(); renderTime();
 }
-function stopAuto() { if (S.timer) { clearInterval(S.timer); S.timer = null; $('c-play').textContent = '▶'; } }
-function toggleAuto() {
-  if (S.timer) return stopAuto();
-  $('c-play').textContent = '❚❚';
-  S.timer = setInterval(() => { if (S.k >= S.game.plies.length) return stopAuto(); goTo(S.k + 1); }, +$('c-speed').value);
-}
 $('c-start').addEventListener('click', () => goTo(0));
 $('c-prev').addEventListener('click', () => goTo(S.k - 1));
 $('c-next').addEventListener('click', () => goTo(S.k + 1));
 $('c-end').addEventListener('click', () => goTo(S.game.plies.length));
-$('c-play').addEventListener('click', toggleAuto);
-$('c-speed').addEventListener('change', () => { if (S.timer) { stopAuto(); toggleAuto(); } });
 $('c-flip').addEventListener('click', () => { S.flip = !S.flip; renderBoard(); });
 $('follow').addEventListener('change', e => { S.follow = e.target.checked; if (S.follow) goTo(S.game.plies.length); });
 document.querySelectorAll('#metric button').forEach(b => b.addEventListener('click', () => { S.metric = b.dataset.m; document.querySelectorAll('#metric button').forEach(x => x.classList.toggle('on', x === b)); if (S.game) { renderArrows(); renderAnalysis(); } }));$('btn-stop').addEventListener('click', () => api(`/api/games/${S.openId}/stop`, { method: 'POST' }).then(() => pollGame(true)).catch(e => alert(e.message)));
 $('btn-delete').addEventListener('click', async () => { if (!confirm(`Delete game #${S.openId}? It only exists in memory.`)) return; try { await api(`/api/games/${S.openId}`, { method: 'DELETE' }); } catch (e) {} delete S.cache[S.openId]; await refreshJobs(); showSetup(); });
 document.addEventListener('keydown', e => {
   if ($('view-game').classList.contains('hidden') || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;
-  const map = { ArrowLeft: () => goTo(S.k - 1), ArrowRight: () => goTo(S.k + 1), Home: () => goTo(0), End: () => goTo(S.game.plies.length), ' ': toggleAuto, f: () => $('c-flip').click() };
+  const map = { ArrowLeft: () => goTo(S.k - 1), ArrowRight: () => goTo(S.k + 1), Home: () => goTo(0), End: () => goTo(S.game.plies.length), f: () => $('c-flip').click() };
   if (map[e.key]) { e.preventDefault(); map[e.key](); }
 });
 window.addEventListener('resize', () => { if (S.game && !$('view-game').classList.contains('hidden')) { renderEval(); renderTime(); } });
