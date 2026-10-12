@@ -64,19 +64,21 @@ def _answer(net, request):
 
 
 class Tracker:
-    """Every edge and node a reservation ever touched (kept alive), the
-    trails reserved now, and the most reserved at once."""
+    """Every node a reservation ever touched (kept alive; its VL list holds
+    the edges'), the trails reserved now, and the most reserved at once. A
+    trail is [(node, edge index), ...]."""
 
     def __init__(self):
         self.touched, self.trails, self.max_pending = {}, [], 0
 
     def reserve(self, trail):
-        for node, edge in trail:
-            self.touched[id(node)], self.touched[id(edge)] = node, edge
+        for node, _ in trail:
+            self.touched[id(node)] = node
         self.trails.append(trail)
         self.max_pending = max(self.max_pending, len(self.trails))
-        for node, edge in trail:  # the counters match the live reservations
-            assert edge.vl == sum(any(e is edge for _, e in t) for t in self.trails)
+        for node, i in trail:  # the counters match the live reservations
+            assert node.VL[i] == sum(any(n is node and j == i for n, j in t)
+                                     for t in self.trails)
 
     def release(self, trail):
         self.trails.remove(trail)
@@ -87,8 +89,8 @@ class Tracker:
 
     def assert_clear(self):
         assert self.trails == []
-        assert all(o.vl == 0 for o in self.touched.values() if isinstance(o, mcts._Edge))
-        assert all(o.vl_n == 0 for o in self.touched.values() if isinstance(o, mcts._Node))
+        assert all(vl == 0 for node in self.touched.values() for vl in node.VL)
+        assert all(node.vl_n == 0 for node in self.touched.values())
 
 
 @pytest.fixture
@@ -240,7 +242,8 @@ def audit(monkeypatch, tracker):
 
     def backup(trail, value):
         c["backups"] += 1
-        c["terminal_backups"] += trail[-1][1].child.terminal is not None
+        node, i = trail[-1]
+        c["terminal_backups"] += node.child[i].terminal is not None
         c[("root_backups", id(trail[0][0]))] += 1
         real_backup(trail, value)
 
@@ -332,8 +335,8 @@ def test_collision_ends_the_step(net, tracker):
     request = search.send(_answer(net, request))
     assert isinstance(request, list) and len(request) == 1
     (trail,) = tracker.trails
-    root, edge = trail[0]
-    assert root.vl_n == 1 and edge.vl == 1 and len(trail) == 1
+    root, i = trail[0]
+    assert root.vl_n == 1 and root.VL[i] == 1 and len(trail) == 1
     request = search.send(_answer(net, request))  # step 2: one walk under Kb8
     assert isinstance(request, list) and len(request) == 1
     with pytest.raises(StopIteration) as done:

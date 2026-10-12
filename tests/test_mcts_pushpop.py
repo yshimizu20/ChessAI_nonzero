@@ -135,7 +135,7 @@ def _reference_search(board, num_simulations, c_puct, repetition_draws, evaluate
     root = mcts._Node()
     priors, _ = evaluate(board, False)
     for m, p in priors.items():
-        root.children[m] = mcts._Edge(p)
+        mcts._add_child(root, m, p)
     root.expanded = True
     pre_root = mcts._pre_root_counts(board) if repetition_draws else None
     key = board._transposition_key() if repetition_draws else None

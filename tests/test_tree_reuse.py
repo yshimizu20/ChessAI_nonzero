@@ -24,7 +24,7 @@ import match
 from chess_engine import rules, selfplay_gen
 from chess_engine.model.model import ChessModel
 from chess_engine.search import mcts
-from chess_engine.search.mcts import (_Edge, _Node, _Path, _check_tree,
+from chess_engine.search.mcts import (_add_child, _Node, _Path, _check_tree,
                                       _drop_stale_draws, _is_repetition_draw,
                                       _new_node, _pre_root_counts,
                                       pick_move, run_search, select_mcts_move,
@@ -195,7 +195,8 @@ def _ref_new_node(board, path=None, irreversible=False):
 
 def _ref_expand(node, model, board, device, prior_temp, value_model=None):
     """mcts._expand at 02b66f3, verbatim except that mcts names are looked up
-    through the module (so monkeypatches on it apply).
+    through the module (so monkeypatches on it apply) and (C7b) an edge is
+    added with _add_child.
 
     Populate node.children from the policy head; return leaf value.
 
@@ -211,15 +212,16 @@ def _ref_expand(node, model, board, device, prior_temp, value_model=None):
     if value_model is not None:
         _, value = mcts._forward_policy_value(value_model, board, device)
     for move, prior in priors.items():
-        node.children[move] = _Edge(prior)
+        _add_child(node, move, prior)
     node.expanded = True
     return value
 
 
 def _ref_simulate(node, model, board, device, c_puct, prior_temp, value_model=None,
                   path=None):
-    """mcts._simulate at 02b66f3, verbatim except for module lookups and the
-    _ref_* names. One simulation from `node`, whose position is `board` (a private copy).
+    """mcts._simulate at 02b66f3, verbatim except for module lookups, the
+    _ref_* names and (C7b) _select's index turned into its move (the edge is
+    node.children's read view, whose fields write the node's lists). One simulation from `node`, whose position is `board` (a private copy).
     Returns the leaf value from the perspective of `board`'s side to move.
     `path` (a _Path ending at `node`) enables repetition draws; None = off."""
     if node.terminal is not None:
@@ -227,7 +229,7 @@ def _ref_simulate(node, model, board, device, c_puct, prior_temp, value_model=No
     if not node.expanded:
         return _ref_expand(node, model, board, device, prior_temp, value_model)
 
-    move = mcts._select(node, c_puct)
+    move = node.moves[mcts._select(node, c_puct)]
     edge = node.children[move]
     child = edge.child
     if child is None:
@@ -252,7 +254,8 @@ def _ref_simulate(node, model, board, device, c_puct, prior_temp, value_model=No
 def _ref_run_search(model, board, device, num_simulations=100, c_puct=1.5,
                     prior_temp=1.0, dirichlet_eps=0.0, dirichlet_alpha=0.3,
                     generator=None, value_model=None, repetition_draws=True):
-    """mcts.run_search at 00214b5, verbatim (call with _ref_new_node patched in)."""
+    """mcts.run_search at 00214b5, verbatim except (C7b) _add_child (call with
+    _ref_new_node patched in)."""
     if num_simulations < 1:
         raise ValueError("num_simulations must be >= 1")
     if board.is_game_over() or not any(board.legal_moves):
@@ -272,7 +275,7 @@ def _ref_run_search(model, board, device, num_simulations=100, c_puct=1.5,
         for i, move in enumerate(moves):
             priors[move] = (1 - dirichlet_eps) * priors[move] + dirichlet_eps * noise[i]
     for move in moves:
-        root.children[move] = _Edge(priors[move])
+        _add_child(root, move, priors[move])
     root.expanded = True
 
     pre_root = _pre_root_counts(board) if repetition_draws else None
@@ -368,8 +371,8 @@ def test_pick_move_matches_the_reference_on_a_fixed_root(model):
     # a tie on the max count goes to the smallest UCI
     tied = _Node()
     for uci, n in (("g1f3", 5), ("b1c3", 5), ("e2e4", 3)):
-        tied.children[chess.Move.from_uci(uci)] = edge = _Edge(1 / 3)
-        edge.n = n
+        i = _add_child(tied, chess.Move.from_uci(uci), 1 / 3)
+        tied.N[i] = n
     assert pick_move(tied, 0.0) == _ref_pick(tied, 0.0) == chess.Move.from_uci("b1c3")
 
 
@@ -492,7 +495,7 @@ def test_5a_drop_stale_draws_arithmetic(monkeypatch):
     draw, draw_edge = _node_at(new_root, board, STALE_LINE)
     assert _is_repetition_draw(draw) and draw_edge.n > 0  # present before fix-up
     assert _oracle(new_root, board) == (1, 1)
-    ancestors = []  # (node, edge) along the line, root first
+    ancestors = []  # (node, edge view) along the line, root first
     node, b = new_root, board.copy()
     for san in STALE_LINE:
         move = b.parse_san(san)
@@ -500,11 +503,11 @@ def test_5a_drop_stale_draws_arithmetic(monkeypatch):
         ancestors.append((node, node.children[move]))
         node = node.children[move].child
     k = draw_edge.n
-    assert ancestors[-1][1] is draw_edge
+    assert ancestors[-1][1] == draw_edge  # same node and index
     assert all(e.w != 0.0 for _, e in ancestors[:-1])  # the w that must survive
     edges_before = {p: (e.n, e.w.hex()) for p, e in _all_edges(new_root)}
     sums_before = [n.sum_n for n, _ in ancestors]
-    ancestor_ids = {id(e) for _, e in ancestors}
+    ancestor_edges = {e for _, e in ancestors}
 
     removed = _drop_stale_draws(new_root, _pre_root_counts(board),
                                 board._transposition_key())
@@ -515,7 +518,7 @@ def test_5a_drop_stale_draws_arithmetic(monkeypatch):
     for p, e in _all_edges(new_root):
         n0, w0 = edges_before[p]
         assert e.w.hex() == w0  # every w bitwise unchanged
-        assert e.n == (n0 - k if id(e) in ancestor_ids else n0)
+        assert e.n == (n0 - k if e in ancestor_edges else n0)
     _check_tree(new_root)
     assert _oracle(new_root, board) == (0, 0)
 
