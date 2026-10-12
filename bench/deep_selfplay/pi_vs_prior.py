@@ -378,7 +378,7 @@ def analyse_control(model, model_path, d, model_sha, n, workers):
     out["all"] = {k: summarize(v, games) for k, v in S.items()}
     out["all"][f"{hi}-{lo}"] = paired(S[lo], S[hi], games)
     out["all"][f"stored-{hi}"] = paired(S[hi], S["stored"], games)
-    out["by_ply"] = by_bucket(lambda m: {lo: summarize(S[lo], games, m), hi: summarize(S[hi], games, m),
+    out["by_ply"] = by_bucket(lambda m: {**{k: summarize(v, games, m) for k, v in S.items()},
                                          f"{hi}-{lo}": paired(S[lo], S[hi], games, m)}, plies)
     return out
 
@@ -456,21 +456,53 @@ def table(L, head, rows, cols, k=3, sign=False):
     L.append("")
 
 
+def expectation_lines(C):
+    """Plan §5's expectation, first in the report: the share of pi argmax !=
+    prior top-1 is higher at 800 than at 100 sims on the same positions.
+    Direction and uncertainty are stated separately; no threshold is added."""
+    lo, hi = (f"fresh{s}" for s in CONTROL_SIMS)
+    a, b = CONTROL_SIMS
+    d = C["all"][f"{hi}-{lo}"]["differs"]
+    L = ["## Plan §5 expectation", "",
+         f"Expectation: on the same positions, the share of π argmax ≠ prior top-1 is higher at {b} sims "
+         f"than at {a} sims."]
+    if d["mean"] is None:
+        return L + ["Observed: not available (no control positions).", ""]
+    dist = f"{d['mean'] / d['se']:+.1f} SE from 0" if d["se"] else "SE not available"
+    higher = d["mean"] > 0
+    L.append(f"Observed: fresh {b} − fresh {a} = {ms(d, 3, True)} ({dist}). **Direction: "
+             f"{'higher' if higher else 'NOT higher'}.**")
+    if not higher:
+        L.append("Deeper search does not move π away from the prior here, so Q2 is unlikely to differ from "
+                 "gens 04–08 (plan §5).")
+    return L + [""]
+
+
 def write_md(out, deep):
     c, W = out["config"], out["windows"]
     L = [f"# Self-play π vs gen_03's prior: 800 vs 100 sims (tasks/todo_deep_selfplay.md §3)", "",
          f"{c['date']}, HEAD {c['head']}, model {c['model']} (sha {c['model_sha256'][:12]}). "
          f"{c['n']} positions per window (default_rng({c['sample_seed']}), uniform over its positions). "
-         f"Prior = the model's policy on the stored states, softmax over the stored legal moves; "
-         f"ranks by prior, ties by flat index. Mean ± game-clustered SE. Wall {c['wall_s']:.0f} s, "
-         f"{c['workers']} workers, load avg {c['loadavg_start'][0]:.1f} → {c['loadavg_end'][0]:.1f}.", "",
+         f"Prior = the model's policy on the stored states, softmax over the stored legal moves. "
+         f"Mean ± game-clustered SE. Wall {c['wall_s']:.0f} s, {c['workers']} workers, load avg "
+         f"{c['loadavg_start'][0]:.1f} → {c['loadavg_end'][0]:.1f}.", "",
+         "Conventions. Prior ranks: descending prior, ties by flat index. π argmax ≠ prior top-1: a π tie "
+         "counts as agreement when the prior top-1 is among the tied maxima. Argmax rank: the best prior rank "
+         "among the π maxima, so rank 1 = 1 − (π argmax ≠ prior top-1); the engine (pick_move) would take "
+         "the smallest-UCI maximum, which is the move the earlier π-rank study ranked. Mass r1 / r2 / r3-10 / "
+         "r11+: π or prior mass on the moves of that prior rank. Ply buckets use the recorder's 0-based ply: "
+         "1-30 = ply 0-29 (the temperature phase), 31-80 = ply 30-79, 81+ = ply 80 and up.", "",
          "| window | dir | sims | seed | games kept | positions | tree reuse | git |",
          "|---|---|---|---|---|---|---|---|"]
     for lab, w in W.items():
         i = w["info"]
         L.append(f"| {lab} | {i['dir']} | {i['sims']} | {i['seed']} | {i['games_kept']} | "
                  f"{i['positions']} | {i['tree_reuse']} | {(i['git_head'] or '')[:7]} |")
-    L += ["", "## Overall", ""]
+    L.append("")
+    if "control" in out:
+        L += expectation_lines(out["control"])
+
+    L += ["## Overall", ""]
     table(L, ["window", "sims", "n (games)"],
           [(lab, w["info"]["sims"], f"{w['all']['n']} ({w['all']['games']})", w["all"]) for lab, w in W.items()],
           MAIN_COLS)
@@ -481,11 +513,14 @@ def write_md(out, deep):
     L += ["Differences, deep − base (unpaired; different positions):", ""]
     table(L, ["pair"], [(p, d["all"]) for p, d in out["deep_minus_base"].items()], DIFF_COLS, sign=True)
 
-    L += ["## By ply bucket (0-based ply: 1-30 = ply 0-29, the temperature phase)", ""]
+    L += ["## By ply bucket", ""]
     rows = [(lab, w_lab, f"{w['by_ply'][lab]['n']} ({w['by_ply'][lab]['games']})", w["by_ply"][lab])
             for lab, _, _ in PLY_BUCKETS for w_lab, w in W.items()]
-    table(L, ["plies", "window", "n (games)"], rows,
-          MAIN_COLS + [("pi_1", "π r1"), ("prior_1", "prior r1"), ("pi_11+", "π r11+"), ("prior_11+", "prior r11+")])
+    table(L, ["plies", "window", "n (games)"], rows, MAIN_COLS)
+    L += ["Prior rank of the π argmax, by ply bucket:", ""]
+    table(L, ["plies", "window"], [r[:2] + r[3:] for r in rows], RANK_COLS)
+    L += ["π mass and prior mass by prior rank, by ply bucket:", ""]
+    table(L, ["plies", "window"], [r[:2] + r[3:] for r in rows], MASS_COLS, k=4)
     rows = [(lab, p, d["by_ply"][lab]) for lab, _, _ in PLY_BUCKETS for p, d in out["deep_minus_base"].items()]
     L += ["Deep − base by ply bucket (unpaired):", ""]
     table(L, ["plies", "pair"], rows, DIFF_COLS, sign=True)
@@ -508,20 +543,16 @@ def write_md(out, deep):
         table(L, ["search"], [(names[k], C["all"][k]) for k in keys], MAIN_COLS)
         L += ["Prior rank of the π argmax:", ""]
         table(L, ["search"], [(names[k], C["all"][k]) for k in keys], RANK_COLS)
-        L += ["π mass by prior rank:", ""]
-        table(L, ["search"], [(names[k], C["all"][k]) for k in keys],
-              [(f"pi_{b}", f"π r{b}") for b, _, _ in BANDS], k=4)
+        L += ["π mass and prior mass by prior rank (the prior is the same in every row):", ""]
+        table(L, ["search"], [(names[k], C["all"][k]) for k in keys], MASS_COLS, k=4)
         rows = [(lab, names[k], f"{C['by_ply'][lab][k]['n']}", C["by_ply"][lab][k])
-                for lab, _, _ in PLY_BUCKETS for k in (lo, hi, f"{hi}-{lo}")]
+                for lab, _, _ in PLY_BUCKETS for k in ("stored", lo, hi, f"{hi}-{lo}")]
         L += ["Control by ply bucket:", ""]
         table(L, ["plies", "search", "n"], rows, MAIN_COLS)
-        d = C["all"][f"{hi}-{lo}"]["differs"]
-        z = d["mean"] / d["se"] if d["se"] else float("nan")
-        holds = d["mean"] > 0 and z >= 2
-        L += ["## Plan §5 expectation (set in advance)", "",
-              f"Same positions, fresh 800 − fresh 100, share π argmax ≠ prior top-1: {ms(d, 3, True)} "
-              f"(z = {z:.1f}). Rule: holds iff the difference is > 0 at ≥ 2 SE. "
-              f"**{'HOLDS' if holds else 'DOES NOT HOLD'}**.", ""]
+        L += ["Control by ply bucket, prior rank of the π argmax:", ""]
+        table(L, ["plies", "search"], [r[:2] + r[3:] for r in rows], RANK_COLS)
+        L += ["Control by ply bucket, π mass and prior mass by prior rank:", ""]
+        table(L, ["plies", "search"], [r[:2] + r[3:] for r in rows], MASS_COLS, k=4)
     return "\n".join(L)
 
 
@@ -531,9 +562,12 @@ def write_md(out, deep):
 # measurement of this quantity at 100 sims, but on positions of the head
 # round-robin MATCH games (positions.json), not of a self-play window, with a
 # fresh root (no tree reuse). Its rows therefore are not a subset of any
-# window: on the gen_08 window this script measures differs ~0.18 against the
-# row's 0.33 (checked 2026-10-12, 4000 positions; a fresh-root re-search of 400
-# window positions gave 0.21). So the self-test reproduces that study ON ITS
+# window. Measured 2026-10-12 on the gen_08 window (played by gen_03): differs
+# 0.204 +/- 0.003 on the default 20,000-position sample (Codex review), and
+# 0.185 / 0.172 +/- 0.006 on 4,000 positions with ply >= 10 (seeds 0 / 5);
+# a fresh-root 100-sim re-search of 400 such positions gave 0.212 +/- 0.020.
+# The rows give 0.328 (gen_03/selfplay: gen_03's search) and 0.321
+# (gen_08/selfplay: gen_08's search). So the self-test reproduces that study ON ITS
 # OWN positions and seeds, per position, for both its gen_03 and gen_08
 # self-play rows, and checks the window path (record format, replay, prior)
 # separately on gen_08-window positions.
