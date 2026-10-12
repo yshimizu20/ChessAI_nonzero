@@ -33,7 +33,7 @@ import torch
 import torch.nn.functional as F
 
 from chess_engine import rules
-from chess_engine.utils.state import createStateObj
+from chess_engine.utils.state import createStateBatch, createStateObj
 from chess_engine.utils.utils import _MOVE_ENCODING_TABLE
 
 
@@ -211,9 +211,10 @@ class PendingBatch(NamedTuple):
 
 
 def submit_policy_value_batch(model, boards, device):
-    """Start one forward for all `boards` -> a PendingBatch. Encodes, copies
-    the batch to `device` and calls the net, but never waits for the result.
-    A policy-only model raises here.
+    """Start one forward for all `boards` -> a PendingBatch. Encodes
+    (createStateBatch: the planes of createStateObj per board, in one pass),
+    copies the batch to `device` and calls the net, but never waits for the
+    result. A policy-only model raises here.
 
     On MPS it also queues both outputs' copies to the host (non_blocking) and
     records an event, which commits the queued work to the GPU without
@@ -227,7 +228,7 @@ def submit_policy_value_batch(model, boards, device):
     not change until then (a waiting search does not touch its board).
     """
     boards = list(boards)
-    x = torch.stack([createStateObj(b) for b in boards]).to(device)
+    x = createStateBatch(boards).to(device)  # == stacked createStateObj, bit for bit
     with torch.no_grad():
         out = model(x)  # (B,73,8,8), (B,1)
     if not isinstance(out, tuple):

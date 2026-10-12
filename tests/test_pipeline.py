@@ -126,7 +126,7 @@ def test_mps_queued_copies_are_exact_collected_after_the_next_submit(net):
 @pytest.mark.skipif(not HAS_MPS, reason="no MPS")
 def test_mps_collect_waits_for_batches_still_running(net, monkeypatch):
     """MPS, calls really in flight: the inputs are encoded and copied to MPS
-    beforehand (inference.createStateObj patched to return them), so no
+    beforehand (inference.createStateBatch patched to return them), so no
     submit blocks on an input copy. Six batches are submitted before any
     collect, then collected in another order; each equals the blocking
     evaluator's output bit for bit, and at least one event was still pending
@@ -136,9 +136,10 @@ def test_mps_collect_waits_for_batches_still_running(net, monkeypatch):
         boards = _boards(384, seed=2)
         groups = [boards[i:i + 64] for i in range(0, 384, 64)]
         want = [_eval_batch_before_the_split(model, g, "mps", 1.0) for g in groups]
-        on_mps = {id(b): createStateObj(b).to("mps") for b in boards}
+        on_mps = {tuple(map(id, g)): torch.stack([createStateObj(b) for b in g]).to("mps")
+                  for g in groups}
         torch.mps.synchronize()
-        monkeypatch.setattr(inference, "createStateObj", lambda b: on_mps[id(b)])
+        monkeypatch.setattr(inference, "createStateBatch", lambda bs: on_mps[tuple(map(id, bs))])
         still_running = 0
         for _ in range(3):
             pending = [submit_policy_value_batch(model, g, "mps") for g in groups]

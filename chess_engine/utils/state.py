@@ -196,6 +196,96 @@ def createStateObj(board):
     return torch.from_numpy(state)
 
 
+def _castling_code(board):
+    """createStateObj's four castling flags in one int: bit 0 white queenside,
+    1 white kingside, 2 black queenside, 3 black kingside.
+
+    Board.has_queenside / has_kingside_castling_rights with one
+    clean_castling_rights() call instead of four: a side has a right iff its
+    king is on its back rank (not promoted) and a cleaned right on that rank
+    lies below the king (queenside: the lowest right is below it) or above it
+    (kingside: the highest right is above it), the loops of those methods.
+    No castling_rights at all -> 0 at once (the cleaned rights are a subset).
+    """
+    if not board.castling_rights:
+        return 0
+    rights = board.clean_castling_rights()
+    code = 0
+    for shift, color, rank in ((0, chess.WHITE, chess.BB_RANK_1),
+                               (2, chess.BLACK, chess.BB_RANK_8)):
+        king = board.kings & board.occupied_co[color] & rank & ~board.promoted
+        side = rights & rank
+        if king and side:
+            code |= ((side & -side) < king) << shift
+            code |= ((1 << (side.bit_length() - 1)) > king) << (shift + 1)
+    return code
+
+
+def _castling_planes():
+    """(32, 8, 8, 8): createStateObj's planes 12-19 for row 16 * (Black to
+    move) + _castling_code, built with its assignments: per slot (my left, my
+    right, opponent left, opponent right) the code bit it reads and the
+    trajectory it writes."""
+    slots = {0: ((0, _TRAJ_WHITE_QUEENSIDE), (1, _TRAJ_WHITE_KINGSIDE),
+                 (2, _TRAJ_BLACK_QUEENSIDE), (3, _TRAJ_BLACK_KINGSIDE)),
+             1: ((3, _TRAJ_BLACK_KINGSIDE_ROT), (2, _TRAJ_BLACK_QUEENSIDE_ROT),
+                 (1, _TRAJ_WHITE_KINGSIDE_ROT), (0, _TRAJ_WHITE_QUEENSIDE_ROT))}
+    table = np.zeros((32, 8, 8, 8), dtype=np.float32)
+    for black, order in slots.items():
+        for code in range(16):
+            planes = table[16 * black + code]
+            for slot, (bit, traj) in enumerate(order):
+                if code >> bit & 1:
+                    planes[2 * slot].fill(1.0)
+                    planes[2 * slot + 1] = traj
+    return table
+
+
+_CASTLING_PLANES = _castling_planes()
+_REVERSE_BITS = np.array([int(f"{i:08b}"[::-1], 2) for i in range(256)], dtype=np.uint8)
+
+
+def createStateBatch(boards):
+    """torch.stack([createStateObj(b) for b in boards]), the same planes bit
+    for bit, as one (B, 21, 8, 8) float32 tensor.
+
+    One pass over the boards reads the raw bitboards, side to move, en passant
+    square and _castling_code; the rest is array work on all boards at once.
+    Planes 0-11: the piece-type masks ANDed with the side-to-move / opponent
+    colour masks, as little-endian bytes; for Black the 180-degree rotation
+    (square s -> 63 - s) reverses the 8 bytes and the bits inside each byte;
+    then ONE np.unpackbits (little bit order: bit s is square s). Planes
+    12-19: one lookup in _castling_planes. Plane 20: the en passant square,
+    rotated for Black. Every element of the output (allocated by torch, as
+    torch.stack allocates it) is written once.
+    """
+    rows = [(b.pawns, b.knights, b.bishops, b.rooks, b.queens, b.kings,
+             b.occupied_co[chess.WHITE], b.occupied_co[chess.BLACK],
+             b.turn, 64 if b.ep_square is None else b.ep_square, _castling_code(b))
+            for b in boards]
+    n = len(rows)
+    a = np.array(rows, dtype=np.uint64).reshape(n, 11)
+    white = a[:, 8] == 1
+    black = ~white
+    own = np.where(white, a[:, 6], a[:, 7])[:, None]
+    other = np.where(white, a[:, 7], a[:, 6])[:, None]
+    masks = np.concatenate((a[:, :6] & own, a[:, :6] & other), axis=1).astype("<u8")
+    by = masks.view(np.uint8).reshape(n, 12, 8)
+    by = np.where(black[:, None, None], _REVERSE_BITS[by[:, :, ::-1]], by)
+    bits = np.unpackbits(by, axis=2, bitorder="little")  # (n, 12, 64)
+
+    out = torch.empty((n, STATE_CHANNELS, 8, 8), dtype=torch.float32)
+    state = out.numpy()
+    state[:, :12] = bits.reshape(n, 12, 8, 8)
+    state[:, 12:20] = _CASTLING_PLANES[16 * black + a[:, 10].astype(np.intp)]
+    state[:, 20] = 0.0
+    ep = a[:, 9].astype(np.int64)
+    has_ep = np.flatnonzero(ep < 64)
+    sq = np.where(white[has_ep], ep[has_ep], 63 - ep[has_ep])
+    state[has_ep, 20, sq // 8, sq % 8] = 1.0
+    return out
+
+
 tag = {"1/2-1/2": 0.0, "1-0": 1.0, "0-1": -1.0}
 
 
