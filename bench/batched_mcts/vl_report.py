@@ -165,7 +165,9 @@ def self_test():
             rows = run(net, os.path.join(d, "out.json"), 8, 8, 4)
         assert rows["k1"]["top_move_agreement"] == 1.0 and rows["k1"]["tvd_max"] == 0.0, rows
         assert rows["v4"]["tvd_max"] > 0, rows
-        assert rows["k1"]["collisions_mean"] is None  # this tree's root has no vl_collisions
+        # C4's _Node has a vl_collisions slot (0 after a vl_k 1 search); before C4 it is absent
+        has_slot = "vl_collisions" in getattr(mcts._Node, "__slots__", ())
+        assert rows["k1"]["collisions_mean"] == (0 if has_slot else None), rows["k1"]
         lockstep.search_coroutine = old_api
         try:
             search_all(net, positions(2), 4, 2, CONFIGS["v4"])
