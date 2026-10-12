@@ -73,6 +73,24 @@ global torch RNG, whose order lockstep would change) and --dirichlet-eps above
 identity check is possible), with --value-model-a/-b, with
 --prior-boost-a/-b, with non-mcts engines and with --workers below 1. Game
 order, openings and seeds do not depend on --lockstep-games or --workers.
+
+--mps-freeze {off,on,on_cl} (default off; --device mps only, other devices
+ignore it): the two nets are loaded with play.load_model(mps_freeze=...), a
+traced and frozen copy on MPS (play.freeze_for_device; on_cl = channels_last).
+Refused with --value-model-a/-b: the value nets would stay eager
+(_init_worker), a mix no arena has checked.
+
+--lockstep auto / --device auto (defaults stay off / cpu until D2 of
+tasks/todo_overnight_speed.md passes; resolve_auto): lockstep on MPS
+(--lockstep-games 64, --mps-freeze AUTO_MPS_FREEZE) when lockstep supports the
+configuration (mcts on both sides, --temperature 0, --dirichlet-eps 0, no
+value model, no prior boost; match has one --prior-temp) and MPS is present;
+every other configuration resolves to today's sequential frozen CPU. Explicit
+flags win: --lockstep-games and --mps-freeze when given, --device mps with
+--lockstep auto (lockstep if supported, else sequential MPS), --lockstep on
+with --device auto (MPS when present), --device auto with --lockstep off
+(cpu). The header line and --summary-json's "args" show the resolved values;
+"args_cli" keeps the command line as parsed.
 """
 
 import argparse
@@ -88,7 +106,7 @@ from functools import partial
 import chess
 import torch
 
-from play import load_model
+from play import MPS_FREEZE, load_model
 from chess_engine import rules
 from chess_engine.inference import (policy_value_eval_batch, select_policy_move,
                                     select_policy_topk_value_move,
@@ -99,6 +117,9 @@ from chess_engine.search.lockstep import run_lockstep
 from chess_engine.search.mcts import pick_move, run_search, subtree
 
 ENGINES = ["policy", "topk-value", "value", "mcts"]
+LOCKSTEP_GAMES = 16  # --lockstep-games when not given
+AUTO_LOCKSTEP_GAMES = 64  # ... when --lockstep auto picks lockstep
+AUTO_MPS_FREEZE = "off"  # --mps-freeze when --lockstep auto picks lockstep (set by D2)
 
 
 def random_opening(seed, n_plies):
@@ -285,20 +306,23 @@ _CFG = {}
 
 def _init_worker(path_a, path_b, device_str, max_plies, engine_a, engine_b,
                  temperature, open_plies, mcts_opts, value_path_a=None,
-                 value_path_b=None, mcts_opts_b=None, cpu_freeze=False):
+                 value_path_b=None, mcts_opts_b=None, cpu_freeze=False,
+                 mps_freeze="off"):
     """Load this process's models into _CFG. cpu_freeze: on a CPU device,
     play.load_model(inference=True) (frozen channels_last nets; other devices
-    ignore it)."""
+    ignore it). mps_freeze: on an MPS device, the two nets (never the value
+    nets) are play.load_model(mps_freeze=...) frozen copies; other devices
+    ignore it."""
     torch.set_num_threads(1)
     device = torch.device(device_str)
 
-    def load(path):
-        return load_model(path, device, inference=cpu_freeze)
+    def load(path, mps_freeze="off"):
+        return load_model(path, device, inference=cpu_freeze, mps_freeze=mps_freeze)
 
     _CFG.update(
         device=device,
-        model_a=load(path_a),
-        model_b=load(path_b),
+        model_a=load(path_a, mps_freeze),
+        model_b=load(path_b, mps_freeze),
         value_a=load(value_path_a) if value_path_a else None,
         value_b=load(value_path_b) if value_path_b else None,
         max_plies=max_plies,
@@ -445,7 +469,58 @@ def reuse_warning(engine_a, engine_b, reuse_a, reuse_b):
             f"starts fresh, so the arena is slower than the default (--tree-reuse on)")
 
 
-def main():
+def lockstep_refusal(args, engine_a, engine_b):
+    """Why lockstep cannot play this configuration (the first reason, as
+    main's error message), or None when it can. --lockstep-games and
+    --workers are checked in main once lockstep is resolved."""
+    if engine_a != "mcts" or engine_b != "mcts":
+        return "--lockstep on needs the mcts engine on both sides"
+    if args.temperature > 0 or args.dirichlet_eps > 0:
+        return ("--lockstep on needs --temperature 0 (the move draw uses the "
+                "global torch RNG) and --dirichlet-eps 0 (the noise is not "
+                "reproducible)")
+    if args.value_model_a or args.value_model_b:
+        return "--lockstep on does not support --value-model-a/-b"
+    if args.prior_boost_a is not None or args.prior_boost_b is not None:
+        return "--lockstep on does not support --prior-boost-a/-b"
+    return None
+
+
+def resolve_auto(args, engine_a, engine_b, mps_available):
+    """--lockstep / --device / --lockstep-games / --mps-freeze as the run
+    plays them. -> (lockstep bool, device str, lockstep_games, mps_freeze).
+
+    --lockstep auto picks lockstep when lockstep_refusal finds nothing and
+    the device is (or, under --device auto, resolves to) mps; --device auto
+    is mps when lockstep is on (explicitly or by auto) and `mps_available`,
+    else cpu. A given --lockstep-games / --mps-freeze wins; otherwise they
+    are AUTO_LOCKSTEP_GAMES / AUTO_MPS_FREEZE when auto picked lockstep, else
+    LOCKSTEP_GAMES / "off". Pure: main passes torch.backends.mps.is_available().
+    """
+    supported = lockstep_refusal(args, engine_a, engine_b) is None
+    if args.lockstep == "auto":
+        if args.device == "auto":
+            lockstep = supported and mps_available
+            device = "mps" if lockstep else "cpu"
+        else:
+            device = args.device
+            lockstep = supported and device == "mps"
+    else:
+        lockstep = args.lockstep == "on"
+        device = args.device
+        if device == "auto":
+            device = "mps" if lockstep and mps_available else "cpu"
+    by_auto = lockstep and args.lockstep == "auto"
+    games = args.lockstep_games
+    if games is None:
+        games = AUTO_LOCKSTEP_GAMES if by_auto else LOCKSTEP_GAMES
+    mps_freeze = args.mps_freeze
+    if mps_freeze is None:
+        mps_freeze = AUTO_MPS_FREEZE if by_auto else "off"
+    return lockstep, device, games, mps_freeze
+
+
+def build_parser():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--model-a", required=True, help="run number or checkpoint path (Model A)")
     parser.add_argument("--model-b", required=True, help="run number or checkpoint path (Model B)")
@@ -503,31 +578,48 @@ def main():
     parser.add_argument("--open-plies", type=int, default=6, help="random plies injected per opening")
     parser.add_argument("--max-plies", type=int, default=300, help="ply cap; unfinished games count as '*'")
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--device", default="cpu", choices=["cpu", "mps", "cuda"],
-                        help="cpu is fastest for this small model")
+    parser.add_argument("--device", default="cpu", choices=["auto", "cpu", "mps", "cuda"],
+                        help="cpu is fastest for this small model without lockstep; "
+                             "auto = mps when lockstep is on and MPS is present, else "
+                             "cpu (module docstring)")
     parser.add_argument("--cpu-freeze", default="on", choices=["on", "off"],
                         help="--device cpu: on (default) = play with frozen "
                              "channels_last nets (play.freeze_for_cpu, ~2.3x faster "
                              "forwards, 1.79x faster 500-game arenas at 5 workers; "
                              "rounding differs from eager by ~1e-5 at batch 1); "
                              "off = the eager nets. Other devices ignore it")
+    parser.add_argument("--mps-freeze", default=None, choices=list(MPS_FREEZE),
+                        help="--device mps: on = play with traced, frozen nets "
+                             "(play.freeze_for_device), on_cl = the same with "
+                             "channels_last, off = the eager nets. Default off, or "
+                             "AUTO_MPS_FREEZE when --lockstep auto picks lockstep. "
+                             "Other devices ignore it; refused with --value-model-a/-b")
     parser.add_argument("--workers", type=int, default=1,
                         help="parallel processes; only worth it for many games")
-    parser.add_argument("--lockstep", default="off", choices=["on", "off"],
+    parser.add_argument("--lockstep", default="off", choices=["auto", "on", "off"],
                         help="mcts: each worker plays --lockstep-games games at once "
                              "with batched forwards (module docstring); off = one "
-                             "game per worker, one forward per position")
-    parser.add_argument("--lockstep-games", type=int, default=16,
+                             "game per worker, one forward per position; auto = on "
+                             "when lockstep supports the configuration and the "
+                             "device is (or --device auto finds) mps, else off")
+    parser.add_argument("--lockstep-games", type=int, default=None,
                         help="--lockstep on: games in flight per worker (each "
                              "step's two forwards, one per model, carry about half "
-                             "of them each)")
+                             f"of them each). Default {LOCKSTEP_GAMES}, or "
+                             f"{AUTO_LOCKSTEP_GAMES} when --lockstep auto picks lockstep")
     parser.add_argument("--results-json", default=None,
                         help="write the per-game results, in game order, as a JSON "
                              "list of [game_idx, a_is_white, result, plies, ending, "
                              "uci moves from the start position]")
     parser.add_argument("--summary-json", default=None,
                         help="write the run's totals (W-L-D, Elo, seconds per game, "
-                             "options) as one JSON object")
+                             "options) as one JSON object: \"args\" holds the resolved "
+                             "options, \"args_cli\" the command line as parsed")
+    return parser
+
+
+def main():
+    parser = build_parser()
     args = parser.parse_args()
 
     engine_a = args.engine_a or args.engine
@@ -545,22 +637,19 @@ def main():
         if boost is not None and (engine != "mcts" or not math.isfinite(boost)):
             parser.error(f"--prior-boost-{side} needs the mcts engine on that side "
                          "and a finite value")
-    lockstep = args.lockstep == "on"
+    if args.lockstep == "on" and (msg := lockstep_refusal(args, engine_a, engine_b)):
+        parser.error(msg)
+    lockstep, device, lockstep_games, mps_freeze = resolve_auto(
+        args, engine_a, engine_b, torch.backends.mps.is_available())
     if lockstep:
-        if engine_a != "mcts" or engine_b != "mcts":
-            parser.error("--lockstep on needs the mcts engine on both sides")
-        if args.temperature > 0 or args.dirichlet_eps > 0:
-            parser.error("--lockstep on needs --temperature 0 (the move draw uses the "
-                         "global torch RNG) and --dirichlet-eps 0 (the noise is not "
-                         "reproducible)")
-        if args.value_model_a or args.value_model_b:
-            parser.error("--lockstep on does not support --value-model-a/-b")
-        if args.prior_boost_a is not None or args.prior_boost_b is not None:
-            parser.error("--lockstep on does not support --prior-boost-a/-b")
-        if args.lockstep_games < 1:
+        if lockstep_games < 1:
             parser.error("--lockstep-games must be >= 1")
         if args.workers < 1:
             parser.error("--lockstep on needs --workers >= 1")
+    if mps_freeze != "off" and (args.value_model_a or args.value_model_b):
+        parser.error("--mps-freeze does not support --value-model-a/-b")
+    resolved = dict(vars(args), lockstep="on" if lockstep else "off", device=device,
+                    lockstep_games=lockstep_games, mps_freeze=mps_freeze)
 
     def _opts(c_puct, rep, reuse, boost):
         return {
@@ -593,20 +682,24 @@ def main():
     pb = f"  prior_boost={args.prior_boost_b:+g}" if args.prior_boost_b is not None else ""
     print(f"Model A: {args.model_a}  (engine={engine_a}){va}{ca}{ra}{ta}{pa}")
     print(f"Model B: {args.model_b}  (engine={engine_b}){vb}{cb}{rb}{tb}{pb}")
-    freeze = f" | cpu_freeze={args.cpu_freeze}" if args.device == "cpu" else ""
-    ls = f" | lockstep_games={args.lockstep_games}" if lockstep else ""
-    print(f"{args.games} games | device={args.device}{freeze} | "
-          f"workers={args.workers}{ls}{rep}{reuse}\n")
+    auto_dev = " (auto)" if args.device == "auto" else ""
+    freeze = (f" | cpu_freeze={args.cpu_freeze}" if device == "cpu" else
+              f" | mps_freeze={mps_freeze}" if device == "mps" else "")
+    auto_ls = f" | lockstep={resolved['lockstep']} (auto)" if args.lockstep == "auto" else ""
+    ls = f" | lockstep_games={lockstep_games}" if lockstep else ""
+    print(f"{args.games} games | device={device}{auto_dev}{freeze} | "
+          f"workers={args.workers}{auto_ls}{ls}{rep}{reuse}\n")
 
-    init_args = (args.model_a, args.model_b, args.device, args.max_plies,
+    init_args = (args.model_a, args.model_b, device, args.max_plies,
                  engine_a, engine_b, args.temperature, args.open_plies, mcts_opts_a,
-                 args.value_model_a, args.value_model_b, mcts_opts_b, cpu_freeze)
+                 args.value_model_a, args.value_model_b, mcts_opts_b, cpu_freeze,
+                 mps_freeze)
     hist = Counter()
     t0 = time.time()
     if lockstep:
         # every --workers-th job per worker; pairs are (2k, 2k+1), so with an
         # even --workers a worker gets one colour assignment only
-        tasks = [(jobs[i::args.workers], args.lockstep_games)
+        tasks = [(jobs[i::args.workers], lockstep_games)
                  for i in range(min(args.workers, len(jobs)))]
         if args.workers > 1:
             with ProcessPoolExecutor(max_workers=args.workers,
@@ -656,7 +749,7 @@ def main():
         print(f"  lockstep: {forwards} batched forwards, mean batch "
               f"{sum(b * k for b, k in hist.items()) / max(forwards, 1):.1f}")
     if args.summary_json:
-        summary = {"args": vars(args), "games": n, "seconds": round(dt, 2),
+        summary = {"args": resolved, "args_cli": vars(args), "games": n, "seconds": round(dt, 2),
                    "s_per_game": round(dt / n, 4), "avg_plies": round(total_plies / n, 2),
                    "W": tally["A"], "L": tally["B"], "D": tally["draw"],
                    "unfinished": tally["unfinished"],

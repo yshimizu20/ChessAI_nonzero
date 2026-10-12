@@ -29,6 +29,13 @@ machine, no evidence file in the repo) ran 176.3 pos/s frozen vs 103.6 eager
 from eager (~1e-5), so its parts are not byte-comparable with an eager run's;
 --cpu-freeze off restores the eager net (what revisions before this flag ran).
 
+--mps-freeze {off,on,on_cl} (default off; --device mps only, other devices
+ignore it): workers load play.load_model(mps_freeze=...), a traced and frozen
+copy of the net on MPS (play.freeze_for_device; on_cl = channels_last). It
+rounds differently from the eager MPS net (<= 6e-6 on gen_03), so its parts
+are not byte-comparable with an off run's. Speed is the open question of
+tasks/todo_overnight_speed.md (D1); off is what revisions before this flag ran.
+
 --lockstep on (default off): each worker plays --lockstep-games games of its
 chunk at once. Every step collects the one position each game's search is
 waiting on and evaluates all of them in ONE batched forward
@@ -59,7 +66,8 @@ Usage:
         --games 3000 [--sims 100] [--c-puct 1.5] [--dirichlet-eps 0.25] \\
         [--dirichlet-alpha 0.3] [--temp-plies 30] [--max-plies 300] \\
         [--chunk 50] [--workers 8] [--seed 0] [--device cpu] [--repetition-draws on] \\
-        [--tree-reuse off] [--cpu-freeze on] [--lockstep off] [--lockstep-games 64]
+        [--tree-reuse off] [--cpu-freeze on] [--mps-freeze off] [--lockstep off] \\
+        [--lockstep-games 64]
 
 Output, in --out-dir:
     meta.json            written FIRST (args, model sha256, git HEAD, start time);
@@ -302,11 +310,13 @@ def part_stats(path):
 _W = {}
 
 
-def _worker_init(model_path, device, cpu_freeze=False):
+def _worker_init(model_path, device, cpu_freeze=False, mps_freeze="off"):
     """cpu_freeze: on a CPU device, load the frozen net (play.load_model
-    inference=True); other devices ignore it."""
+    inference=True); mps_freeze: on an MPS device, the frozen MPS net
+    (play.load_model mps_freeze). Each other device ignores it."""
     torch.set_num_threads(1)
-    _W.update(model=play.load_model(model_path, torch.device(device), inference=cpu_freeze),
+    _W.update(model=play.load_model(model_path, torch.device(device), inference=cpu_freeze,
+                                    mps_freeze=mps_freeze),
               device=torch.device(device))
 
 
@@ -452,7 +462,8 @@ def generate(args):
         save_json(meta, meta_path)
     for j in skipped:
         print(f"job {j:5d}  skipped (part exists)", flush=True)
-    freeze = f" | cpu_freeze {args.cpu_freeze}" if args.device == "cpu" else ""
+    freeze = (f" | cpu_freeze {args.cpu_freeze}" if args.device == "cpu" else
+              f" | mps_freeze {args.mps_freeze}" if args.device == "mps" else "")
     print(f"{len(jobs)} jobs to run, {len(skipped)} skipped | {args.chunk} games/job | "
           f"sims {args.sims} | workers {args.workers}{freeze}", flush=True)
 
@@ -477,7 +488,7 @@ def generate(args):
               f"mean batch {mean_batch} | peak rss {peak_rss_mb:.0f} MB",
               flush=True)
 
-    init_args = (args.model, args.device, args.cpu_freeze == "on")
+    init_args = (args.model, args.device, args.cpu_freeze == "on", args.mps_freeze)
     if args.workers > 1 and len(jobs) > 1:
         with ProcessPoolExecutor(max_workers=args.workers, initializer=_worker_init,
                                  initargs=init_args) as ex:
@@ -547,6 +558,12 @@ def parse_args(argv=None):
                         "the eager net. Other devices ignore it. A meta.json written "
                         "before this flag existed lacks it, so such a run refuses "
                         "to resume")
+    p.add_argument("--mps-freeze", default="off", choices=list(play.MPS_FREEZE),
+                   help="--device mps: on = workers load the traced, frozen MPS net "
+                        "(play.freeze_for_device), on_cl = the same with channels_last; "
+                        "off (default) = the eager net. Other devices ignore it. A "
+                        "meta.json written before this flag existed lacks it, so such "
+                        "a run refuses to resume")
     p.add_argument("--lockstep", default="off", choices=["on", "off"],
                    help="play --lockstep-games games per worker at once, one batched "
                         "net call per step (see above; use with --device mps). A "

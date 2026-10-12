@@ -9,10 +9,14 @@ deep enough for tree reuse to start from kept subtrees: it asserts reused
 searches > 0 and equal evaluation counts, since at Dirichlet eps 0 a lockstep
 that never reused could still pick the same moves. The CLI and
 play_jobs_lockstep refuse what lockstep cannot reproduce, and the results
-file does not depend on --lockstep-games or --workers order.
+file does not depend on --lockstep-games or --workers order. --lockstep auto
+/ --device auto (resolve_auto): every configuration lockstep cannot play
+resolves to today's sequential CPU (real gen_03 vs gen_00 runs: the same
+results.json), the supported one to MPS lockstep, explicit flags win.
 """
 
 import json
+import os
 import sys
 import zlib
 from collections import Counter
@@ -283,3 +287,152 @@ def test_lockstep_workers_keep_game_order(monkeypatch, paths, tmp_path):
     assert [r[:2] for r in rows] == [[j[0], j[1]] for j in jobs]
     assert all(len(r) == 6 and len(r[5]) == r[3] for r in rows)
     assert summary["games"] == 5
+
+
+# --lockstep auto / --device auto (match.resolve_auto) -------------------------
+
+AUTO = ["--engine", "mcts", "--lockstep", "auto", "--device", "auto"]
+SEQ_CPU = (False, "cpu", match.LOCKSTEP_GAMES, "off")  # today's defaults
+MPS_LOCKSTEP = (True, "mps", match.AUTO_LOCKSTEP_GAMES, match.AUTO_MPS_FREEZE)
+
+
+def _resolve(argv, mps=True):
+    args = match.build_parser().parse_args(["--model-a", "x", "--model-b", "y"] + argv)
+    return match.resolve_auto(args, args.engine_a or args.engine,
+                              args.engine_b or args.engine, mps)
+
+
+@pytest.mark.parametrize("argv, mps", [
+    (AUTO + ["--value-model-a", "v"], True), (AUTO + ["--value-model-b", "v"], True),
+    (AUTO + ["--prior-boost-a", "0.1"], True), (AUTO + ["--prior-boost-b", "-0.1"], True),
+    (AUTO + ["--engine", "policy"], True), (AUTO + ["--engine", "value"], True),
+    (AUTO + ["--engine", "topk-value"], True), (AUTO + ["--engine-b", "policy"], True),
+    (AUTO + ["--temperature", "0.5"], True), (AUTO + ["--dirichlet-eps", "0.25"], True),
+    (AUTO, False)],
+    ids=["value-a", "value-b", "boost-a", "boost-b", "policy", "value", "topk-value",
+         "policy-b", "temperature", "dirichlet", "no-mps"])
+def test_auto_unsupported_is_sequential_cpu(argv, mps):
+    assert _resolve(argv, mps) == SEQ_CPU
+
+
+@pytest.mark.parametrize("argv, mps, want", [
+    (AUTO, True, MPS_LOCKSTEP),
+    # explicit flags win
+    (AUTO + ["--lockstep-games", "8"], True, (True, "mps", 8, match.AUTO_MPS_FREEZE)),
+    (AUTO + ["--mps-freeze", "on_cl"], True, (True, "mps", 64, "on_cl")),
+    (["--engine", "mcts", "--lockstep", "auto", "--device", "mps"], True, MPS_LOCKSTEP),
+    (["--engine", "mcts", "--lockstep", "auto", "--device", "mps"], False, MPS_LOCKSTEP),
+    (["--engine", "mcts", "--lockstep", "auto", "--device", "mps", "--temperature", "0.5"],
+     True, (False, "mps", 16, "off")),  # sequential MPS
+    (["--engine", "mcts", "--lockstep", "auto", "--device", "cpu"], True, SEQ_CPU),
+    (["--engine", "mcts", "--lockstep", "auto", "--device", "cuda"], True,
+     (False, "cuda", 16, "off")),
+    (["--engine", "mcts", "--lockstep", "off", "--device", "auto"], True, SEQ_CPU),
+    (["--engine", "mcts", "--lockstep", "on", "--device", "auto"], True, (True, "mps", 16, "off")),
+    (["--engine", "mcts", "--lockstep", "on", "--device", "auto"], False, (True, "cpu", 16, "off")),
+    (["--engine", "mcts", "--lockstep", "on", "--mps-freeze", "on"], True, (True, "cpu", 16, "on")),
+    # today's defaults and today's explicit lockstep
+    (["--engine", "mcts"], True, SEQ_CPU),
+    (["--engine", "mcts", "--lockstep", "on", "--device", "mps"], True, (True, "mps", 16, "off"))])
+def test_auto_supported_and_explicit(argv, mps, want):
+    assert _resolve(argv, mps) == want
+
+
+def test_lockstep_refusal_is_every_unsupported_reason():
+    for extra in (["--value-model-a", "v"], ["--prior-boost-b", "0.1"], ["--engine", "policy"],
+                  ["--temperature", "0.5"], ["--dirichlet-eps", "0.25"]):
+        args = match.build_parser().parse_args(["--model-a", "x", "--model-b", "y"] + AUTO + extra)
+        assert match.lockstep_refusal(args, args.engine_a or args.engine,
+                                      args.engine_b or args.engine).startswith("--lockstep on ")
+
+
+@pytest.mark.parametrize("extra", [
+    ["--mps-freeze", "on", "--value-model-a", "v", "--device", "mps"],
+    ["--mps-freeze", "on_cl", "--value-model-b", "v"],
+    AUTO[2:] + ["--mps-freeze", "on", "--value-model-a", "v"],
+    ["--lockstep", "on", "--device", "auto", "--value-model-a", "v"],  # explicit on: error
+    AUTO[2:] + ["--lockstep-games", "0"]])
+def test_auto_cli_refusals(monkeypatch, extra):
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
+    monkeypatch.setattr(match, "_init_worker", lambda *a: pytest.fail("ran"))
+    monkeypatch.setattr(sys, "argv", ["match.py", "--model-a", "x", "--model-b", "y",
+                                      "--engine", "mcts"] + extra)
+    with pytest.raises(SystemExit) as e:
+        match.main()
+    assert e.value.code == 2
+
+
+def _fake_run(monkeypatch, tmp_path, argv, mps):
+    """main with stub workers: -> (init args, summary, header line)."""
+    got = []
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: mps)
+    monkeypatch.setattr(match, "_init_worker", lambda *a: got.append(a))
+    row = lambda j: (j[0], j[1], "1/2-1/2", 8, "THREEFOLD_REPETITION", [])  # noqa: E731
+    monkeypatch.setattr(match, "_play_job", row)
+    monkeypatch.setattr(match, "_play_lockstep_chunk",
+                        lambda task: ([row(j) for j in task[0]], Counter({len(task[0]): 1})))
+    summ = tmp_path / "s.json"
+    monkeypatch.setattr(sys, "argv", ["match.py", "--model-a", "x", "--model-b", "y",
+                                      "--games", "2", "--summary-json", str(summ)] + argv)
+    match.main()
+    return got, json.loads(summ.read_text())
+
+
+def test_auto_main_records_resolved_and_cli_args(monkeypatch, tmp_path, capsys):
+    got, s = _fake_run(monkeypatch, tmp_path, AUTO, mps=True)
+    assert len(got) == 1 and got[0][2] == "mps" and got[0][13] == match.AUTO_MPS_FREEZE
+    assert {k: s["args"][k] for k in ("lockstep", "device", "lockstep_games", "mps_freeze")} == \
+        {"lockstep": "on", "device": "mps", "lockstep_games": 64,
+         "mps_freeze": match.AUTO_MPS_FREEZE}
+    assert {k: s["args_cli"][k] for k in ("lockstep", "device", "lockstep_games", "mps_freeze")} == \
+        {"lockstep": "auto", "device": "auto", "lockstep_games": None, "mps_freeze": None}
+    assert s["batch_hist"] == {"2": 1}  # the stub: one forward per chunk
+    head = capsys.readouterr().out.splitlines()[2]
+    assert head == (f"2 games | device=mps (auto) | mps_freeze={match.AUTO_MPS_FREEZE} | "
+                    "workers=1 | lockstep=on (auto) | lockstep_games=64 | "
+                    "repetition_draws=on | tree_reuse=on")
+
+
+def test_default_main_args_are_todays(monkeypatch, tmp_path, capsys):
+    got, s = _fake_run(monkeypatch, tmp_path, ["--engine", "mcts"], mps=True)
+    assert got[0][2] == "cpu" and got[0][12] is True and got[0][13] == "off"
+    assert s["args"] == {**s["args_cli"], "lockstep_games": 16, "mps_freeze": "off"}
+    assert s["args"]["lockstep"] == "off" and s["args"]["device"] == "cpu"
+    head = capsys.readouterr().out.splitlines()[2]
+    assert head == ("2 games | device=cpu | cpu_freeze=on | workers=1 | "
+                    "repetition_draws=on | tree_reuse=on")
+
+
+G3 = "runs/default/expert_iter/gen_03/model.pth"
+G0 = "runs/default/expert_iter/gen_00/model.pth"
+
+
+@pytest.mark.skipif(not (os.path.exists(G3) and os.path.exists(G0)), reason="needs gen_03, gen_00")
+@pytest.mark.parametrize("extra", [["--value-model-a", G0], ["--prior-boost-a", "0.1"],
+                                   ["--engine", "policy"], ["--engine", "value"],
+                                   ["--temperature", "0.5"]],
+                         ids=["value-model-a", "prior-boost-a", "policy", "value", "temperature"])
+def test_auto_keeps_todays_results(monkeypatch, tmp_path, extra):
+    """Real 4-game gen_03 vs gen_00 runs: every configuration today's callers
+    use resolves to sequential frozen CPU under auto, with MPS present or not,
+    and writes the results.json of today's defaults byte for byte."""
+    n = torch.get_num_threads()
+    runs = {}
+    try:
+        for name, flags in (("today", ["--lockstep", "off", "--device", "cpu"]),
+                            ("auto", ["--lockstep", "auto", "--device", "auto"])):
+            out, summ = tmp_path / f"{name}.json", tmp_path / f"{name}.summary.json"
+            monkeypatch.setattr(sys, "argv", [
+                "match.py", "--model-a", G3, "--model-b", G0, "--engine", "mcts",
+                "--games", "4", "--sims", "10", *extra, *flags,
+                "--results-json", str(out), "--summary-json", str(summ)])
+            torch.manual_seed(0)  # --temperature draws from the global RNG
+            match.main()
+            runs[name] = out.read_bytes(), json.loads(summ.read_text())["args"]
+    finally:
+        torch.set_num_threads(n)
+    paths = ("results_json", "summary_json")
+    assert runs["auto"][0] == runs["today"][0]
+    assert {k: v for k, v in runs["auto"][1].items() if k not in paths} == \
+        {k: v for k, v in runs["today"][1].items() if k not in paths}
+    assert len(json.loads(runs["auto"][0])) == 4
