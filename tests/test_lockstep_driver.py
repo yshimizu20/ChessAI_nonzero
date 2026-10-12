@@ -209,3 +209,164 @@ def test_default_evaluator_is_looked_up_at_call_time(fake_search, monkeypatch):
     monkeypatch.setattr(lockstep, "policy_value_eval_batch", recording_eval(calls))
     out = lockstep.run_lockstep(starts_of([("A", [(1, 0)])]), (M0,), "cpu", 1.0, 1)
     assert calls == [(M0, ["A0#0"])] and out["A"][0] == "A"
+
+
+# Pipelined halves (halves=2) -------------------------------------------------
+
+class Pipe:
+    """Fake submit / collect for halves=2: a handle is the submitted boards;
+    collect returns ("out", board) per board. Both append to `log` (one
+    timeline with the searches' sends) and check that a submit never finds a
+    call in flight, so every collect has exactly one outstanding call and
+    collect(A) precedes submit(B)."""
+
+    def __init__(self, log, fail_submit=None, fail_collect=None, exc=RuntimeError):
+        self.log, self.outstanding = log, 0
+        self.fail_submit, self.fail_collect, self.exc = fail_submit, fail_collect, exc
+
+    def submit(self, model, boards, device):
+        assert self.outstanding == 0, "two calls in flight"
+        self.outstanding += 1
+        self.log.append(("submit", list(boards)))
+        if self.fail_submit in boards:
+            raise self.exc("boom")
+        return list(boards)
+
+    def collect(self, handle, prior_temp):
+        assert self.outstanding == 1
+        self.outstanding -= 1
+        self.log.append(("collect", handle))
+        if self.fail_collect in handle:
+            raise self.exc("boom")
+        return [("out", b) for b in handle]
+
+
+def run_halves(spec, sends, batch_games, models=(M0,), **kw):
+    """run_lockstep(halves=2) with Pipe; games, searches and the pipe all log
+    to `sends` (the fake_search list). -> (results, hist, pipe)."""
+    pipe = Pipe(sends, **kw)
+    hist = Counter()
+    out = lockstep.run_lockstep(starts_of(spec, sends), models, "cpu", 1.0, batch_games, hist,
+                                halves=2, submit=pipe.submit, collect=pipe.collect)
+    return out, hist, pipe
+
+
+def test_halves_fill_rule_and_loop_order(fake_search):
+    """7 games, batch 4. Initial fill alternates (A C | B D); each refill
+    joins the half just advanced (the fewer games); half 0's searches move
+    while half 1's call is in flight and vice versa; a half with no game
+    skips its submit and collect."""
+    spec = [("A", [(1, 0)]), ("B", [(3, 0)]), ("C", [(2, 0)]), ("D", [(1, 0)]),
+            ("E", [(2, 0)]), ("F", [(1, 0)]), ("G", [(1, 0)])]
+    out, hist, pipe = run_halves(spec, fake_search, batch_games=4)
+
+    def sent(*reqs):
+        return [(r, ("out", r)) for r in reqs]
+
+    assert fake_search == [
+        ("made", "A"), ("made", "B"), ("made", "C"), ("made", "D"),
+        ("submit", ["A0#0", "C0#0"]),                        # half 0
+        ("collect", ["A0#0", "C0#0"]),                       # warm-up: nothing to advance
+        ("submit", ["B0#0", "D0#0"]),                        # half 1
+        *sent("A0#0"), ("moved", "A", 0), *sent("C0#0"),     # advance half 0
+        ("made", "E"),                                       # refill joins half 0
+        ("collect", ["B0#0", "D0#0"]),
+        ("submit", ["C0#1", "E0#0"]),
+        *sent("B0#0", "D0#0"), ("moved", "D", 0),            # advance half 1
+        ("made", "F"),                                       # refill joins half 1
+        ("collect", ["C0#1", "E0#0"]),
+        ("submit", ["B0#1", "F0#0"]),
+        *sent("C0#1"), ("moved", "C", 0), *sent("E0#0"),
+        ("made", "G"),                                       # the last game, half 0
+        ("collect", ["B0#1", "F0#0"]),
+        ("submit", ["E0#1", "G0#0"]),
+        *sent("B0#1", "F0#0"), ("moved", "F", 0),
+        ("collect", ["E0#1", "G0#0"]),
+        ("submit", ["B0#2"]),
+        *sent("E0#1"), ("moved", "E", 0), *sent("G0#0"), ("moved", "G", 0),
+        ("collect", ["B0#2"]),                               # half 0 empty: no submit
+        *sent("B0#2"), ("moved", "B", 0),                    # half 0 skips its collect
+    ]
+    assert pipe.outstanding == 0
+    assert hist == Counter({2: 5, 1: 1})
+    assert out["B"] == ("B", [("root", "B0", tuple(("out", f"B0#{j}") for j in range(3)))])
+    assert set(out) == set("ABCDEFG")
+
+
+def test_halves_odd_batch_ties_to_half_zero(fake_search):
+    """batch 3: the tie at one game each goes to half 0 (ceil / floor)."""
+    spec = [(n, [(1, 0)]) for n in "ABC"]
+    _, hist, _ = run_halves(spec, fake_search, batch_games=3)
+    submits = [e[1] for e in fake_search if e[0] == "submit"]
+    assert submits == [["A0#0", "C0#0"], ["B0#0"]] and hist == Counter({2: 1, 1: 1})
+
+
+def test_halves_batch_one_uses_half_zero_only(fake_search):
+    spec = [("A", [(2, 0)]), ("B", [(1, 0)])]
+    out, hist, _ = run_halves(spec, fake_search, batch_games=1)
+    submits = [e[1] for e in fake_search if e[0] == "submit"]
+    assert submits == [["A0#0"], ["A0#1"], ["B0#0"]] and set(out) == {"A", "B"}
+
+
+def test_halves_games_and_searches_that_end_without_a_request(fake_search):
+    spec = [("E0", []), ("A", [(0, 0), (1, 0)]), ("E1", []), ("B", [(1, 0)])]
+    out, hist, _ = run_halves(spec, fake_search, batch_games=2)
+    submits = [e[1] for e in fake_search if e[0] == "submit"]
+    assert submits == [["A1#0"], ["B0#0"]] and set(out) == {"E0", "E1", "A", "B"}
+    assert out["A"][1][0] == ("root", "A0", ())
+    out, hist, _ = run_halves([(f"E{i}", []) for i in range(9)], [], batch_games=2)
+    assert len(out) == 9 and hist == Counter()
+
+
+def test_halves_refuse_two_models_and_bad_values(fake_search):
+    with pytest.raises(ValueError, match="exactly one model"):
+        run_halves([("A", [(1, 0)])], fake_search, batch_games=2, models=(M0, M1))
+    for halves in (0, 3):
+        with pytest.raises(ValueError, match="halves must be 1 or 2"):
+            lockstep.run_lockstep(starts_of([("A", [(1, 0)])]), (M0,), "cpu", 1.0, 2,
+                                  halves=halves)
+    with pytest.raises(ValueError, match="model_idx"):  # the shared park check
+        run_halves([("A", [(1, 1)])], fake_search, batch_games=2)
+
+
+@pytest.mark.parametrize("exc", [RuntimeError, StopIteration])
+def test_halves_submit_exception_leaves_the_other_half_unadvanced(fake_search, exc):
+    """Half 1's first submit raises after half 0's call was collected but
+    before any of half 0's searches received its output; the error
+    propagates (StopIteration too)."""
+    spec = [(n, [(1, 0)]) for n in "ABCD"]
+    with pytest.raises(exc):
+        run_halves(spec, fake_search, batch_games=4, fail_submit="B0#0", exc=exc)
+    assert ("collect", ["A0#0", "C0#0"]) in fake_search
+    assert not any(isinstance(e[1], tuple) or e[0] == "moved" for e in fake_search)
+
+
+@pytest.mark.parametrize("exc", [RuntimeError, StopIteration])
+def test_halves_collect_exception_leaves_its_half_unadvanced(fake_search, exc):
+    """Half 1's collect raises: none of its searches moved; half 0 had
+    completed its step (advanced) and is not submitted again."""
+    spec = [(n, [(2, 0)]) for n in "ABCD"]
+    with pytest.raises(exc):
+        run_halves(spec, fake_search, batch_games=4, fail_collect="B0#0", exc=exc)
+    received = [e[0] for e in fake_search if isinstance(e[1], tuple)]
+    assert received == ["A0#0", "C0#0"]
+    assert fake_search[-1] == ("collect", ["B0#0", "D0#0"])
+
+
+def test_halves_output_count_checked_before_any_send(fake_search):
+    def short(handle, prior_temp):
+        return [None] * (len(handle) - 1)
+
+    starts = starts_of([("A", [(1, 0)]), ("B", [(1, 0)]), ("C", [(1, 0)])])
+    with pytest.raises(ValueError, match="1 outputs for 2"):
+        lockstep.run_lockstep(starts, (M0,), "cpu", 1.0, 3, halves=2,
+                              submit=lambda m, boards, d: list(boards), collect=short)
+    assert fake_search == []
+
+
+def test_halves_default_submit_collect_looked_up_at_call_time(fake_search, monkeypatch):
+    pipe = Pipe([])
+    monkeypatch.setattr(lockstep, "submit_policy_value_batch", pipe.submit)
+    monkeypatch.setattr(lockstep, "collect_policy_value_batch", pipe.collect)
+    out = lockstep.run_lockstep(starts_of([("A", [(1, 0)])]), (M0,), "cpu", 1.0, 2, halves=2)
+    assert pipe.log == [("submit", ["A0#0"]), ("collect", ["A0#0"])] and out["A"][0] == "A"

@@ -61,13 +61,30 @@ of a worker's time is per-evaluation work, not the per-call MPS cost, and at
 Peak RSS per worker rose from ~455 MB at --chunk 128 to ~1165 MB at 512;
 a linear estimate from those two points is ~1.85 MB per game of --chunk.
 
+--pipeline {auto,on,off} (default off; on needs --lockstep on): each worker
+splits its --lockstep-games games in two halves (half 0 gets the odd game)
+and overlaps them: while the device runs one half's batched forward
+(inference.submit_policy_value_batch, which does not wait), Python advances
+the other half's searches, then waits for the first half's outputs
+(collect_policy_value_batch); search.lockstep.run_lockstep(halves=2). At most
+one call is in flight at every wait. It pays two net calls per step for
+hiding the wait, so it can only help where the forward runs asynchronously
+(MPS, CUDA); auto = on iff --lockstep on and --device is not cpu. Each
+search is unchanged, so with identical evaluator outputs the parts are
+byte-identical to --pipeline off
+(bench/batched_mcts/gate_pipeline_identity.py); a forward of half the batch
+rounds differently from the full one, though, so a real run's parts are not
+byte-comparable with an off run's. meta.json locks the literal (auto) and
+records the resolved value as pipeline_resolved. Speed is D3 of
+tasks/todo_overnight_speed.md; off is what revisions before this flag ran.
+
 Usage:
     python -m chess_engine.selfplay_gen --model <best.pth> --out-dir <gen_N/selfplay> \\
         --games 3000 [--sims 100] [--c-puct 1.5] [--dirichlet-eps 0.25] \\
         [--dirichlet-alpha 0.3] [--temp-plies 30] [--max-plies 300] \\
         [--chunk 50] [--workers 8] [--seed 0] [--device cpu] [--repetition-draws on] \\
         [--tree-reuse off] [--cpu-freeze on] [--mps-freeze off] [--lockstep off] \\
-        [--lockstep-games 64]
+        [--lockstep-games 64] [--pipeline off]
 
 Output, in --out-dir:
     meta.json            written FIRST (args, model sha256, git HEAD, start time);
@@ -100,7 +117,8 @@ import torch
 
 import play
 from chess_engine import rules
-from chess_engine.inference import policy_value_eval_batch
+from chess_engine.inference import (collect_policy_value_batch, policy_value_eval_batch,
+                                    submit_policy_value_batch)
 from chess_engine.model.model import is_policy_only
 from chess_engine.search.lockstep import run_lockstep
 from chess_engine.search.mcts import root_visit_policy, run_search, subtree
@@ -223,11 +241,13 @@ def play_chunk(model, device, games, seed, cfg):
     return _assemble(games, results)
 
 
-def play_chunk_lockstep(model, device, games, seed, cfg, batch_games, batch_hist=None):
+def play_chunk_lockstep(model, device, games, seed, cfg, batch_games, batch_hist=None,
+                        halves=1):
     """play_chunk with up to `batch_games` games in flight: one batched net
     call per step over every game waiting for an evaluation. -> the same part
     arrays, assembled in `games` order. `batch_hist` (a Counter) counts the
-    batch sizes of the steps.
+    batch sizes of the steps. halves=2: --pipeline on (two halves, one call
+    each per step, overlapped; module docstring).
 
     Each game is a _game_coroutine (model index 0, prior_temp 1.0) played by
     the shared driver, search.lockstep.run_lockstep: a finished game is
@@ -236,7 +256,9 @@ def play_chunk_lockstep(model, device, games, seed, cfg, batch_games, batch_hist
     games = list(games)  # iterated twice: the queue, then assemble
     starts = [(g, partial(_lockstep_game, seed * GAME_SEED_STRIDE + g, cfg)) for g in games]
     results = run_lockstep(starts, (model,), device, 1.0, batch_games, batch_hist,
-                           evaluate=policy_value_eval_batch)
+                           evaluate=policy_value_eval_batch, halves=halves,
+                           submit=submit_policy_value_batch,
+                           collect=collect_policy_value_batch)
     return _assemble(games, results)
 
 
@@ -336,7 +358,8 @@ def _run_job(job):
     with torch.no_grad():
         if cfg.get("lockstep", False):  # absent = off, which is the sequential path
             arrays = play_chunk_lockstep(_W["model"], _W["device"], games, seed, cfg,
-                                         cfg["lockstep_games"], hist)
+                                         cfg["lockstep_games"], hist,
+                                         halves=2 if cfg.get("pipeline", False) else 1)
         else:
             arrays = play_chunk(_W["model"], _W["device"], games, seed, cfg)
         write_part(arrays, path)
@@ -377,9 +400,20 @@ def validate(args):
         return "--sims, --workers and --max-plies must be >= 1"
     if args.lockstep_games < 1:
         return f"--lockstep-games ({args.lockstep_games}) must be >= 1"
+    if args.pipeline == "on" and args.lockstep != "on":
+        return "--pipeline on needs --lockstep on (it splits the lockstep batch in two)"
     if not DEVICE_AVAILABLE[args.device]():
         return f"--device {args.device} is not available on this machine; use --device cpu"
     return None
+
+
+def pipeline_resolved(args):
+    """--pipeline as a bool: on / off as given; auto = on iff --lockstep on
+    and --device is not cpu (the forward runs asynchronously only on a
+    device)."""
+    if args.pipeline == "auto":
+        return args.lockstep == "on" and args.device != "cpu"
+    return args.pipeline == "on"
 
 
 def chunk_warning(args):
@@ -436,6 +470,7 @@ def generate(args):
     else:
         os.makedirs(args.out_dir, exist_ok=True)
         meta = {"args": locked_args(args), "model_sha256": model_sha,
+                "pipeline_resolved": pipeline_resolved(args),  # a function of locked args
                 "git_head": git_head(), "started_utc": _utc_now()}
         save_json(meta, meta_path)
 
@@ -446,6 +481,7 @@ def generate(args):
     cfg["tree_reuse"] = args.tree_reuse == "on"
     cfg["lockstep"] = args.lockstep == "on"
     cfg["lockstep_games"] = args.lockstep_games
+    cfg["pipeline"] = pipeline_resolved(args)
     jobs, skipped = [], []
     for j in range(n_jobs):
         path = part_path(args.out_dir, j)
@@ -464,6 +500,8 @@ def generate(args):
         print(f"job {j:5d}  skipped (part exists)", flush=True)
     freeze = (f" | cpu_freeze {args.cpu_freeze}" if args.device == "cpu" else
               f" | mps_freeze {args.mps_freeze}" if args.device == "mps" else "")
+    if cfg["lockstep"]:
+        freeze += f" | pipeline {'on' if cfg['pipeline'] else 'off'}"
     print(f"{len(jobs)} jobs to run, {len(skipped)} skipped | {args.chunk} games/job | "
           f"sims {args.sims} | workers {args.workers}{freeze}", flush=True)
 
@@ -573,6 +611,13 @@ def parse_args(argv=None):
                    help="with --lockstep on: games in flight per worker (>= 1). "
                         "A meta.json written before this flag existed lacks it, "
                         "so such a run refuses to resume")
+    p.add_argument("--pipeline", default="off", choices=["auto", "on", "off"],
+                   help="with --lockstep on: split each worker's games in two halves "
+                        "and overlap one half's forward with the other half's search "
+                        "(see above). on needs --lockstep on; auto = on iff --lockstep "
+                        "on and --device is not cpu; off (default) = one batch. A "
+                        "meta.json written before this flag existed lacks it, so such "
+                        "a run refuses to resume")
     p.add_argument("--start-fen", default=None,
                    help="testing: start every game from this FEN instead of the initial position")
     return p.parse_args(argv)

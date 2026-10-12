@@ -13,13 +13,20 @@ move: this runs at every MCTS expansion.
 
 Batched evaluation (policy_value_eval_batch, for lockstep self-play): one
 forward for many boards, then the same per-board prior math as
-policy_value_eval (_priors_from_policy). A batched forward is NOT bit-identical
+policy_value_eval (_priors_from_policy). It is also split in two for the
+pipelined lockstep driver: submit_policy_value_batch starts the forward
+without waiting, collect_policy_value_batch waits and does the prior math;
+policy_value_eval_batch is the two back to back (on CPU the same ops, in the
+same order, as before the split; on MPS the outputs reach the host through
+queued copies and an event instead of two blocking .cpu() calls, the same
+bits). A batched forward is NOT bit-identical
 to batch-1 forwards, on CPU or MPS (logits differ by ~1e-4 batched on CPU,
 ~1e-5 on MPS), so results built on it are compared with tolerances, never
 bytes.
 """
 
 import math
+from typing import NamedTuple
 
 import chess
 import torch
@@ -192,6 +199,68 @@ def reshape_priors(priors, delta):
     return out
 
 
+class PendingBatch(NamedTuple):
+    """A batched forward started by submit_policy_value_batch and not yet
+    collected: the boards (for the per-board prior math), the net's two
+    outputs and `done`, the MPS event that marks them on the host (None on
+    other devices: the outputs stay on the device until _host_outputs)."""
+    boards: list
+    policy: torch.Tensor  # (B, 73, 8, 8)
+    value: torch.Tensor   # (B, 1)
+    done: object = None   # torch.mps.Event, MPS only
+
+
+def submit_policy_value_batch(model, boards, device):
+    """Start one forward for all `boards` -> a PendingBatch. Encodes, copies
+    the batch to `device` and calls the net, but never waits for the result.
+    A policy-only model raises here.
+
+    On MPS it also queues both outputs' copies to the host (non_blocking) and
+    records an event, which commits the queued work to the GPU without
+    waiting. Without that, MPS holds the kernels until the next sync, so the
+    GPU would sit idle while the caller works on the CPU; and a blocking
+    .cpu() costs a sync round trip (~0.2-0.5 ms on this Mac) even after the
+    GPU has finished. The copies are exact, so the outputs are the same bits
+    a blocking .cpu() gives.
+
+    The boards are read again by collect_policy_value_batch, so they must
+    not change until then (a waiting search does not touch its board).
+    """
+    boards = list(boards)
+    x = torch.stack([createStateObj(b) for b in boards]).to(device)
+    with torch.no_grad():
+        out = model(x)  # (B,73,8,8), (B,1)
+    if not isinstance(out, tuple):
+        raise ValueError(_NO_VALUE_HEAD)
+    policy, value = out
+    if policy.device.type != "mps":
+        return PendingBatch(boards, policy, value)
+    policy = policy.to("cpu", non_blocking=True)  # host tensors, filled by the GPU
+    value = value.to("cpu", non_blocking=True)
+    done = torch.mps.Event()
+    done.record()
+    return PendingBatch(boards, policy, value, done)
+
+
+def _host_outputs(pending):
+    """(policy (B, 8, 8, 73) on the CPU, [value float per board]) of a
+    PendingBatch. Waits for the forward: on MPS for its event (the copies are
+    queued already), elsewhere through one device->host copy per head (on an
+    in-order stream, also for every call queued before it)."""
+    if pending.done is not None:
+        pending.done.synchronize()
+    return (pending.policy.permute(0, 2, 3, 1).cpu(),
+            pending.value.reshape(-1).cpu().tolist())
+
+
+def collect_policy_value_batch(pending, prior_temp=1.0, prior_reshape=None):
+    """[(priors, value)] per board of a PendingBatch, in its boards' order:
+    wait for the forward, then policy_value_eval's per-board math."""
+    policy, values = _host_outputs(pending)
+    return [(_priors_from_policy(b, policy[i], prior_temp, prior_reshape), values[i])
+            for i, b in enumerate(pending.boards)]
+
+
 def _forward_policy_value_batch(model, boards, device):
     """One forward for all `boards` -> (policy (B, 8, 8, 73) on the CPU,
     [value float per board]). One device->host copy per head.
@@ -199,22 +268,16 @@ def _forward_policy_value_batch(model, boards, device):
     Not bit-identical to B calls of _forward_policy_value: a batched forward
     rounds differently (module docstring). A policy-only model raises.
     """
-    x = torch.stack([createStateObj(b) for b in boards]).to(device)
-    with torch.no_grad():
-        out = model(x)  # (B,73,8,8), (B,1)
-    if not isinstance(out, tuple):
-        raise ValueError(_NO_VALUE_HEAD)
-    policy, value = out
-    return policy.permute(0, 2, 3, 1).cpu(), value.reshape(-1).cpu().tolist()
+    return _host_outputs(submit_policy_value_batch(model, boards, device))
 
 
 def policy_value_eval_batch(model, boards, device, prior_temp=1.0,
                             prior_reshape=None):
     """[(priors, value)] per board, in `boards` order: one forward for the
-    whole batch, then policy_value_eval's per-board math."""
-    policy, values = _forward_policy_value_batch(model, boards, device)
-    return [(_priors_from_policy(b, policy[i], prior_temp, prior_reshape), values[i])
-            for i, b in enumerate(boards)]
+    whole batch, then policy_value_eval's per-board math. The two halves,
+    submit_policy_value_batch and collect_policy_value_batch, back to back."""
+    return collect_policy_value_batch(submit_policy_value_batch(model, boards, device),
+                                      prior_temp, prior_reshape)
 
 
 def select_policy_move(model, board, device, temperature=0.0, generator=None):

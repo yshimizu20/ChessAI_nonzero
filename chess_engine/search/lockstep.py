@@ -30,33 +30,57 @@ KeyError, or return empty arrays for no games); an evaluator that returns a
 wrong number of outputs raises before any search moves on (it used to be
 truncated by zip); a request without prior_temp is accepted (the arena's
 never carry one), and the caller's kwargs dict is not mutated.
+
+Pipelined halves (halves=2, one model only; plan: tasks/todo_overnight_speed.md
+§4 step 2). The games in flight are split in two halves, each with its own
+`live` dict, and the net call is split in two: submit (encode, copy, launch
+the forward, no wait) and collect (wait for the outputs, prior math). While
+the device runs one half's forward, Python advances the other half:
+
+    fill both halves; submit(A)
+    while either half has a game:
+        advance(B)   # deliver B's collected outputs to B's searches, refill
+        collect(A)   # wait for A's forward
+        submit(B)    # B's new requests
+        swap A, B
+
+At every collect exactly one call is in flight (the device stream runs in
+order, so a collect also waits for every call queued before it; queuing two
+would make the second wait behind the first). Warm-up: the first advance(B)
+has nothing to deliver (B was filled with A, before the first submit), so B's
+first submit follows A's first collect. Drain: a half with no game skips its
+submit, and then its collect; the other half goes on alone, sequentially;
+the loop ends when both halves are empty. A new game joins the half with
+fewer games, ties to half 0, so the initial fill alternates (half 0 gets
+ceil(batch_games / 2) games, half 1 floor) and a later refill always goes to
+the half being advanced (the other half is full while the queue lasts); a
+game never changes half. Per half the rules above hold: a half's outputs are
+counted before any of its searches moves on, and an exception in a submit or
+collect leaves no game of that half half-advanced (the other half may have
+been advanced by then: its step completed). batch_hist counts each half's
+forward. Each search is unchanged, so with per-board outputs (an identity
+stub) the results equal halves=1's; real forwards of half the batch round
+differently.
 """
 
 from collections import deque
 
-from chess_engine.inference import policy_value_eval_batch
+from chess_engine.inference import (collect_policy_value_batch, policy_value_eval_batch,
+                                    submit_policy_value_batch)
 from chess_engine.search.mcts import search_coroutine
 
 
-def run_lockstep(starts, models, device, prior_temp, batch_games, batch_hist=None,
-                 evaluate=None):
-    """Play the games of `starts` with up to `batch_games` in flight. -> {key: result}.
+class _Games:
+    """The game and search bookkeeping both loops share: the queue of games
+    not started yet, the results of finished ones, and the games in flight,
+    held in one `live` dict per half, {key: (game, search, model_idx,
+    request board)}."""
 
-    starts: ordered (key, make_game) pairs, keys distinct; make_game() is
-    called when the game enters the batch (lazy). models: the nets a game's
-    model_idx indexes. batch_hist (a Counter) counts the sizes of the batched
-    forwards, one entry per non-empty group per step. evaluate: the batched
-    evaluator, policy_value_eval_batch's signature (None = that function);
-    callers pass their own module's name for it so the identity gates can
-    patch it there.
-    """
-    if batch_games < 1:
-        raise ValueError("lockstep needs batch_games >= 1")
-    if evaluate is None:
-        evaluate = policy_value_eval_batch
-    queue, results, live = deque(starts), {}, {}
+    def __init__(self, starts, n_models, prior_temp):
+        self.queue, self.results = deque(starts), {}
+        self.n_models, self.prior_temp = n_models, prior_temp
 
-    def park(key, game, root):
+    def park(self, live, key, game, root):
         """Deliver `root` to the game (None = start it), then park its next
         search's first request in `live`, or record the finished game. A
         loop: a search that finishes without a request (every simulation hit
@@ -65,14 +89,14 @@ def run_lockstep(starts, models, device, prior_temp, batch_games, batch_hist=Non
             try:
                 board, kwargs, model_idx = next(game) if root is None else game.send(root)
             except StopIteration as done:
-                results[key] = done.value
+                self.results[key] = done.value
                 return
-            if not 0 <= model_idx < len(models):
-                raise ValueError(f"model_idx {model_idx} out of range for {len(models)} models")
+            if not 0 <= model_idx < self.n_models:
+                raise ValueError(f"model_idx {model_idx} out of range for {self.n_models} models")
             if "prior_temp" in kwargs:
                 kwargs = dict(kwargs)
                 # A statement, not an assert: python -O would strip the pop.
-                if kwargs.pop("prior_temp") != prior_temp:
+                if kwargs.pop("prior_temp") != self.prior_temp:
                     raise ValueError("lockstep batches share one prior_temp")
             search = search_coroutine(board, **kwargs)
             try:
@@ -81,13 +105,78 @@ def run_lockstep(starts, models, device, prior_temp, batch_games, batch_hist=Non
             except StopIteration as done:
                 root = done.value
 
-    def fill():
-        """Top `live` up from the queue (a loop: games may end at once)."""
-        while queue and len(live) < batch_games:
-            key, make_game = queue.popleft()
-            park(key, make_game(), None)
+    def fill(self, lives, batch_games):
+        """Top the `lives` up from the queue to `batch_games` games in all (a
+        loop: games may end at once). A new game joins the dict with the
+        fewest games, ties to the first."""
+        while self.queue:
+            sizes = [len(live) for live in lives]
+            if sum(sizes) >= batch_games:
+                return
+            key, make_game = self.queue.popleft()
+            self.park(lives[sizes.index(min(sizes))], key, make_game(), None)
 
-    fill()
+    def deliver(self, live, keys, outs):
+        """Send each search of `keys` (in `live`) its output, in order; a
+        finished search's game is deleted from `live` and parked again (its
+        next search, if any, re-enters at the end)."""
+        for key, out in zip(keys, outs):
+            game, search, model_idx, _ = live[key]
+            try:
+                live[key] = (game, search, model_idx, search.send(out)[0])
+            except StopIteration as done:
+                del live[key]
+                self.park(live, key, game, done.value)
+
+
+def _checked(outs, keys):
+    """`outs`, after checking there is one per key (before any search moves on)."""
+    if len(outs) != len(keys):
+        raise ValueError(f"evaluator returned {len(outs)} outputs for {len(keys)} positions")
+    return outs
+
+
+def run_lockstep(starts, models, device, prior_temp, batch_games, batch_hist=None,
+                 evaluate=None, halves=1, submit=None, collect=None):
+    """Play the games of `starts` with up to `batch_games` in flight. -> {key: result}.
+
+    starts: ordered (key, make_game) pairs, keys distinct; make_game() is
+    called when the game enters the batch (lazy). models: the nets a game's
+    model_idx indexes. batch_hist (a Counter) counts the sizes of the batched
+    forwards, one entry per non-empty group (halves=2: per half) per step.
+    evaluate: the batched evaluator, policy_value_eval_batch's signature
+    (None = that function); callers pass their own module's name for it so
+    the identity gates can patch it there. halves: 1 = one batched call per
+    model per step (evaluate); 2 = the pipelined halves of the module
+    docstring, one model only, through submit and collect
+    (submit_policy_value_batch's and collect_policy_value_batch's
+    signatures; None = those functions, passed by name as evaluate is).
+    Each loop ignores the other's evaluator arguments.
+    """
+    if batch_games < 1:
+        raise ValueError("lockstep needs batch_games >= 1")
+    if halves not in (1, 2):
+        raise ValueError(f"halves must be 1 or 2, got {halves!r}")
+    if halves == 2 and len(models) != 1:
+        raise ValueError(f"halves=2 needs exactly one model, got {len(models)}")
+    games = _Games(starts, len(models), prior_temp)
+    if halves == 1:
+        if evaluate is None:
+            evaluate = policy_value_eval_batch
+        _run_one(games, models, device, batch_games, batch_hist, evaluate)
+    else:
+        if submit is None:
+            submit = submit_policy_value_batch
+        if collect is None:
+            collect = collect_policy_value_batch
+        _run_halves(games, models[0], device, batch_games, batch_hist, submit, collect)
+    return games.results
+
+
+def _run_one(games, models, device, batch_games, batch_hist, evaluate):
+    """halves=1: every step evaluates each model's group, then delivers."""
+    live = {}
+    games.fill((live,), batch_games)
     while live:
         groups = [[] for _ in models]
         for key, (_, _, model_idx, _) in live.items():
@@ -97,20 +186,42 @@ def run_lockstep(starts, models, device, prior_temp, batch_games, batch_hist=Non
             if keys:
                 if batch_hist is not None:
                     batch_hist[len(keys)] += 1
-                group_outs = evaluate(model, [live[k][3] for k in keys], device, prior_temp)
-                if len(group_outs) != len(keys):  # checked before any search moves on
-                    raise ValueError(f"evaluator returned {len(group_outs)} outputs "
-                                     f"for {len(keys)} positions")
-                outs.append(group_outs)
+                outs.append(_checked(evaluate(model, [live[k][3] for k in keys], device,
+                                              games.prior_temp), keys))
             else:
                 outs.append(())
         for keys, group_outs in zip(groups, outs):
-            for key, out in zip(keys, group_outs):
-                game, search, model_idx, _ = live[key]
-                try:
-                    live[key] = (game, search, model_idx, search.send(out)[0])
-                except StopIteration as done:
-                    del live[key]
-                    park(key, game, done.value)
-        fill()
-    return results
+            games.deliver(live, keys, group_outs)
+        games.fill((live,), batch_games)
+
+
+def _run_halves(games, model, device, batch_games, batch_hist, submit, collect):
+    """halves=2: the pipelined loop of the module docstring."""
+    lives = ({}, {})
+    pending = [None, None]  # per half: (keys, handle) of its call in flight
+
+    def start(h):  # submit half h's requests, if it has any
+        live = lives[h]
+        if live:
+            keys = list(live)
+            if batch_hist is not None:
+                batch_hist[len(keys)] += 1
+            pending[h] = (keys, submit(model, [live[k][3] for k in keys], device))
+
+    def finish(h):  # collect half h's call -> (keys, outputs), or None
+        if pending[h] is None:
+            return None
+        keys, handle = pending[h]
+        pending[h] = None
+        return keys, _checked(collect(handle, games.prior_temp), keys)
+
+    games.fill(lives, batch_games)
+    a, b, ready_b = 0, 1, None  # ready_b: B's collected (keys, outputs)
+    start(a)
+    while lives[0] or lives[1]:
+        if ready_b is not None:
+            games.deliver(lives[b], *ready_b)
+        games.fill(lives, batch_games)
+        ready_a = finish(a)
+        start(b)
+        a, b, ready_b = b, a, ready_a
