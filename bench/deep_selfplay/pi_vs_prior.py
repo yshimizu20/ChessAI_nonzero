@@ -442,7 +442,6 @@ MAIN_COLS = [("differs", "π argmax ≠ prior top-1"), ("kl", "KL(π‖prior)"),
              ("h_prior", "H(prior)")]
 MASS_COLS = [(f"{w}_{b}", f"{'π' if w == 'pi' else w} r{b}") for b, _, _ in BANDS for w in ("pi", "prior")]
 RANK_COLS = [(f"rank_{b}", b) for b, _, _ in RANK_BINS]
-DIFF_COLS = MAIN_COLS + [("pi_1", "π r1"), ("pi_2", "π r2"), ("pi_3-10", "π r3-10"), ("pi_11+", "π r11+")]
 
 
 def table(L, head, rows, cols, k=3, sign=False):
@@ -454,6 +453,12 @@ def table(L, head, rows, cols, k=3, sign=False):
         sg = sign or any(str(x).startswith("Δ") for x in labels)
         L.append("| " + " | ".join([str(x) for x in labels] + [ms(s[c], k, sg) for c, _ in cols]) + " |")
     L.append("")
+
+
+def diff_tables(L, head, rows):
+    """Every STATS difference of `rows`, signed, in three tables."""
+    for cols in (MAIN_COLS, RANK_COLS, MASS_COLS):
+        table(L, head, rows, cols, k=4 if cols is MASS_COLS else 3, sign=True)
 
 
 def expectation_lines(C):
@@ -468,7 +473,12 @@ def expectation_lines(C):
          f"than at {a} sims."]
     if d["mean"] is None:
         return L + ["Observed: not available (no control positions).", ""]
-    dist = f"{d['mean'] / d['se']:+.1f} SE from 0" if d["se"] else "SE not available"
+    if d["se"] is None:
+        dist = "SE not available"
+    elif d["se"] == 0:
+        dist = "SE 0: the distance in SE is undefined"
+    else:
+        dist = f"{d['mean'] / d['se']:+.1f} SE from 0"
     higher = d["mean"] > 0
     L.append(f"Observed: fresh {b} − fresh {a} = {ms(d, 3, True)} ({dist}). **Direction: "
              f"{'higher' if higher else 'NOT higher'}.**")
@@ -511,7 +521,7 @@ def write_md(out, deep):
     L += ["π mass and prior mass by prior rank:", ""]
     table(L, ["window"], [(lab, w["all"]) for lab, w in W.items()], MASS_COLS, k=4)
     L += ["Differences, deep − base (unpaired; different positions):", ""]
-    table(L, ["pair"], [(p, d["all"]) for p, d in out["deep_minus_base"].items()], DIFF_COLS, sign=True)
+    diff_tables(L, ["pair"], [(p, d["all"]) for p, d in out["deep_minus_base"].items()])
 
     L += ["## By ply bucket", ""]
     rows = [(lab, w_lab, f"{w['by_ply'][lab]['n']} ({w['by_ply'][lab]['games']})", w["by_ply"][lab])
@@ -523,7 +533,7 @@ def write_md(out, deep):
     table(L, ["plies", "window"], [r[:2] + r[3:] for r in rows], MASS_COLS, k=4)
     rows = [(lab, p, d["by_ply"][lab]) for lab, _, _ in PLY_BUCKETS for p, d in out["deep_minus_base"].items()]
     L += ["Deep − base by ply bucket (unpaired):", ""]
-    table(L, ["plies", "pair"], rows, DIFF_COLS, sign=True)
+    diff_tables(L, ["plies", "pair"], rows)
 
     if "control" in out:
         C = out["control"]
@@ -565,7 +575,7 @@ def write_md(out, deep):
 # window. Measured 2026-10-12 on the gen_08 window (played by gen_03): differs
 # 0.204 +/- 0.003 on the default 20,000-position sample (Codex review), and
 # 0.185 / 0.172 +/- 0.006 on 4,000 positions with ply >= 10 (seeds 0 / 5);
-# a fresh-root 100-sim re-search of 400 such positions gave 0.212 +/- 0.020.
+# a fresh-root 100-sim re-search of 400 such positions (seed 11) gave 0.212 +/- 0.020.
 # The rows give 0.328 (gen_03/selfplay: gen_03's search) and 0.321
 # (gen_08/selfplay: gen_08's search). So the self-test reproduces that study ON ITS
 # OWN positions and seeds, per position, for both its gen_03 and gen_08
