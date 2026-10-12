@@ -58,6 +58,9 @@
   "bench/batched_mcts/summarize_arena.py"
  ],
  "bench/batched_mcts/overnight_speed_results.ipynb": [
+  "bench/batched_mcts/overnight_speed_lib.py",
+  "bench/batched_mcts/results/mcts_speed/arena_s2rec_B64_20261006.summary.json",
+  "bench/batched_mcts/results/mcts_speed/arena_s2seq_frozen_w8_20261006r.summary.json",
   "bench/batched_mcts/results/overnight_speed/6d_py_PRE_1_20261012.meta.json",
   "bench/batched_mcts/results/overnight_speed/6d_py_PRE_1_20261012.samples.jsonl",
   "bench/batched_mcts/results/overnight_speed/6d_py_PRE_2_20261012.meta.json",
@@ -141,9 +144,9 @@
   "bench/batched_mcts/results/overnight_speed/micro_bundle_pre_20261012.json",
   "bench/batched_mcts/results/overnight_speed/micro_bundle_tip_20261012.json",
   "bench/batched_mcts/results/overnight_speed/micro_mps_20261012.json",
+  "bench/batched_mcts/results/overnight_speed/micro_pipeline_freeze_off.json",
   "bench/batched_mcts/results/overnight_speed/overnight_speed_20261012.log",
   "bench/batched_mcts/results/overnight_speed/vl_report_gen03.json",
-  "bench/batched_mcts/overnight_speed_lib.py",
   "bench/batched_mcts/summarize_6d.py",
   "bench/batched_mcts/summarize_arena.py"
  ]

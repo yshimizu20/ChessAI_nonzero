@@ -18,7 +18,8 @@
 # chart per timing gate, each with the threshold fixed in §5 before the run.
 # The verdict lines come from `decisions_20261012.json`, written by
 # `overnight_speed_lib.decide` at the end of the queue (2026-10-12, 05:42 to
-# 12:11 EDT, 390 min, exit 0, 29 items, one rerun); the check cell below
+# 12:11 EDT, 390 min, exit 0, 30 runs = 29 planned + 1 rerun, all printed
+# from the queue log in the first cell); the check cell below
 # recomputes every gate from the evidence files and asserts it matches.
 #
 # **Outcome in one line:** the bundle ships (D4 PASS, 1.29x self-play
@@ -35,7 +36,10 @@
 # - Self-play cells: positions per second, **higher is better**. Arena arms:
 #   seconds per game, **lower is better**. Micro points: microseconds per
 #   call or per board / node, **lower is better**.
-# - The dashed red line is the pass line of the gate.
+# - The dashed red line is the pass line of the gate. Two exceptions, said
+#   again on the chart: the item 1 micro bars are the mean of 4 repeats (the
+#   dots are the repeats), and D2's dashed line is the observed geometric
+#   mean (its gate is a p-value, not a ratio).
 
 # %%
 import json
@@ -58,6 +62,31 @@ print(f"decisions {DEC['written_utc']}: PRE {MAN['pre']} TIP {MAN['tip']} HEAD {
       f"items {MAN['items']}; F_sp {DEC['F_sp']} F_ar {DEC['F_ar']}; PROD {DEC['prod']}")
 for g in DEC["gates"]:
     print(f"  {g['line']}")
+log = open(f"{RES}/overnight_speed_{TAG}.log").read().splitlines()
+ok_items = [ln.split("ITEM ")[1].split(" OK")[0] for ln in log if " OK" in ln and "ITEM " in ln]
+print(f"queue: {next(ln for ln in log if 'pre-flight passed' in ln)[:21]} -> "
+      f"{next(ln for ln in log if 'DONE:' in ln)}; {len(ok_items)} runs OK, of which "
+      f"{sum(n.rsplit('_', 1)[0].endswith('r') for n in ok_items)} rerun(s); "
+      f"not clean: {[ln.split()[0] for ln in log if 'contamination:' in ln]}")
+ovl = json.load(open(f"{RES}/micro_pipeline_freeze_off.json"))
+print(f"day: item 2 overlap gate (micro_pipeline_freeze_off.json): collect wait ratio {ovl['ratio']:.4f} "
+      f"(gate <= {ovl['max_ratio']}), {ovl['verdict']}")
+vlr = json.load(open(f"{RES}/vl_report_gen03.json"))
+print(f"day: vl_report_gen03.json, {vlr['positions']} positions, sims {vlr['sims']}: " + "; ".join(
+    f"{k} top move agrees {v['top_move_agreement']:.1%}, TVD mean {v['tvd_mean']:.3f}, "
+    f"median {v['tvd_median']:.3f}" for k, v in vlr["vs_k1"].items() if k != "k1"))
+old = {n: json.load(open(f"results/mcts_speed/arena_{n}.summary.json"))["s_per_game"]
+       for n in ("s2seq_frozen_w8_20261006r", "s2rec_B64_20261006")}
+print(f"2026-10-06 reference (results/mcts_speed): sequential frozen CPU {old['s2seq_frozen_w8_20261006r']:.3f} "
+      f"/ lockstep MPS {old['s2rec_B64_20261006']:.3f} s/game = "
+      f"{old['s2seq_frozen_w8_20261006r'] / old['s2rec_B64_20261006']:.3f}x, one run per arm")
+
+
+def forwards(meta):
+    """(number of model forwards, mean boards per forward) from a cell's batch_hist."""
+    h = {int(b): c for b, c in (meta.get("batch_hist") or {}).items()}
+    n = sum(h.values())
+    return n, (sum(b * c for b, c in h.items()) / n if n else float("nan"))
 
 
 def cells(item, arms):
@@ -72,6 +101,7 @@ def cells(item, arms):
                 r["slot"], r["label"] = s, s.replace("_", " ") + suffix
                 r["pos_per_s"] = r["meta"]["positions"] / r["meta"]["wall_seconds"]
                 r["ppg"] = r["meta"]["positions"] / max(r["meta"]["games_kept"], 1)
+                r["forwards"], r["mean_batch"] = forwards(r["meta"])
                 out.append(r)
     return out
 
@@ -120,8 +150,10 @@ def pos_chart(gate, item, arms, base, cand, colors, title, note):
     ax.set_title(head + "\n" + note, fontsize=10)
     plt.tight_layout()
     plt.show()
-    print(f"{gate}: " + "; ".join(f"{r['label']} {r['pos_per_s']:.2f} pos/s, {r['ppg']:.1f} pos/game, "
-                                  f"{'clean' if r['clean'] else L.verdict_text(r['verdict'])}" for r in rows))
+    print(f"{gate}: " + "; ".join(f"{r['label']} {r['pos_per_s']:.2f} pos/s, {r['meta']['positions']} positions, "
+                                  f"{r['ppg']:.1f} pos/game, {r['forwards']} forwards of mean batch "
+                                  f"{r['mean_batch']:.1f}, {'clean' if r['clean'] else L.verdict_text(r['verdict'])}"
+                                  for r in rows))
     print(f"{gate}: {g['line']}")
 
 
@@ -159,11 +191,11 @@ print(f"check passed: {len(DEC['gates'])} gates of decisions_{TAG}.json reproduc
 # PASS).** So no frozen self-play arm ran (D1 SKIPPED) and the arena
 # candidate of D2 used `--mps-freeze on`. The bars are microseconds per
 # forward call, the mean over 8 processes and over the 4 repeats (A B B A);
-# the dots are the repeats. The pass line is eager / 1.1. At B 64 the GPU
-# is the bottleneck of 8 processes (8.4 ms per call against 3.5 ms alone in
-# the day look), and freezing trims only the launch side.
-# Analogy: pre-measured ingredients help only while the kitchen waits on the
-# measuring, not while it waits on the oven.
+# the dots are the repeats. The pass line is eager / 1.1. Freezing saves
+# 3% at B 64 and 11% at B 16; the micro does not separate GPU service,
+# queue delay and launch cost, so where the saving comes from is not
+# measured here ("launch cpu" below is the process CPU time of the whole
+# forward loop, transfers included).
 
 # %%
 micro = json.load(open(f"{RES}/micro_mps_{TAG}.json"))
@@ -215,11 +247,14 @@ pos_chart("D1", "sp", layout, "E0", "F0", SP_COLORS, "D1 frozen MPS net",
 # one half should overlap the GPU forward of the other. **Answer: no, it is
 # slower: 0.929x, FAIL (gate 1.05x).** Pipeline on gives 276 pos/s against
 # 297 off, on the eager net (PROD, since D1 was skipped), same positions per
-# game. The day gate showed the submit/collect split itself overlaps (collect
-# wait 0.5% of a blocking wait), so the loss is in the halves: each half
-# submits a B 32 batch, and at 8 processes per GPU two half-size calls cost
-# more than one full call (the micro above: per-call cost barely moves from
-# B 16 to B 64). `--pipeline` stays `off` by default.
+# game. The day gate showed the submit/collect split itself overlaps
+# (collect wait ratio 0.005, printed in the first cell). What the cells
+# measure: with the halves, the same positions take 590,950 forwards of
+# mean batch 27 instead of 308,123 of mean batch 52 (printed below), i.e.
+# twice the calls at half the batch; the item 1 micro puts a B 16 call at
+# 61% of a B 64 call, so two half calls cost about 1.2x one full call. That
+# is consistent with the 7% loss but is an inference, not a matched B 32
+# micro at 8 processes. `--pipeline` stays `off` by default.
 # Analogy: two half-full trucks on a road that charges per truck.
 
 # %%
@@ -270,10 +305,11 @@ print(f"bundle: C8 full collect {pre['c8']['collect_us_per_board']:.2f} -> {tip[
 # end-to-end self-play rate moves. **Answer: yes, 1.289x, PASS (gate
 # 1.05x).** TIP plays the same 4096 games at 379 pos/s against 294 for PRE,
 # all four runs clean, A B B A order, identical positions per game (the
-# bundle is byte-identical by the day gates). **Decision:** the bundle stays
-# on the branch as the default code path (it has no switch). This is the
-# largest self-play gain since lockstep itself: the CPU side of the lockstep
-# loop (encode, expand, priors) was a third of the step.
+# bundle is byte-identical by the day gates; same forwards and batches,
+# printed below). **Decision:** the bundle stays on the branch as the default
+# code path (it has no switch). The gain is of the size of push/pop
+# (1.306x in `mcts_speed_results`): CPU-side work in the lockstep loop, not
+# the GPU, is where self-play time still goes (D5 below says the same).
 # Analogy: the oven did not change; the prep line did.
 
 # %%
@@ -287,14 +323,17 @@ pos_chart("D4", "py", L.PY_ARMS, "PRE", "TIP", {"PRE": BASE_C, "TIP": CAND_C}, "
 # search (so positions per game is report only here). **Answer: V4 (vl-k 4,
 # vl-frac 1.0) passes at 1.088x; V46 (vl-frac 0.6) fails at 1.038x (gate
 # 1.05x each); D5 PASS.** Both vs the K1 arm at 297 pos/s. The first V46 run
-# was contaminated (Spotlight `mds_stores`, 12% of samples); its rerun is
-# the one used and is drawn beside it. The gain is modest because the
-# lockstep batch is already full (B 64 games per process); virtual loss
-# saves tree walks per forward, not forwards. Collisions: about 7.9k per
-# 324k positions. **Next plan:** the quality side. The day report on 500
-# positions (`vl_report_gen03.json`): V4 top move agrees with K1 on 96.0%,
-# TVD of pi 0.061 mean; V46 99.0% and 0.030. A training A/B decides whether
-# 9% speed is worth that; `--vl-k` stays 1 by default until then.
+# was contaminated (Spotlight `mds_stores`, 12% of samples, printed in the
+# first cell); its rerun is the one used and is drawn beside it. What the
+# cells measure (printed below): V4 does 84,054 forwards of mean batch 199
+# where K1 does 308,123 of mean batch 52, so it groups 3.7x more leaves per
+# forward and makes 3.7x fewer calls, yet gains only 9%: the forward is not
+# where self-play time goes at B 64 (same conclusion as D4). Collisions:
+# 7,923 per cell of about 324k positions. **Next plan:** the quality side.
+# The day report (`vl_report_gen03.json`, 500 positions, printed in the
+# first cell): V4 top move agrees with K1 on 96.0%, TVD of pi 0.061 mean;
+# V46 99.0% and 0.030. A training A/B decides whether 9% speed is worth
+# that; `--vl-k` stays 1 by default until then.
 
 # %%
 VL_COLORS = {"K1": BASE_C, "V4": CAND_C, "V46": ALT_C}
@@ -316,8 +355,10 @@ if rows:
                  f"V4 {n4.get('cand_vl_collisions')}, V46 {n46.get('cand_vl_collisions')}", fontsize=10)
     plt.tight_layout()
     plt.show()
-    print("D5: " + "; ".join(f"{r['label']} {r['pos_per_s']:.2f} pos/s, {r['ppg']:.1f} pos/game, "
-                             f"{'clean' if r['clean'] else 'NOT CLEAN'}" for r in rows))
+    print("D5: " + "; ".join(f"{r['label']} {r['pos_per_s']:.2f} pos/s, {r['meta']['positions']} positions, "
+                             f"{r['ppg']:.1f} pos/game, {r['forwards']} forwards of mean batch {r['mean_batch']:.1f}, "
+                             f"collisions {r['meta'].get('vl_collisions')}, "
+                             f"{'clean' if r['clean'] else L.verdict_text(r['verdict'])}" for r in rows))
 for gate in ("D5_V4", "D5_V46", "D5"):
     print(f"{gate}: {GATE[gate]['line']}")
 
@@ -333,15 +374,18 @@ for gate in ("D5_V4", "D5_V46", "D5"):
 # lockstep 0.635 to 0.644. Part (b) holds: every block's 500 games have the
 # same move lists in both arms (the arena is deterministic at temperature 0,
 # so every block replays the same games; blocks differ only in timing and
-# order). **Decision:** `match.py` keeps `--device cpu` sequential with the
-# frozen net as its default; `--lockstep auto` is not made the default.
-# Why lockstep loses here: the arena's lockstep batch is small (mean 15 of
-# 64 games per step, 40% of steps below 8, printed below), because games end
-# at different plies and the batch empties as they finish; a half-empty GPU
-# call costs about as much as a full one (micro above).
+# order). The 2026-10-06 one-run comparison gave 1.064x the other way
+# (printed in the first cell); with six paired blocks the sign is settled.
+# **Decision:** `match.py` keeps `--device cpu` sequential with the frozen
+# net as its default; `--lockstep auto` is not made the default.
+# What the arena runs measure: the candidate's forwards carry a mean of 15
+# boards for a 64-game lockstep, 40% of them below 8 boards (printed below).
+# A plausible reason is that games end at different plies and the group
+# empties, but that is not measured here.
 # Left: seconds per game per block, both arms. Right: the per-block ratio
-# (CPU / candidate, > 1 = candidate faster) with its geometric mean; the 1.5x
-# line is the user's earlier reference, not a gate.
+# (CPU / candidate, > 1 = candidate faster); the dashed line is the observed
+# geometric mean, not a gate (the gate is p < 0.05); the 1.5x line is the
+# user's earlier reference, not a gate.
 # Analogy: a bus is faster than eight cars only while it is full.
 
 # %%
@@ -407,9 +451,9 @@ if "s_per_game" in n:
            arenas[(k, "cand")]["summary"]["args"].get("lockstep_games")) for k in ks]
     hist = {int(b): c for b, c in arenas[(ks[0], "cand")]["summary"].get("batch_hist", {}).items()}
     steps = sum(hist.values()) or 1
-    print(f"D2 candidate lockstep batch: mean per block {[(k, round(m, 1)) for k, m, _ in mb]} of "
+    print(f"D2 candidate boards per forward: mean per block {[(k, round(m, 1)) for k, m, _ in mb]} for "
           f"--lockstep-games {mb[0][2]}; block {ks[0]}: {sum(c for b, c in hist.items() if b < 8) / steps:.1%} "
-          f"of {steps} steps below 8, {sum(c for b, c in hist.items() if b < 32) / steps:.1%} below 32")
+          f"of {steps} forwards below 8 boards, {sum(c for b, c in hist.items() if b < 32) / steps:.1%} below 32")
 unclean = [f"{k} {arm}: {L.verdict_text(r['verdict'])}" for (k, arm), r in sorted(arenas.items()) if not r["clean"]]
 print(f"D2 arena arms run: {sorted(arenas)}; not clean: {unclean or 'none'}")
 print(f"D2: {g['line']}")
