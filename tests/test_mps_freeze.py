@@ -71,12 +71,23 @@ def _states(n, seed=0):
 
 # 1. freeze_for_device on CPU --------------------------------------------------
 
+def _freeze_for_cpu_3ce862f(model):
+    """freeze_for_cpu's body before freeze_for_device (git show 3ce862f:play.py)."""
+    net = copy.deepcopy(model).to(memory_format=torch.channels_last)
+    net = play._ChannelsLastInput(net).eval()
+    example = createStateObj(chess.Board()).unsqueeze(0)
+    with torch.no_grad():
+        return torch.jit.freeze(torch.jit.trace(net, example))
+
+
 @pytest.mark.parametrize("batch", [1, 5])
-def test_cpu_channels_last_is_freeze_for_cpu(chess_model, batch):
+def test_freeze_for_cpu_is_the_old_freeze_for_cpu(chess_model, batch):
+    frozen = play.freeze_for_cpu(chess_model)
+    assert "memory_format" in frozen.code  # the channels_last input conversion is traced in
     x = _states(batch)
     with torch.no_grad():
-        want = play.freeze_for_cpu(chess_model)(x)
-        got = play.freeze_for_device(chess_model, CPU, channels_last=True)(x)
+        want = _freeze_for_cpu_3ce862f(chess_model)(x)
+        got = frozen(x)
     assert len(got) == len(want) == 2
     assert all(torch.equal(g, w) for g, w in zip(got, want))
 

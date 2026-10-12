@@ -308,9 +308,12 @@ def _resolve(argv, mps=True):
     (AUTO + ["--engine", "policy"], True), (AUTO + ["--engine", "value"], True),
     (AUTO + ["--engine", "topk-value"], True), (AUTO + ["--engine-b", "policy"], True),
     (AUTO + ["--temperature", "0.5"], True), (AUTO + ["--dirichlet-eps", "0.25"], True),
+    (AUTO + ["--temperature", "-1"], True), (AUTO + ["--temperature", "nan"], True),
+    (AUTO + ["--dirichlet-eps", "-0.1"], True), (AUTO + ["--dirichlet-eps", "nan"], True),
     (AUTO, False)],
     ids=["value-a", "value-b", "boost-a", "boost-b", "policy", "value", "topk-value",
-         "policy-b", "temperature", "dirichlet", "no-mps"])
+         "policy-b", "temperature", "dirichlet", "temperature-neg", "temperature-nan",
+         "dirichlet-neg", "dirichlet-nan", "no-mps"])
 def test_auto_unsupported_is_sequential_cpu(argv, mps):
     assert _resolve(argv, mps) == SEQ_CPU
 

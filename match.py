@@ -490,14 +490,17 @@ def resolve_auto(args, engine_a, engine_b, mps_available):
     """--lockstep / --device / --lockstep-games / --mps-freeze as the run
     plays them. -> (lockstep bool, device str, lockstep_games, mps_freeze).
 
-    --lockstep auto picks lockstep when lockstep_refusal finds nothing and
-    the device is (or, under --device auto, resolves to) mps; --device auto
+    --lockstep auto picks lockstep when lockstep_refusal finds nothing,
+    --temperature and --dirichlet-eps are exactly 0, and the device is (or,
+    under --device auto, resolves to) mps; --device auto
     is mps when lockstep is on (explicitly or by auto) and `mps_available`,
     else cpu. A given --lockstep-games / --mps-freeze wins; otherwise they
     are AUTO_LOCKSTEP_GAMES / AUTO_MPS_FREEZE when auto picked lockstep, else
     LOCKSTEP_GAMES / "off". Pure: main passes torch.backends.mps.is_available().
     """
-    supported = lockstep_refusal(args, engine_a, engine_b) is None
+    # exactly 0: a negative or NaN value passes lockstep_refusal's "> 0" test
+    supported = (lockstep_refusal(args, engine_a, engine_b) is None
+                 and args.temperature == 0 and args.dirichlet_eps == 0)
     if args.lockstep == "auto":
         if args.device == "auto":
             lockstep = supported and mps_available
