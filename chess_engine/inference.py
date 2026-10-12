@@ -12,8 +12,9 @@ All legal moves are read with one gather (_legal_values), not one .item() per
 move: this runs at every MCTS expansion.
 
 Batched evaluation (policy_value_eval_batch, for lockstep self-play): one
-forward for many boards, then the same per-board prior math as
-policy_value_eval (_priors_from_policy). It is also split in two for the
+forward for many boards, then policy_value_eval's prior math for all of them
+at once (_priors_batch: one gather, a padded softmax, the same priors as
+_priors_from_policy per board, bit for bit). It is also split in two for the
 pipelined lockstep driver: submit_policy_value_batch starts the forward
 without waiting, collect_policy_value_batch waits and does the prior math;
 policy_value_eval_batch is the two back to back (on CPU the same ops, in the
@@ -254,12 +255,93 @@ def _host_outputs(pending):
             pending.value.reshape(-1).cpu().tolist())
 
 
+# (from_sq, to_sq, promotion) -> plane * 64 + square: where the move's logit
+# sits in one board's policy as the net outputs it, (73, 8, 8) flattened; the
+# entries of _MOVE_ENCODING_TABLE, as _legal_move_indices reads them.
+_MOVE_FLAT_INDEX = {key: plane * 64 + square
+                    for key, (square, plane) in _MOVE_ENCODING_TABLE.items()}
+
+# Row-length buckets of _priors_batch's padded softmax, [1, 4), [4, 8),
+# [8, 16), [16, inf): torch's CPU softmax sums a row shorter than its vector
+# width (4 lanes for float64, 8 for float32 on NEON / AVX2, 16 on AVX-512) one
+# lane after another, and a longer row lane-wise then as a tree, so a row is
+# padded only to a length on the same side of every width.
+_SOFTMAX_BUCKETS = (1, 4, 8, 16, math.inf)
+
+
+def _legal_flat_indices(board):
+    """(moves, flat): the legal moves as _legal_move_indices gives them
+    (board.legal_moves order, Black rotated, unencodable ones skipped) and,
+    per move, its _MOVE_FLAT_INDEX."""
+    rotate = board.turn == chess.BLACK
+    table = _MOVE_FLAT_INDEX
+    moves, flat = [], []
+    for move in board.legal_moves:
+        from_sq, to_sq = move.from_square, move.to_square
+        if rotate:
+            from_sq, to_sq = 63 - from_sq, 63 - to_sq
+        index = table.get((from_sq, to_sq, move.promotion))
+        if index is None:
+            continue
+        moves.append(move)
+        flat.append(index)
+    return moves, flat
+
+
+def _priors_batch(boards, policy, prior_temp, prior_reshape=None):
+    """[_priors_from_policy(board, policy[i], prior_temp, prior_reshape) per
+    board], bit for bit, from one gather and one softmax per row-length bucket
+    instead of one of each per board. policy: (B, 8, 8, 73) on the CPU, as
+    _host_outputs gives it.
+
+    Every board's legal logits (_legal_flat_indices order) are read with one
+    gather from the net's own (73, 8, 8) layout, cast to the default dtype and
+    divided by prior_temp as _priors_from_policy does, then written into rows
+    padded with -inf. -inf never wins a row's max and exp(-inf) adds an exact
+    0.0 to its sum, so a padded row's softmax is the unpadded one's, bit for
+    bit, while both lengths take the same reduction path: rows are padded
+    only within a _SOFTMAX_BUCKETS bucket. reshape_priors then runs per board,
+    as before; a board with no encodable legal move gets {}.
+    """
+    n = len(boards)
+    legal = [_legal_flat_indices(b) for b in boards]
+    counts = [len(moves) for moves, _ in legal]
+    out = [{} for _ in boards]
+    if not any(counts):
+        return out
+    counts_t = torch.tensor(counts)
+    board_of = torch.repeat_interleave(torch.arange(n), counts_t)  # (T,): each logit's board
+    start = torch.cumsum(counts_t, 0) - counts_t
+    col = torch.arange(len(board_of)) - start[board_of]  # its place in its board's row
+    index = torch.tensor([i for _, flat in legal for i in flat], dtype=torch.long)
+    net_layout = policy.permute(0, 3, 1, 2).reshape(n, -1)  # (B, 73 * 64), a view if contiguous
+    logits = net_layout[board_of, index]
+    scores = logits.to(torch.get_default_dtype()) / prior_temp
+    padded = torch.full((n, max(counts)), -math.inf, dtype=scores.dtype)
+    padded[board_of, col] = scores
+    probs = torch.empty_like(padded)  # rows and columns outside a board's moves stay unread
+    for lo, hi in zip(_SOFTMAX_BUCKETS, _SOFTMAX_BUCKETS[1:]):
+        rows = [i for i, c in enumerate(counts) if lo <= c < hi]
+        if len(rows) == n:  # one bucket holds every board: no copy
+            probs = F.softmax(padded, dim=1)
+        elif rows:
+            width = max(counts[i] for i in rows)
+            probs[rows, :width] = F.softmax(padded[rows, :width], dim=1)
+    values = probs[board_of, col].tolist()
+    a = 0
+    for i, (moves, _) in enumerate(legal):
+        if moves:
+            out[i] = reshape_priors(dict(zip(moves, values[a:a + len(moves)])), prior_reshape)
+            a += len(moves)
+    return out
+
+
 def collect_policy_value_batch(pending, prior_temp=1.0, prior_reshape=None):
     """[(priors, value)] per board of a PendingBatch, in its boards' order:
-    wait for the forward, then policy_value_eval's per-board math."""
+    wait for the forward, then policy_value_eval's prior math for all boards
+    at once (_priors_batch: the same priors, bit for bit)."""
     policy, values = _host_outputs(pending)
-    return [(_priors_from_policy(b, policy[i], prior_temp, prior_reshape), values[i])
-            for i, b in enumerate(pending.boards)]
+    return list(zip(_priors_batch(pending.boards, policy, prior_temp, prior_reshape), values))
 
 
 def _forward_policy_value_batch(model, boards, device):
