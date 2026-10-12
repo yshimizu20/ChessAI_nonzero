@@ -27,10 +27,13 @@ Run names (the queue writes them; decide reads them):
   micro           micro_mps_<tag>.json, micro_bundle_pre_<tag>.json, micro_bundle_tip_<tag>.json
 
 Definitions, stated once:
-- clean: summarize_6d.sample_verdict says neither contaminated (a foreign
-  process > 100 %CPU in > 10% of samples or in 12 consecutive samples; a
-  CPU-only arena arm also with GPU > 20%) nor unmonitored. Unmonitored is not
-  clean (as summarize_6d / summarize_arena treat it).
+- clean: arm_verdict says neither contaminated nor unmonitored. Contaminated:
+  a foreign process > 100 %CPU in > 10% of samples or in 12 consecutive
+  samples (summarize_6d.sample_verdict, unchanged); a CPU-only arena arm also
+  when GPU > 20% in >= 3 consecutive samples after its first 60 s (the
+  reading lingers after an MPS run: 31-46% at a CPU arm's start in the dry
+  run; summarize_6d's own rule, any sample > 20%, is not used here).
+  Unmonitored is not clean (as summarize_6d / summarize_arena treat it).
 - a run slot resolves to its first run if clean, else to its rerun if one
   exists (clean or not), else to the unclean first run (-> INCONCLUSIVE).
 - arm pos/s = sum positions / sum wall_seconds over the arm's resolved runs;
@@ -57,7 +60,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from summarize_6d import sample_verdict  # noqa: E402
+from summarize_6d import GPU_IDLE_MAX, INTERVAL_S, sample_verdict  # noqa: E402
 import summarize_arena  # noqa: E402
 
 MIN_FREEZE_SPEEDUP = 1.10   # G2 item 1: best variant per call vs eager
@@ -70,6 +73,8 @@ MIN_SAME_SHARE = 0.95       # D2 (b): share of games with the CPU run's move lis
 MIN_BUNDLE_RATIO = 1.3      # bundle G2: each item >= 1.3x cheaper per call
 MIN_SELECT_RATIO = 1.0      # bundle G2: C7b's select not slower
 AR_BLOCKS, AR_SPARES = 6, 2
+GPU_SETTLE_S = 60           # a CPU arm's GPU rule skips its first 60 s (12 samples at 5 s)
+GPU_HOT_RUN = 3             # ... then needs GPU > 20% in >= 3 consecutive samples
 FREEZE_VARIANTS = ("on", "on_cl")  # micro_mps "eager" is --mps-freeze off
 
 SP_LAYOUTS = {
@@ -98,6 +103,24 @@ def check_freeze_g2(micro, batch, procs=FREEZE_PROCS, min_speedup=MIN_FREEZE_SPE
     print(f"freeze G2 B {batch} x {procs}: {best} {speed[best]:.3f}x >= {min_speedup}x "
           f"(eager {eager:.1f} us/call; {nums})")
     return best, speed
+
+
+def arm_verdict(samples, wall, cpu_only):
+    """summarize_6d.sample_verdict with the CPU-only GPU rule replaced (see
+    "clean" above); the foreign-CPU rule, coverage and unmonitored as there."""
+    v = sample_verdict(samples, wall, False)
+    if not cpu_only:
+        return v
+    skip = int(GPU_SETTLE_S / INTERVAL_S)
+    run, longest = [], []
+    for s in samples[skip:]:
+        run = run + [(s["utc"], s["gpu_util_pct"])] if (s["gpu_util_pct"] or 0) > GPU_IDLE_MAX else []
+        longest = run if len(run) > len(longest) else longest
+    hot = longest if len(longest) >= GPU_HOT_RUN else []
+    return dict(v, gpu_gt20_cpu_run=hot, gpu_hot_max_run=len(longest),
+                gpu_gt20_settle=[(s["utc"], s["gpu_util_pct"]) for s in samples[:skip]
+                                 if (s["gpu_util_pct"] or 0) > GPU_IDLE_MAX],
+                contaminated=bool(v["contaminated"] or hot))
 
 
 def check_clean(runs):
@@ -299,7 +322,7 @@ def load_cell(res, name):
     meta = json.load(open(meta_p))
     samples = ([json.loads(x) for x in open(samples_p) if x.strip()]
                if os.path.exists(samples_p) else [])
-    v = sample_verdict(samples, meta["wall_seconds"], False)  # every queue cell runs on MPS
+    v = arm_verdict(samples, meta["wall_seconds"], False)  # every queue cell runs on MPS
     return {"name": name, "meta": meta, "verdict": v,
             "clean": not (v["contaminated"] or v["unmonitored"]),
             "files": [os.path.basename(meta_p), os.path.basename(samples_p)]}
@@ -317,9 +340,9 @@ def load_arena(res, name):
     if not os.path.exists(os.path.join(res, f"arena_{name}.summary.json")):
         return None
     row = summarize_arena.row(res, name)
-    v = row["verdict"]
+    summary, samples, _ = summarize_arena.load(res, name)
+    v = row["verdict"] = arm_verdict(samples, summary["seconds"], summary["args"]["device"] == "cpu")
     results = json.load(open(os.path.join(res, f"arena_{name}.results.json")))
-    summary = json.load(open(os.path.join(res, f"arena_{name}.summary.json")))
     return {"name": name, "row": row, "summary": summary, "results": results, "verdict": v,
             "clean": not (v["contaminated"] or v["unmonitored"]),
             "files": [f"arena_{name}.{x}" for x in ("summary.json", "results.json",
@@ -663,6 +686,22 @@ def self_test():
         check_clean([("a", _verdict()), ("b", _verdict())])
         _raises(check_clean, [("a", _verdict()), ("b", _verdict(contaminated=True))])
         _raises(check_clean, [("a", _verdict(unmonitored=True))])
+        # CPU arm GPU rule: skip the first 60 s (12 samples), then >= 3 in a row > 20%
+        def samples(gpu_at, n=40, gpu=40, foreign_at=()):
+            return [{"utc": str(i), "load_avg": [1, 1, 1], "sampler_pid": 1, "run": [],
+                     "gpu_util_pct": gpu if i + 1 in gpu_at else 0,
+                     "top": [{"pid": 9, "cpu_pct": 400.0, "comm": "x", "in_run": False}]
+                     if i + 1 in foreign_at else []} for i in range(n)]
+        wall = 40 * INTERVAL_S
+        assert not arm_verdict(samples(range(1, 11)), wall, True)["contaminated"]  # 1-10 only
+        assert arm_verdict(samples(range(20, 23)), wall, True)["contaminated"]     # 20-22
+        assert arm_verdict(samples(range(13, 16)), wall, True)["contaminated"]     # first 3 counted
+        assert not arm_verdict(samples(range(12, 15)), wall, True)["contaminated"]  # 12 in the skip
+        assert not arm_verdict(samples((20, 21, 23, 24)), wall, True)["contaminated"]  # 2 + 2
+        assert not arm_verdict(samples(range(1, 41)), wall, False)["contaminated"]  # MPS arm
+        assert sample_verdict(samples(range(1, 11)), wall, True)["contaminated"]  # the old rule
+        assert arm_verdict(samples((), foreign_at=range(1, 13)), wall, True)["contaminated"]
+        assert not arm_verdict(samples((), foreign_at=range(1, 5)), wall, True)["contaminated"]
         m = {"args": {"games": 64}, "games_kept": 60, "capped": 4, "jobs_skipped": 0,
              "finished_utc": "x", "positions": 9000, "wall_seconds": 100.0}
         check_cell_finished("m", m)
@@ -746,7 +785,7 @@ def self_test():
             "D5_V4": "INCOMPLETE", "D5_V46": "INCOMPLETE", "D5": "INCOMPLETE",
             "D4": "SKIPPED", "D2": "PASS"}
     assert got == want, {k: (got.get(k), v) for k, v in want.items() if got.get(k) != v}
-    print("overnight_speed_lib self-test: freeze G2 (1.10x edge, tie, x 8), clean, finished, "
+    print("overnight_speed_lib self-test: freeze G2 (1.10x edge, tie, x 8), clean (CPU arm GPU rule: first 60 s skipped, 3 in a row; foreign-CPU rule as before), finished, "
           "positions per game (5% edge), pos/s ratio (1.05 edge), sign-flip (6 in favour p = "
           "1/64, mixed p > 0.05, all against p = 1), same moves (95% edge, by game index), "
           "bundle G2 (1.3x edge, select not slower, absent), flags, PROD rule, arena orders "

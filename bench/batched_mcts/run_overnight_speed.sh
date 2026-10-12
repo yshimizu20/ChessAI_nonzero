@@ -40,7 +40,7 @@
 # Env: PRE, TIP (required; PRE = the commit before the bundle, TIP = C8); TAG (default today,
 #   YYYYmmdd); OUT (default ~/Desktop/overnight_speed_$TAG.noindex; must not exist); RES (default
 #   bench/batched_mcts/results/overnight_speed); ITEMS; NO_PIPELINE (0; 1 = item 2 out); AR_SEED
-#   (0: the arena order draw); a CPU arena arm waits max(COOL_S, 30 s); dry runs only: STUB=1 (cells --games 64 --chunk 8, 16-game arenas,
+#   (0: the arena order draw); a CPU arena arm right after an MPS run waits max(COOL_S, 90 s); dry runs only: STUB=1 (cells --games 64 --chunk 8, 16-game arenas,
 #   micro_mps --seconds 1 --repeats 1, micro_bundle --quick), COOL_S (120), DRY=1 (dirty tree,
 #   HEAD != origin, no fetch, battery, Jupyter, vl without --vl-k: warnings; leftovers neither
 #   checked nor killed, since other sessions may run).
@@ -78,11 +78,11 @@ CELL="$CELL --seed 11 --device mps --lockstep on --lockstep-games 64 --workers 8
 ARENA="--model-a $MODEL_A --model-b $MODEL_B --engine mcts --games $GAMES --seed 0"
 CPU_ARM="--device cpu --workers 8 --lockstep off --cpu-freeze on"
 WD_MICRO=30; WD_CELL=70; WD_ARENA=60  # hang watchdogs, minutes
-# A CPU-only arm is contaminated by any sample with GPU > 20%. Dry runs 2026-10-12 (other sessions
-# on MPS): at COOL_S=5, 4 of 5 CPU arms after an MPS arm read 31-46% at their start, and 1 of 3
-# after a CPU arm; with a 30-s gap, 3 of 5 and 1 of 3. So other sessions' MPS jobs explain at
-# least part of it. A CPU arm waits >= CPU_GAP_S anyway (no cost at COOL_S 120).
-CPU_GAP_S=30; MIN_GAP_S=0
+# The GPU reading lingers after an MPS run (dry runs 2026-10-12: 31-46% at a CPU arm's start;
+# other sessions' MPS jobs added to it). The lib's CPU-arm GPU rule skips a run's first 60 s and
+# needs 3 hot samples in a row (overnight_speed_lib.arm_verdict); on top, a CPU arena arm right
+# after an MPS run (RUN_MPS / PREV_MPS) waits max(COOL_S, CPU_AFTER_MPS_S).
+CPU_AFTER_MPS_S=90; MIN_GAP_S=0; RUN_MPS=0; PREV_MPS=0
 VL_SLOTS="K1_1 V4_1 V46_1 V46_2 V4_2 K1_2"; PY_SLOTS="PRE_1 TIP_1 TIP_2 PRE_2"  # = lib slots(VL_ARMS / PY_ARMS)
 if [ "$DRY" = 1 ]; then PG_RE='(?!)'; else PG_RE=$LEFT_RE; fi  # pgroup's post-run check: DRY never matches
 T0=$(date +%s)
@@ -224,7 +224,7 @@ run_one() {  # run_one <name> <watchdog min> -- <cmd ...>: 0 ran and exited 0; 1
   status "$r_name START (watchdog $r_wd min)"
   RUNNING=1
   $PY "$T/pgroup.py" run --deadline $(( $(date +%s) + r_wd * 60 )) --grace 60 --pattern "$PG_RE" -- "$@" & IPID=$!
-  wait "$IPID"; r_rc=$?; IPID=; RUNNING=0
+  wait "$IPID"; r_rc=$?; IPID=; RUNNING=0; PREV_MPS=$RUN_MPS
   check_source || { failed "$r_name" "the checkout changed while it ran"; exit 1; }
   case $r_rc in
     0) return 0 ;;
@@ -236,7 +236,7 @@ in_snap() { echo 'cd "$1" && shift && PYTHONPATH=. exec "$@"'; }  # sh -c "$(in_
 cell() {  # cell <item> <slot> <snapshot> <rerun 0|1> <arm flags ...>
   c_item=$1; c_slot=$2; c_snap=$3; c_r=; [ "$4" = 1 ] && c_r=r; shift 4
   c_name=${c_item}_${c_slot}${c_r}_$TAG
-  run_one "$c_name" $WD_CELL -- sh "$T/run_6d.sh" "$c_snap" "$MODEL_A" "$OUT/$c_name" "$RES" "$c_name" $CELL "$@" || return 1
+  RUN_MPS=1; run_one "$c_name" $WD_CELL -- sh "$T/run_6d.sh" "$c_snap" "$MODEL_A" "$OUT/$c_name" "$RES" "$c_name" $CELL "$@" || return 1
   $LIB validate-cell "$RES" "$c_name" "$(cat "$c_snap/.source_rev")" "$MODEL_A_SHA" -- $CELL "$@" \
     || { failed "$c_name" "evidence check"; return 1; }
   $PY "$T/summarize_6d.py" "$RES" "$c_name" || log "summarize_6d failed (informational)"  # header + one row
@@ -273,6 +273,7 @@ pre_snap() { echo "$PRE_SNAP"; }
 py_snap() { case $1 in PRE) echo "$PRE_SNAP" ;; TIP) echo "$TIP_SNAP" ;; esac; }
 micro() {  # micro <name> <kind> <snapshot> <tool args ...>: one micro tool in a snapshot + validation
   m_name=$1; m_kind=$2; m_snap=$3; shift 3
+  RUN_MPS=0; [ "$m_kind" = micro_mps ] && RUN_MPS=1
   run_one "$m_name" $WD_MICRO -- sh -c "$(in_snap)" sh "$m_snap" $PY "$@" || return 1
   $LIB validate-micro "$RES/$m_name.json" "$m_kind" "$(cat "$m_snap/.source_rev")" "$MODEL_A_SHA" \
     || { failed "$m_name" "evidence check"; return 1; }
@@ -280,7 +281,8 @@ micro() {  # micro <name> <kind> <snapshot> <tool args ...>: one micro tool in a
 }
 arena_arm() {  # arena_arm <block> <cpu|cand>
   a_name=ar_b$1_$2_$TAG
-  MIN_GAP_S=0; if [ "$2" = cpu ]; then a_flags=$CPU_ARM; MIN_GAP_S=$CPU_GAP_S
+  MIN_GAP_S=0; RUN_MPS=1
+  if [ "$2" = cpu ]; then a_flags=$CPU_ARM; RUN_MPS=0; [ "$PREV_MPS" = 1 ] && MIN_GAP_S=$CPU_AFTER_MPS_S
   else a_flags="--device mps --workers 8 --lockstep on --lockstep-games 64 --mps-freeze $CAND_FREEZE"; fi
   run_one "$a_name" $WD_ARENA -- sh "$T/run_arena.sh" "$PRE_SNAP" "$RES" "$a_name" $ARENA $a_flags
   a_rc=$?; MIN_GAP_S=0; [ $a_rc = 0 ] || return 1
