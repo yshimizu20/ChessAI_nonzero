@@ -64,9 +64,10 @@ for g in DEC["gates"]:
     print(f"  {g['line']}")
 log = open(f"{RES}/overnight_speed_{TAG}.log").read().splitlines()
 ok_items = [ln.split("ITEM ")[1].split(" OK")[0] for ln in log if " OK" in ln and "ITEM " in ln]
+n_rerun = sum(n.rsplit("_", 1)[0].endswith("r") for n in ok_items)
 print(f"queue: {next(ln for ln in log if 'pre-flight passed' in ln)[:21]} -> "
-      f"{next(ln for ln in log if 'DONE:' in ln)}; {len(ok_items)} runs OK, of which "
-      f"{sum(n.rsplit('_', 1)[0].endswith('r') for n in ok_items)} rerun(s); "
+      f"{next(ln for ln in log if 'DONE:' in ln)}; {len(ok_items)} runs OK = "
+      f"{len(ok_items) - n_rerun} planned + {n_rerun} rerun(s); "
       f"not clean: {[ln.split()[0] for ln in log if 'contamination:' in ln]}")
 ovl = json.load(open(f"{RES}/micro_pipeline_freeze_off.json"))
 print(f"day: item 2 overlap gate (micro_pipeline_freeze_off.json): collect wait ratio {ovl['ratio']:.4f} "
@@ -222,6 +223,10 @@ plt.tight_layout()
 plt.show()
 for gate in ("G2_F_sp", "G2_F_ar"):
     print(f"{gate}: {GATE[gate]['line']}")
+sm = micro["summary"]
+print("micro_mps derived: " + "; ".join(
+    f"B {B}: on saves {1 - sm[B]['on']['us_per_call'] / sm[B]['eager']['us_per_call']:.1%} per call vs eager"
+    for B in sm) + f"; eager B 16 / B 64 = {sm['16']['eager']['us_per_call'] / sm['64']['eager']['us_per_call']:.3f}")
 print("micro_mps: " + "; ".join(f"{v} B{B} {s['us_per_call']:.1f} us/call (launch cpu {s['cpu_us_per_call']:.1f}), "
                                 f"{s['points']} repeats, overlap min "
                                 f"{min(p['overlap'] for p in pts[(v, int(B))]):.3f}"
@@ -251,10 +256,10 @@ pos_chart("D1", "sp", layout, "E0", "F0", SP_COLORS, "D1 frozen MPS net",
 # (collect wait ratio 0.005, printed in the first cell). What the cells
 # measure: with the halves, the same positions take 590,950 forwards of
 # mean batch 27 instead of 308,123 of mean batch 52 (printed below), i.e.
-# twice the calls at half the batch; the item 1 micro puts a B 16 call at
-# 61% of a B 64 call, so two half calls cost about 1.2x one full call. That
-# is consistent with the 7% loss but is an inference, not a matched B 32
-# micro at 8 processes. `--pipeline` stays `off` by default.
+# 1.9x the calls at half the batch. The item 1 micro measured B 16 and
+# B 64 only (a B 16 call costs 61% of a B 64 call), so it does not bound the
+# cost of two B 27 calls; that the doubled calls explain the 7% loss is a
+# hypothesis, not measured here. `--pipeline` stays `off` by default.
 # Analogy: two half-full trucks on a road that charges per truck.
 
 # %%
@@ -262,6 +267,12 @@ net = "F" if DEC["prod"]["mps_freeze"] != "off" else "E"
 pos_chart("D3", "sp", layout, f"{net}0", f"{net}2", SP_COLORS, "D3 pipelined halves",
           f"MPS lockstep, 8 workers x B 64, 4096 games, seed 11; net {net} = --mps-freeze "
           f"{DEC['prod']['mps_freeze']}\n0 = --pipeline off, 2 = --pipeline on; A B B A order")
+d3 = {a: [r for r in cells("sp", layout) if r["slot"].startswith(a + "_") and r["clean"]]
+      for a in (f"{net}0", f"{net}2")}
+if all(d3.values()):
+    f0 = sum(r["forwards"] for r in d3[f"{net}0"]) / len(d3[f"{net}0"])
+    f2 = sum(r["forwards"] for r in d3[f"{net}2"]) / len(d3[f"{net}2"])
+    print(f"D3 derived: pipeline on makes {f2 / f0:.2f}x the forwards of off (clean runs)")
 
 # %% [markdown]
 # ## Bundle G2: is each of C9 / C7b / C8 ≥ 1.3x cheaper per call?
@@ -308,8 +319,9 @@ print(f"bundle: C8 full collect {pre['c8']['collect_us_per_board']:.2f} -> {tip[
 # bundle is byte-identical by the day gates; same forwards and batches,
 # printed below). **Decision:** the bundle stays on the branch as the default
 # code path (it has no switch). The gain is of the size of push/pop
-# (1.306x in `mcts_speed_results`): CPU-side work in the lockstep loop, not
-# the GPU, is where self-play time still goes (D5 below says the same).
+# (1.306x in `mcts_speed_results`). Both were CPU-side changes to the
+# lockstep loop, so CPU-side work is a large share of self-play time; how
+# large, and the GPU's share, is not measured by these cells.
 # Analogy: the oven did not change; the prep line did.
 
 # %%
@@ -323,13 +335,14 @@ pos_chart("D4", "py", L.PY_ARMS, "PRE", "TIP", {"PRE": BASE_C, "TIP": CAND_C}, "
 # search (so positions per game is report only here). **Answer: V4 (vl-k 4,
 # vl-frac 1.0) passes at 1.088x; V46 (vl-frac 0.6) fails at 1.038x (gate
 # 1.05x each); D5 PASS.** Both vs the K1 arm at 297 pos/s. The first V46 run
-# was contaminated (Spotlight `mds_stores`, 12% of samples, printed in the
-# first cell); its rerun is the one used and is drawn beside it. What the
-# cells measure (printed below): V4 does 84,054 forwards of mean batch 199
-# where K1 does 308,123 of mean batch 52, so it groups 3.7x more leaves per
-# forward and makes 3.7x fewer calls, yet gains only 9%: the forward is not
-# where self-play time goes at B 64 (same conclusion as D4). Collisions:
-# 7,923 per cell of about 324k positions. **Next plan:** the quality side.
+# was contaminated (Spotlight `mds_stores`, 12% of samples, printed below
+# with the run); its rerun is the one used and is drawn beside it. What
+# the cells measure (printed below): V4 does 84,054 forwards of mean batch
+# 199 where K1 does 308,123 of mean batch 52: 3.7x fewer calls, each 3.9x
+# larger, for a 9% gain. GPU time per position at B 199 is not measured
+# here, so the cells do not say how much of the step the forward is; they
+# say that cutting calls 3.7x bought 9%. Collisions: 7,923 per cell of
+# about 324k positions. **Next plan:** the quality side.
 # The day report (`vl_report_gen03.json`, 500 positions, printed in the
 # first cell): V4 top move agrees with K1 on 96.0%, TVD of pi 0.061 mean;
 # V46 99.0% and 0.030. A training A/B decides whether 9% speed is worth
@@ -361,6 +374,13 @@ if rows:
                              f"{'clean' if r['clean'] else L.verdict_text(r['verdict'])}" for r in rows))
 for gate in ("D5_V4", "D5_V46", "D5"):
     print(f"{gate}: {GATE[gate]['line']}")
+k1 = [r for r in rows if r["slot"].startswith("K1_") and r["clean"]]
+for arm in ("V4", "V46"):
+    c = [r for r in rows if r["slot"].startswith(arm + "_") and r["clean"]]
+    if k1 and c:
+        fk, bk = sum(r["forwards"] for r in k1) / len(k1), sum(r["mean_batch"] for r in k1) / len(k1)
+        fc, bc = sum(r["forwards"] for r in c) / len(c), sum(r["mean_batch"] for r in c) / len(c)
+        print(f"D5 derived {arm} vs K1 (clean runs): forwards {fk / fc:.2f}x fewer, mean batch {bc / bk:.2f}x larger")
 
 # %% [markdown]
 # ## D2: is the MPS lockstep arena significantly faster than the sequential frozen CPU arena?
