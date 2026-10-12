@@ -1,0 +1,675 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chess AI Dashboard</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --panel-2: #1e222b; --line: #2a2f3a;
+    --text: #e6e8ee; --muted: #8a92a6; --accent: #4f8cff; --accent-2: #ff8c42;
+    --good: #3ddc84; --bad: #ff5c5c; --warn: #ffc94d;
+    --light: #e9d9b8; --dark: #a67c52;
+    --radius: 12px; --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body { background: var(--bg); color: var(--text); font: 14px/1.45 var(--font); }
+  a { color: var(--accent); }
+  button, select, input { font: inherit; color: inherit; }
+  button { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; cursor: pointer; transition: background .15s, border-color .15s; }
+  button:hover { background: #262b36; border-color: #3a4150; }
+  button:disabled { opacity: .45; cursor: default; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  button.primary:hover { background: #3f7af0; }
+  button.danger { color: var(--bad); }
+  button.ghost { background: transparent; border-color: transparent; }
+  button.ghost:hover { background: var(--panel-2); }
+  select, input[type=number], input[type=text] { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; width: 100%; }
+  select:focus, input:focus { outline: none; border-color: var(--accent); }
+  input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; }
+  .app { display: grid; grid-template-columns: 280px 1fr; height: 100vh; }
+  .sidebar { background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+  .brand { padding: 16px 18px 12px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 10px; }
+  .brand h1 { font-size: 16px; margin: 0; font-weight: 700; letter-spacing: .2px; }
+  .brand .logo { width: 28px; height: 28px; border-radius: 8px; background: linear-gradient(135deg, var(--accent), #9b5cff); display: grid; place-items: center; font-size: 16px; }
+  .sidebar .actions { padding: 12px 14px; display: flex; gap: 8px; }
+  .sidebar .actions button { flex: 1; }
+  .jobs { overflow: auto; flex: 1; padding: 4px 8px 12px; }
+  .job { padding: 10px 12px; border-radius: 10px; cursor: pointer; border: 1px solid transparent; margin-bottom: 6px; }
+  .job:hover { background: var(--panel-2); }
+  .job.active { background: var(--panel-2); border-color: #334; }
+  .job .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .job .title { font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .job .sub { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .bar { height: 4px; background: var(--line); border-radius: 2px; margin-top: 8px; overflow: hidden; }
+  .bar > div { height: 100%; background: var(--accent); transition: width .4s; }
+  .bar.running > div { background: linear-gradient(90deg, var(--accent), #9b5cff); animation: pulse 1.4s infinite; }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .55; } }
+  .badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: var(--panel-2); color: var(--muted); border: 1px solid var(--line); }
+  .badge.queued { color: var(--muted); } .badge.loading, .badge.running, .badge.stopping { color: var(--accent); border-color: #2c4b8a; }
+  .badge.done { color: var(--good); border-color: #1f5a3a; } .badge.error { color: var(--bad); border-color: #6b2a2a; } .badge.stopped { color: var(--warn); border-color: #6b5a1f; }
+  .main { overflow: auto; min-height: 0; }
+  .view { padding: 22px 26px 40px; max-width: 1400px; margin: 0 auto; }
+  .hidden { display: none !important; }
+  h2 { font-size: 20px; margin: 0 0 4px; } .lead { color: var(--muted); margin: 0 0 18px; }
+  .cards { display: grid; grid-template-columns: 1fr auto 1fr; gap: 14px; align-items: start; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; }
+  .card h3 { margin: 0 0 12px; font-size: 14px; display: flex; align-items: center; gap: 8px; }
+  .dot { width: 12px; height: 12px; border-radius: 50%; border: 1px solid #666; display: inline-block; }
+  .dot.w { background: #f3f3f3; } .dot.b { background: #222; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; }
+  .grid .full { grid-column: 1 / -1; }
+  label.f { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+  label.f span .hint { color: #5d6579; }
+  label.chk { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text); padding-top: 20px; }
+  .mirror { display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 8px; padding-top: 60px; }
+  .presets { display: flex; gap: 8px; flex-wrap: wrap; margin: 14px 0; align-items: center; }
+  .presets .lbl { color: var(--muted); font-size: 12px; margin-right: 4px; }
+  .global { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; margin-top: 14px; }
+  .runbar { display: flex; align-items: center; gap: 12px; margin-top: 18px; }
+  .err { color: var(--bad); font-size: 13px; }
+  .fade { opacity: .4; pointer-events: none; }
+
+  /* replayer */
+  .rp-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+  .rp-head h2 { margin: 0; }
+  .rp-head .sp { flex: 1; }
+  .result { font-family: var(--mono); font-weight: 700; font-size: 15px; }
+  .vs { color: var(--muted); font-size: 13px; }
+  .vs b { color: var(--text); }
+  .rp { display: grid; grid-template-columns: minmax(380px, 560px) minmax(360px, 1fr); gap: 20px; align-items: start; }
+  .boardwrap { position: relative; width: 100%; aspect-ratio: 1; border-radius: 10px; overflow: hidden; box-shadow: 0 10px 30px rgba(0,0,0,.45); user-select: none; }
+  .board { position: absolute; inset: 0; display: grid; grid-template-columns: repeat(8, 1fr); grid-template-rows: repeat(8, 1fr); }
+  .sq { position: relative; display: grid; place-items: center; }
+  .sq.light { background: var(--light); } .sq.dark { background: var(--dark); }
+  .sq.last { box-shadow: inset 0 0 0 100px rgba(255, 220, 80, .45); }
+  .sq.check { background: radial-gradient(circle, rgba(255,70,70,.95) 0%, rgba(255,70,70,.6) 45%, transparent 75%); }
+  .sq .coord { position: absolute; font-size: 10px; font-weight: 700; opacity: .7; }
+  .sq .coord.f { right: 3px; bottom: 1px; } .sq .coord.r { left: 3px; top: 1px; }
+  .sq.light .coord { color: var(--dark); } .sq.dark .coord { color: var(--light); }
+  .sq img { width: 86%; height: 86%; pointer-events: none; }
+  .sq .uni { font-size: 40px; line-height: 1; }
+  .arrows { position: absolute; inset: 0; pointer-events: none; }
+  .controls { display: flex; align-items: center; gap: 6px; margin-top: 12px; flex-wrap: wrap; }
+  .controls .ply { font-family: var(--mono); color: var(--muted); margin-left: auto; font-size: 13px; }
+  .controls button { min-width: 44px; padding: 7px 10px; font-size: 15px; }
+  .movelist { margin-top: 14px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; max-height: 260px; overflow: auto; display: grid; grid-template-columns: 38px 1fr 1fr; font-family: var(--mono); font-size: 13px; column-gap: 6px; row-gap: 2px; }
+  .movelist .num { color: var(--muted); text-align: right; padding-right: 4px; }
+  .movelist .mv { padding: 2px 6px; border-radius: 6px; cursor: pointer; }
+  .movelist .mv:hover { background: var(--panel-2); }
+  .movelist .mv.cur { background: var(--accent); color: #fff; }
+  .movelist .mv.open { color: var(--muted); font-style: italic; }
+  .movelist .mv.sampled::after { content: " ~"; color: var(--accent-2); }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; margin-bottom: 14px; }
+  .panel h4 { margin: 0 0 10px; font-size: 13px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .5px; display: flex; align-items: center; gap: 8px; }
+  .panel h4 .sp { flex: 1; }
+  .panel h4 .note { text-transform: none; letter-spacing: 0; font-weight: 400; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .seg button { border: 0; border-radius: 0; padding: 3px 10px; font-size: 12px; background: transparent; }
+  .seg button.on { background: var(--accent); color: #fff; }
+  .analysis { display: grid; grid-template-columns: 200px 1fr; gap: 16px; align-items: start; }
+  .donut { width: 200px; height: 200px; }
+  .donut path { transition: opacity .12s; cursor: pointer; }
+  .donut .center { font: 700 22px var(--font); fill: var(--text); }
+  .donut .centersub { font: 11px var(--font); fill: var(--muted); }
+  table.cands { width: 100%; border-collapse: collapse; font-size: 13px; }
+  table.cands th { text-align: right; color: var(--muted); font-weight: 600; font-size: 11px; padding: 2px 6px; border-bottom: 1px solid var(--line); }
+  table.cands th:first-child, table.cands td:first-child { text-align: left; }
+  table.cands td { padding: 3px 6px; text-align: right; font-family: var(--mono); border-radius: 6px; }
+  table.cands tr { cursor: pointer; }
+  table.cands tr:hover td { background: var(--panel-2); }
+  table.cands tr.played td { color: #fff; font-weight: 700; }
+  table.cands tr.played td:first-child::before { content: "▶ "; color: var(--accent-2); }
+  table.cands .sw { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 6px; vertical-align: middle; }
+  table.cands tr.more td { color: var(--muted); font-family: var(--font); }
+  .kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 13px; }
+  .kv div:nth-child(odd) { color: var(--muted); }
+  .kv .mono { font-family: var(--mono); }
+  .strip { width: 100%; height: 110px; display: block; }
+  .strip .cursor { stroke: var(--accent-2); stroke-width: 1.5; }
+  .legend { display: flex; gap: 14px; font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .legend i { display: inline-block; width: 10px; height: 3px; vertical-align: middle; margin-right: 5px; border-radius: 2px; }
+  .note { color: var(--muted); font-size: 12px; }
+  .final { padding: 18px; text-align: center; }
+  .final .big { font-size: 26px; font-weight: 700; font-family: var(--mono); }
+  .pill { display: inline-flex; gap: 6px; align-items: center; background: var(--panel-2); border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; font-size: 12px; }
+  .pill.sampled { color: var(--accent-2); border-color: #6b4a2a; }
+  .empty { color: var(--muted); padding: 60px; text-align: center; }
+  details.settings summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+  details.settings .kv { margin-top: 8px; }
+  @media (max-width: 1100px) { .rp { grid-template-columns: 1fr; } .app { grid-template-columns: 230px 1fr; } .global { grid-template-columns: repeat(3, 1fr); } }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand"><div class="logo">♞</div><h1>Chess AI Dashboard</h1></div>
+    <div class="actions"><button class="primary" id="btn-new">+ New game</button></div>
+    <div class="jobs" id="jobs"><div class="empty">No games yet.</div></div>
+  </aside>
+  <main class="main">
+    <!-- ---------- setup ---------- -->
+    <section class="view" id="view-setup">
+      <h2>New game</h2>
+      <p class="lead">Pick a model per side and how it searches. The game runs in the background; open it from the list while it plays.</p>
+      <div class="presets"><span class="lbl">Presets</span>
+        <button data-preset="policy">Policy only</button>
+        <button data-preset="mcts100">MCTS 100</button>
+        <button data-preset="mcts400">MCTS 400</button>
+        <button data-preset="explore">MCTS 100 · T 1 · noise</button>
+      </div>
+      <div class="cards">
+        <div class="card" id="side-white"></div>
+        <div class="mirror"><button id="btn-mirror" title="Copy White's settings to Black">Mirror →</button><span class="note">same both sides</span></div>
+        <div class="card" id="side-black"></div>
+      </div>
+      <div class="card" style="margin-top:14px">
+        <h3>Game</h3>
+        <div class="global">
+          <label class="f"><span>Opening plies <span class="hint">random, seeded</span></span><input type="number" id="g-open" min="0" value="0"></label>
+          <label class="f"><span>Seed</span><input type="number" id="g-seed" value="0"></label>
+          <label class="f"><span>Max plies</span><input type="number" id="g-max" min="1" value="300"></label>
+          <label class="f"><span>Device</span><select id="g-device"></select></label>
+          <label class="chk"><input type="checkbox" id="g-freeze" checked> CPU freeze (as match.py)</label>
+        </div>
+        <div class="runbar">
+          <button class="primary" id="btn-run">▶ Run game</button>
+          <span class="err" id="setup-err"></span>
+        </div>
+      </div>
+    </section>
+
+    <!-- ---------- replayer ---------- -->
+    <section class="view hidden" id="view-game">
+      <div class="rp-head">
+        <h2 id="g-title">Game</h2>
+        <span class="badge" id="g-status">queued</span>
+        <span class="result" id="g-result"></span>
+        <span class="vs" id="g-vs"></span>
+        <span class="sp"></span>
+        <label class="chk" style="padding:0" id="follow-wrap"><input type="checkbox" id="follow" checked> follow live</label>
+        <button id="btn-stop" class="danger">■ Stop</button>
+        <button id="btn-delete" class="ghost">Delete</button>
+      </div>
+      <div class="rp">
+        <div>
+          <div class="boardwrap">
+            <div class="board" id="board"></div>
+            <svg class="arrows" id="arrows" viewBox="0 0 8 8"></svg>
+          </div>
+          <div class="controls">
+            <button id="c-start" title="Start (Home)">⏮</button>
+            <button id="c-prev" title="Back (←)">◀</button>
+            <button id="c-play" title="Autoplay (space)">▶</button>
+            <button id="c-next" title="Play the engine's move (→)">▶|</button>
+            <button id="c-end" title="End (End)">⏭</button>
+            <select id="c-speed" style="width:auto"><option value="1500">slow</option><option value="700" selected>normal</option><option value="250">fast</option></select>
+            <button id="c-flip" title="Flip board">⇅</button>
+            <span class="ply" id="c-ply"></span>
+          </div>
+          <div class="movelist" id="moves"></div>
+        </div>
+        <div>
+          <div class="panel" id="p-analysis">
+            <h4>Next move · what the engine saw <span class="sp"></span>
+              <span class="seg" id="metric"><button data-m="pi" class="on">π visits</button><button data-m="prior">prior</button><button data-m="sel" id="m-sel">P(select)</button></span>
+            </h4>
+            <div id="analysis-body"></div>
+          </div>
+          <div class="panel">
+            <h4>Evaluation over the game <span class="sp"></span><span class="note" id="eval-model"></span></h4>
+            <svg class="strip" id="eval"></svg>
+            <div class="legend"><span><i style="background:var(--accent)"></i>net value (White's view)</span><span><i style="background:var(--accent-2)"></i>Q of played move (White's view)</span><span><i style="background:#555"></i>opening</span></div>
+          </div>
+          <div class="panel">
+            <h4>Time per move</h4>
+            <svg class="strip" id="time" style="height:70px"></svg>
+          </div>
+          <div class="panel">
+            <details class="settings"><summary>Settings &amp; provenance</summary><div class="kv" id="g-settings"></div></details>
+            <p class="note" style="margin:10px 0 0">Moves equal <code>match.py</code> at temperature 0 and Dirichlet eps 0; above that the dashboard uses its own seeded RNG. π = root visit share (what the engine ranks at T=0). Q is from the mover's view in the table, White's view in the strip.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script>
+'use strict';
+// ------------------------------------------------------------------ state
+const S = {
+  models: [], devices: ['cpu'], defaultDevice: 'cpu',
+  jobs: [], openId: null, game: null,  // game = {id, status, cfg, plies, result, ending, ...}
+  k: 0, follow: true, flip: false, metric: 'pi', timer: null, hover: null, showAll: false,
+  cache: {},                          // id -> {plies, meta}
+};
+const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+const PIECE_URL = c => `https://lichess1.org/assets/piece/cburnett/${c}.svg`;
+const UNI = { K: '♔', Q: '♕', R: '♖', B: '♗', N: '♘', P: '♙', k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟' };
+const PALETTE = ['#4f8cff', '#9b5cff', '#3ddc84', '#ffc94d', '#ff6fae', '#39c6d6', '#c4e048', '#ff9a62', '#8a92a6'];
+const $ = id => document.getElementById(id);
+const api = async (path, opt) => {
+  const r = await fetch(path, opt);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+};
+const fmtPct = x => (x * 100).toFixed(x >= 0.1 ? 0 : 1) + '%';
+const fmtQ = q => q == null ? '–' : (q >= 0 ? '+' : '') + q.toFixed(2);
+const fmtMs = ms => ms == null ? '' : ms >= 1000 ? (ms / 1000).toFixed(1) + ' s' : Math.round(ms) + ' ms';
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+// ------------------------------------------------------------------ setup form
+const SIDE_FIELDS = [
+  ['model', 'Model', 'model'], ['engine', 'Engine', 'engine'],
+  ['sims', 'Simulations', 'int', 1], ['c_puct', 'c_puct', 'float', 0.01],
+  ['prior_temp', 'Prior temperature', 'float', 0.05], ['temperature', 'Move temperature', 'float', 0.05],
+  ['dirichlet_eps', 'Dirichlet eps', 'float', 0.05], ['dirichlet_alpha', 'Dirichlet alpha', 'float', 0.05],
+  ['prior_reshape', 'Prior boost Δ', 'float_opt', 0.01], ['value_model', 'Value model', 'vmodel'],
+  ['tree_reuse', 'Tree reuse', 'bool'], ['repetition_draws', 'Repetition draws', 'bool'],
+];
+const SIDE_DEFAULT = { engine: 'mcts', sims: 100, c_puct: 1.5, prior_temp: 1.0, temperature: 0.0, dirichlet_eps: 0.0, dirichlet_alpha: 0.3, prior_reshape: '', value_model: '', tree_reuse: true, repetition_draws: true };
+const MCTS_ONLY = new Set(['sims', 'c_puct', 'prior_temp', 'dirichlet_eps', 'dirichlet_alpha', 'prior_reshape', 'value_model', 'tree_reuse', 'repetition_draws']);
+
+// display name / group: "default/expert_iter/gen_03/model" -> group "default/expert_iter", name "gen_03"
+function displayName(m) {
+  const parts = m.label.split('/');
+  if (parts[parts.length - 1] === 'model' && parts.length > 1) parts.pop();
+  return { name: parts[parts.length - 1], group: parts.slice(0, -1).join('/') || '(root)' };
+}
+function modelOptions(onlyValue, blank) {
+  const groups = {};
+  for (const m of S.models) {
+    if (onlyValue && !m.has_value_head) continue;
+    const d = displayName(m);
+    (groups[d.group] = groups[d.group] || []).push([d.name, m]);
+  }
+  let html = blank ? `<option value="">${blank}</option>` : '';
+  for (const g of Object.keys(groups).sort()) {
+    html += `<optgroup label="${esc(g)}">`;
+    for (const [name, m] of groups[g].sort((a, b) => b[1].mtime - a[1].mtime)) {
+      html += `<option value="${esc(m.path)}">${esc(name)}${m.has_value_head ? '' : ' (policy-only)'}</option>`;
+    }
+    html += '</optgroup>';
+  }
+  return html;
+}
+
+function renderSide(colour) {
+  const el = $(`side-${colour}`);
+  let html = `<h3><span class="dot ${colour[0]}"></span>${colour[0].toUpperCase() + colour.slice(1)}</h3><div class="grid">`;
+  for (const [key, label, type, step] of SIDE_FIELDS) {
+    const id = `${colour}-${key}`;
+    if (type === 'model') html += `<label class="f full"><span>${label}</span><select id="${id}">${modelOptions(false)}</select></label>`;
+    else if (type === 'vmodel') html += `<label class="f full"><span>${label} <span class="hint">optional · scores leaves instead of the model's value head</span></span><select id="${id}">${modelOptions(true, '— same as model —')}</select></label>`;
+    else if (type === 'engine') html += `<label class="f full"><span>${label}</span><select id="${id}"><option value="mcts">MCTS (policy prior + value search)</option><option value="policy">Policy head only (argmax / sample)</option></select></label>`;
+    else if (type === 'bool') html += `<label class="chk" style="padding-top:4px"><input type="checkbox" id="${id}"> ${label}</label>`;
+    else html += `<label class="f"><span>${label}${type === 'float_opt' ? ' <span class="hint">blank = off</span>' : ''}</span><input type="number" id="${id}" step="${step}"${type === 'int' ? ' min="1"' : ''}></label>`;
+  }
+  el.innerHTML = html + '</div>';
+  setSide(colour, SIDE_DEFAULT);
+  $(`${colour}-engine`).addEventListener('change', () => applyEngine(colour));
+  $(`${colour}-model`).addEventListener('change', () => applyEngine(colour));
+}
+
+function setSide(colour, vals) {
+  for (const [key, , type] of SIDE_FIELDS) {
+    if (!(key in vals)) continue;
+    const el = $(`${colour}-${key}`);
+    if (type === 'bool') el.checked = !!vals[key];
+    else el.value = vals[key] == null ? '' : vals[key];
+  }
+  applyEngine(colour);
+}
+
+function getSide(colour) {
+  const out = {};
+  for (const [key, , type] of SIDE_FIELDS) {
+    const el = $(`${colour}-${key}`);
+    if (type === 'bool') out[key] = el.checked;
+    else if (type === 'int') out[key] = parseInt(el.value, 10);
+    else if (type === 'float') out[key] = parseFloat(el.value);
+    else if (type === 'float_opt') out[key] = el.value === '' ? null : parseFloat(el.value);
+    else if (type === 'vmodel') out[key] = el.value || null;
+    else out[key] = el.value;
+  }
+  return out;
+}
+
+function applyEngine(colour) {
+  const mcts = $(`${colour}-engine`).value === 'mcts';
+  for (const key of MCTS_ONLY) {
+    const el = $(`${colour}-${key}`);
+    el.disabled = !mcts;
+    el.closest('label').classList.toggle('fade', !mcts);
+  }
+  const m = S.models.find(x => x.path === $(`${colour}-model`).value);
+  const warn = m && !m.has_value_head && mcts;
+  $('setup-err').textContent = warn ? `${colour}: ${m.label} is policy-only; MCTS needs a value head.` : '';
+}
+
+const PRESETS = {
+  policy: { engine: 'policy', temperature: 0 },
+  mcts100: { engine: 'mcts', sims: 100, c_puct: 1.5, prior_temp: 1, temperature: 0, dirichlet_eps: 0, dirichlet_alpha: 0.3, tree_reuse: true, repetition_draws: true, prior_reshape: '' },
+  mcts400: { engine: 'mcts', sims: 400, c_puct: 1.5, prior_temp: 1, temperature: 0, dirichlet_eps: 0, dirichlet_alpha: 0.3, tree_reuse: true, repetition_draws: true, prior_reshape: '' },
+  explore: { engine: 'mcts', sims: 100, c_puct: 1.5, prior_temp: 1, temperature: 1, dirichlet_eps: 0.25, dirichlet_alpha: 0.3, tree_reuse: true, repetition_draws: true, prior_reshape: '' },
+};
+document.querySelectorAll('[data-preset]').forEach(b => b.addEventListener('click', () => { setSide('white', PRESETS[b.dataset.preset]); setSide('black', PRESETS[b.dataset.preset]); }));
+$('btn-mirror').addEventListener('click', () => { const v = getSide('white'); v.prior_reshape = v.prior_reshape == null ? '' : v.prior_reshape; v.value_model = v.value_model || ''; setSide('black', v); });
+$('btn-new').addEventListener('click', () => showSetup());
+$('btn-run').addEventListener('click', async () => {
+  const body = {
+    white: getSide('white'), black: getSide('black'),
+    open_plies: parseInt($('g-open').value, 10), seed: parseInt($('g-seed').value, 10), max_plies: parseInt($('g-max').value, 10),
+    device: $('g-device').value, cpu_freeze: $('g-freeze').checked,
+  };
+  $('setup-err').textContent = '';
+  $('btn-run').disabled = true;
+  try {
+    const { id } = await api('/api/games', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    await refreshJobs();
+    openGame(id);
+  } catch (e) { $('setup-err').textContent = e.message; }
+  $('btn-run').disabled = false;
+});
+
+function showSetup() { S.openId = null; stopAuto(); $('view-setup').classList.remove('hidden'); $('view-game').classList.add('hidden'); renderJobs(); }
+
+// ------------------------------------------------------------------ jobs
+async function refreshJobs() {
+  try { S.jobs = await api('/api/games'); } catch (e) { return; }
+  renderJobs();
+}
+function renderJobs() {
+  const box = $('jobs');
+  if (!S.jobs.length) { box.innerHTML = '<div class="empty">No games yet.</div>'; return; }
+  box.innerHTML = S.jobs.slice().reverse().map(j => {
+    const live = ['queued', 'loading', 'running', 'stopping'].includes(j.status);
+    const sub = j.status === 'error' ? esc(j.error) : live ? `${j.plies_done} plies${j.last_san ? ' · ' + esc(j.last_san) : ''}` : `${j.plies_done} plies · ${esc(j.result || '')} ${esc((j.ending || '').toLowerCase().replace(/_/g, ' '))}`;
+    return `<div class="job ${j.id === S.openId ? 'active' : ''}" data-id="${j.id}">
+      <div class="row"><span class="title">#${j.id} ${esc(shortLabel(j.summary.white))} vs ${esc(shortLabel(j.summary.black))}</span><span class="badge ${j.status}">${j.status}</span></div>
+      <div class="sub">${sub}</div>
+      ${live ? `<div class="bar running"><div style="width:${Math.min(100, j.plies_done / 3)}%"></div></div>` : ''}</div>`;
+  }).join('');
+  box.querySelectorAll('.job').forEach(el => el.addEventListener('click', () => openGame(+el.dataset.id)));
+}
+const shortLabel = s => s.replace(/^default\//, '').replace(/\/model( ·|$)/, '$1').replace('checkpoint/saved_models/', '');
+
+// ------------------------------------------------------------------ game loading
+async function openGame(id) {
+  S.openId = id; S.follow = true; $('follow').checked = true; S.showAll = false; stopAuto();
+  if (!S.cache[id]) S.cache[id] = { plies: [], meta: null };
+  S.game = S.cache[id];
+  await pollGame(true);
+  S.k = S.game.plies.length;
+  $('view-setup').classList.add('hidden'); $('view-game').classList.remove('hidden');
+  renderJobs(); renderAll();
+}
+
+async function pollGame(force) {
+  const g = S.game; if (!g) return;
+  const live = !g.meta || ['queued', 'loading', 'running', 'stopping'].includes(g.meta.status);
+  if (!live && !force) return;
+  let snap;
+  try { snap = await api(`/api/games/${S.openId}?since=${g.plies.length}`); }
+  catch (e) { g.meta = Object.assign({}, g.meta || {}, { status: 'gone', error: e.message }); renderHeader(); return; }
+  const grew = snap.plies.length > 0;
+  if (snap.since === g.plies.length) g.plies.push(...snap.plies);
+  g.meta = snap;
+  if (grew && S.follow) S.k = g.plies.length;
+  if (grew || force) renderAll(); else renderHeader();
+}
+
+setInterval(() => { refreshJobs(); if (S.openId != null) pollGame(false); }, 1000);
+
+// ------------------------------------------------------------------ replayer rendering
+function renderAll() { renderHeader(); renderBoard(); renderMoves(); renderAnalysis(); renderEval(); renderTime(); }
+
+function renderHeader() {
+  const g = S.game, m = g.meta || {};
+  $('g-title').textContent = `Game #${S.openId}`;
+  const st = $('g-status'); st.textContent = m.status || ''; st.className = `badge ${m.status || ''}`;
+  const live = ['queued', 'loading', 'running', 'stopping'].includes(m.status);
+  $('g-result').textContent = m.result && !live ? m.result : '';
+  const end = (m.ending || '').toLowerCase().replace(/_/g, ' ');
+  const cfg = m.cfg || {};
+  $('g-vs').innerHTML = cfg.white ? `<b>${esc(cfg.white.model_label)}</b> (${esc(cfg.white.engine)}${cfg.white.engine === 'mcts' ? ' ' + cfg.white.sims : ''}) vs <b>${esc(cfg.black.model_label)}</b> (${esc(cfg.black.engine)}${cfg.black.engine === 'mcts' ? ' ' + cfg.black.sims : ''})${end && !live ? ' · ' + esc(end) : ''}${m.total_ms ? ' · ' + fmtMs(m.total_ms) : ''}${m.error ? ' · <span class="err">' + esc(m.error) + '</span>' : ''}` : '';
+  $('btn-stop').classList.toggle('hidden', !live);
+  $('follow-wrap').classList.toggle('hidden', !live);
+  const rows = [];
+  if (cfg.white) for (const c of ['white', 'black']) {
+    const s = cfg[c];
+    rows.push([c, `${s.model_label} · ${s.engine}` + (s.engine === 'mcts' ? ` · sims ${s.sims} · c_puct ${s.c_puct} · prior T ${s.prior_temp} · T ${s.temperature} · eps ${s.dirichlet_eps}/${s.dirichlet_alpha} · reuse ${s.tree_reuse ? 'on' : 'off'} · rep draws ${s.repetition_draws ? 'on' : 'off'}` + (s.prior_reshape != null ? ` · boost ${s.prior_reshape}` : '') + (s.value_label ? ` · value ${s.value_label}` : '') : ` · T ${s.temperature}`)]);
+  }
+  if (cfg.device) rows.push(['game', `device ${cfg.device} · cpu_freeze ${cfg.cpu_freeze ? 'on' : 'off'} · seed ${cfg.seed} · opening ${cfg.open_plies} plies · max ${cfg.max_plies} plies`]);
+  $('g-settings').innerHTML = rows.map(([k, v]) => `<div>${esc(k)}</div><div class="mono">${esc(v)}</div>`).join('');
+  $('eval-model').textContent = (g.plies.find(p => p.root_value_model) || {}).root_value_model ? 'value from: ' + [...new Set(g.plies.filter(p => p.root_value_model).map(p => p.root_value_model))].join(', ') : '';
+}
+
+function fenAt(k) { return k === 0 ? START_FEN : S.game.plies[k - 1].fen_after; }
+function parseFen(fen) {
+  const [placement, turn] = fen.split(' ');
+  const sq = {};  // 'e4' -> 'P'
+  placement.split('/').forEach((row, ri) => {
+    let f = 0;
+    for (const ch of row) { if (/\d/.test(ch)) f += +ch; else { sq['abcdefgh'[f] + (8 - ri)] = ch; f++; } }
+  });
+  return { sq, turn };
+}
+function sqXY(name) {  // board coords in [0,8) with flip
+  let x = 'abcdefgh'.indexOf(name[0]), y = 8 - +name[1];
+  if (S.flip) { x = 7 - x; y = 7 - y; }
+  return [x, y];
+}
+
+function renderBoard() {
+  const g = S.game, k = S.k;
+  const { sq, turn } = parseFen(fenAt(k));
+  const last = k > 0 ? g.plies[k - 1] : null;
+  const lastSq = last ? new Set([last.uci.slice(0, 2), last.uci.slice(2, 4)]) : new Set();
+  let checkSq = null;
+  if (last && last.check) for (const [name, p] of Object.entries(sq)) if (p === (turn === 'w' ? 'K' : 'k')) checkSq = name;
+  let html = '';
+  for (let r = 0; r < 8; r++) for (let f = 0; f < 8; f++) {
+    const file = S.flip ? 7 - f : f, rank = S.flip ? r + 1 : 8 - r;
+    const name = 'abcdefgh'[file] + rank;
+    const light = (file + rank) % 2 === 1;
+    const p = sq[name];
+    html += `<div class="sq ${light ? 'light' : 'dark'}${lastSq.has(name) ? ' last' : ''}${checkSq === name ? ' check' : ''}" data-sq="${name}">`;
+    if (p) { const code = (p === p.toUpperCase() ? 'w' : 'b') + p.toUpperCase(); html += `<img src="${PIECE_URL(code)}" alt="${p}" draggable="false" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'uni',textContent:'${UNI[p]}'}))">`; }
+    if (r === 7) html += `<span class="coord f">${'abcdefgh'[file]}</span>`;
+    if (f === 0) html += `<span class="coord r">${rank}</span>`;
+    html += '</div>';
+  }
+  $('board').innerHTML = html;
+  renderArrows();
+  const total = g.plies.length;
+  $('c-ply').textContent = `${k} / ${total}` + (k < total ? `  ·  ${turn === 'w' ? 'White' : 'Black'} to move` : '');
+  $('c-prev').disabled = $('c-start').disabled = k === 0;
+  $('c-next').disabled = $('c-end').disabled = k >= total;
+}
+
+function metricOf(c) { return S.metric === 'sel' ? (c.sel == null ? c.pi : c.sel) : S.metric === 'prior' ? c.prior : c.pi; }
+
+function renderArrows() {
+  const svg = $('arrows'); svg.innerHTML = '';
+  const p = S.game.plies[S.k];
+  if (!p || p.source !== 'engine') return;
+  const cands = p.cands.slice().sort((a, b) => metricOf(b) - metricOf(a));
+  const top = cands.slice(0, 3);
+  const played = cands.find(c => c.uci === p.uci);
+  const draw = [];
+  for (const c of top) if (c.uci !== p.uci) draw.push([c, false]);
+  if (played) draw.push([played, true]);
+  if (S.hover && S.hover !== p.uci) { const h = cands.find(c => c.uci === S.hover); if (h && !draw.some(d => d[0] === h)) draw.push([h, false]); }
+  const defs = `<defs><marker id="ah" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="2.2" markerHeight="2.2" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="context-stroke"/></marker></defs>`;
+  let body = '';
+  for (const [c, isPlayed] of draw) {
+    const [x1, y1] = sqXY(c.uci.slice(0, 2)), [x2, y2] = sqXY(c.uci.slice(2, 4));
+    const m = metricOf(c), w = 0.08 + 0.22 * Math.sqrt(Math.max(m, 0.02));
+    const hov = S.hover === c.uci;
+    const col = isPlayed ? 'var(--accent-2)' : hov ? '#fff' : 'var(--accent)';
+    const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy) || 1, ex = x2 + 0.5 - dx / len * 0.28, ey = y2 + 0.5 - dy / len * 0.28;
+    body += `<line x1="${x1 + 0.5}" y1="${y1 + 0.5}" x2="${ex}" y2="${ey}" stroke="${col}" stroke-width="${w.toFixed(3)}" stroke-linecap="round" opacity="${isPlayed ? 0.95 : hov ? 0.95 : 0.6}" marker-end="url(#ah)"/>`;
+  }
+  svg.innerHTML = defs + body;
+}
+
+function renderMoves() {
+  const g = S.game, box = $('moves');
+  let html = '';
+  for (let i = 0; i < g.plies.length; i += 2) {
+    html += `<span class="num">${i / 2 + 1}.</span>`;
+    for (const j of [i, i + 1]) {
+      const p = g.plies[j];
+      html += p ? `<span class="mv${S.k === j + 1 ? ' cur' : ''}${p.source === 'opening' ? ' open' : ''}${p.sampled ? ' sampled' : ''}" data-k="${j + 1}" title="${p.source === 'opening' ? 'random opening move' : fmtMs(p.time_ms)}">${esc(p.san)}</span>` : '<span></span>';
+    }
+  }
+  box.innerHTML = html || '<span class="note" style="grid-column:1/-1">No moves yet.</span>';
+  box.querySelectorAll('.mv').forEach(el => el.addEventListener('click', () => goTo(+el.dataset.k)));
+  const cur = box.querySelector('.mv.cur');  // scroll the list only, never the page
+  if (cur) { const top = cur.offsetTop - box.offsetTop, bottom = top + cur.offsetHeight; if (top < box.scrollTop) box.scrollTop = top - 4; else if (bottom > box.scrollTop + box.clientHeight) box.scrollTop = bottom - box.clientHeight + 4; }
+}
+
+function renderAnalysis() {
+  const g = S.game, m = g.meta || {}, p = g.plies[S.k], box = $('analysis-body');
+  const live = ['queued', 'loading', 'running', 'stopping'].includes(m.status);
+  $('m-sel').classList.toggle('hidden', !g.plies.some(q => q.cands.some(c => c.sel != null)));
+  if (!p) {
+    if (live) { box.innerHTML = `<div class="final"><div class="note">${m.status === 'running' || m.status === 'stopping' ? 'Engine is thinking…' : m.status + '…'}</div></div>`; return; }
+    const end = (m.ending || '').toLowerCase().replace(/_/g, ' ');
+    box.innerHTML = `<div class="final"><div class="big">${esc(m.result || '')}</div><div class="note">${esc(end)}${m.error ? ' · ' + esc(m.error) : ''} · ${g.plies.length} plies · ${fmtMs(m.total_ms)}</div></div>`;
+    return;
+  }
+  if (p.source === 'opening') { box.innerHTML = `<div class="final"><div class="big" style="font-size:18px">${esc(p.san)}</div><div class="note">random opening move (seeded), no search</div></div>`; return; }
+  const cands = p.cands.slice().sort((a, b) => metricOf(b) - metricOf(a));
+  const played = cands.find(c => c.uci === p.uci) || {};
+  const top = S.showAll ? cands : cands.slice(0, 8);
+  const rest = cands.slice(top.length);
+  const restSum = rest.reduce((s, c) => s + metricOf(c), 0);
+  const colour = {}; top.forEach((c, i) => colour[c.uci] = c.uci === p.uci ? 'var(--accent-2)' : PALETTE[i % PALETTE.length]);
+  // donut
+  const cx = 100, cy = 100, R = 92, r = 58; let a0 = -Math.PI / 2, paths = '';
+  const slices = top.map(c => [c.uci, metricOf(c), colour[c.uci]]); if (restSum > 0.0005) slices.push(['__rest', restSum, '#3a4150']);
+  const sum = slices.reduce((s, x) => s + x[1], 0) || 1;
+  for (const [uci, v, col] of slices) {
+    const a1 = a0 + 2 * Math.PI * v / sum;
+    if (a1 - a0 < 0.004) { a0 = a1; continue; }
+    const big = a1 - a0 > Math.PI ? 1 : 0;
+    const P = (rad, a) => `${(cx + rad * Math.cos(a)).toFixed(2)},${(cy + rad * Math.sin(a)).toFixed(2)}`;
+    paths += `<path data-uci="${uci}" d="M${P(R, a0)} A${R},${R} 0 ${big} 1 ${P(R, a1 - 0.012)} L${P(r, a1 - 0.012)} A${r},${r} 0 ${big} 0 ${P(r, a0)} Z" fill="${col}" opacity="${S.hover && S.hover !== uci ? 0.35 : 0.95}"/>`;
+    a0 = a1;
+  }
+  const centre = S.hover && S.hover !== '__rest' ? cands.find(c => c.uci === S.hover) : played;
+  const label = S.metric === 'sel' ? 'P(select)' : S.metric === 'prior' ? 'prior' : 'π';
+  const donut = `<svg class="donut" viewBox="0 0 200 200">${paths}<text x="100" y="96" text-anchor="middle" class="center">${esc(centre ? centre.san : '')}</text><text x="100" y="114" text-anchor="middle" class="centersub">${centre ? fmtPct(metricOf(centre)) + ' ' + label : ''}</text></svg>`;
+  // table
+  let rows = top.map(c => `<tr data-uci="${c.uci}" class="${c.uci === p.uci ? 'played' : ''}"><td><span class="sw" style="background:${colour[c.uci]}"></span>${esc(c.san)}</td><td>${fmtPct(c.pi)}</td>${p.cands.some(x => x.sel != null) ? `<td>${c.sel == null ? '–' : fmtPct(c.sel)}</td>` : ''}<td>${fmtPct(c.prior)}</td><td>${fmtQ(c.q)}</td><td>${c.n || (p.sims == null ? '–' : 0)}</td></tr>`).join('');
+  if (rest.length) rows += `<tr class="more" data-uci="__rest"><td>${S.showAll ? '▲ show top 8' : `▼ ${rest.length} more`}</td><td>${fmtPct(rest.reduce((s, c) => s + c.pi, 0))}</td>${p.cands.some(x => x.sel != null) ? '<td></td>' : ''}<td>${fmtPct(rest.reduce((s, c) => s + c.prior, 0))}</td><td></td><td>${rest.reduce((s, c) => s + c.n, 0) || ''}</td></tr>`;
+  const hasSel = p.cands.some(x => x.sel != null);
+  const table = `<table class="cands"><thead><tr><th>move</th><th>π</th>${hasSel ? '<th>P(sel)</th>' : ''}<th>prior</th><th>Q</th><th>N</th></tr></thead><tbody>${rows}</tbody></table>`;
+  const info = `<div class="kv" style="margin-top:10px">
+    <div>played</div><div><b>${esc(p.san)}</b> ${p.sampled ? '<span class="pill sampled">sampled, not argmax</span>' : '<span class="pill">argmax π</span>'}</div>
+    <div>${p.sims != null ? 'search' : 'engine'}</div><div class="mono">${p.sims != null ? `${p.sims} sims · ${fmtMs(p.time_ms)}` : `policy head · ${fmtMs(p.time_ms)}`}</div>
+    <div>root value</div><div class="mono">${p.root_value == null ? '– (policy-only net)' : fmtQ(p.root_value) + ' for ' + (p.side === 'w' ? 'White' : 'Black')}${p.played_q != null ? ` · Q(played) ${fmtQ(p.played_q)}` : ''}</div>
+  </div>`;
+  box.innerHTML = `<div class="analysis">${donut}<div>${table}${info}</div></div>`;
+  const hover = uci => { S.hover = uci === '__rest' ? null : uci; renderArrows(); box.querySelectorAll('[data-uci]').forEach(el => el.style.opacity = (S.hover && el.dataset.uci !== S.hover && el.tagName === 'path') ? 0.35 : ''); };
+  box.querySelectorAll('[data-uci]').forEach(el => {
+    el.addEventListener('mouseenter', () => hover(el.dataset.uci));
+    el.addEventListener('mouseleave', () => hover(null));
+    el.addEventListener('click', () => { if (el.dataset.uci === '__rest') { S.showAll = !S.showAll; renderAnalysis(); } });
+  });
+}
+
+function stripSetup(id, h) { const svg = $(id); const W = svg.clientWidth || 600; svg.setAttribute('viewBox', `0 0 ${W} ${h}`); return [svg, W]; }
+function renderEval() {
+  const g = S.game, [svg, W] = stripSetup('eval', 110), H = 110, n = Math.max(g.plies.length, 1);
+  const x = i => 6 + (W - 12) * (i + 0.5) / n, y = v => 10 + (H - 20) * (1 - v) / 2;
+  let html = `<line x1="6" x2="${W - 6}" y1="${y(0)}" y2="${y(0)}" stroke="#2a2f3a"/>`;
+  html += `<text x="${W - 6}" y="8" fill="#5d6579" font-size="9" text-anchor="end">+1 White</text><text x="${W - 6}" y="${H - 1}" fill="#5d6579" font-size="9" text-anchor="end">−1 Black</text>`;
+  g.plies.forEach((p, i) => { if (p.source === 'opening') html += `<rect x="${x(i) - (W - 12) / n / 2}" y="10" width="${(W - 12) / n}" height="${H - 20}" fill="#555" opacity=".25"/>`; });
+  const series = (key, col, sign) => {
+    let d = '', dots = '', pen = false;
+    g.plies.forEach((p, i) => {
+      const v = p[key]; if (v == null) { pen = false; return; }
+      const vv = sign ? (p.side === 'w' ? v : -v) : v;
+      d += `${pen ? 'L' : 'M'}${x(i).toFixed(1)},${y(vv).toFixed(1)} `; pen = true;
+      dots += `<circle cx="${x(i).toFixed(1)}" cy="${y(vv).toFixed(1)}" r="1.6" fill="${col}"/>`;  // a lone point (policy-only opponent) still shows
+    });
+    return `<path d="${d}" fill="none" stroke="${col}" stroke-width="1.8" stroke-linejoin="round"/>${dots}`;
+  };
+  html += series('played_q', 'var(--accent-2)', true) + series('root_value_white', 'var(--accent)', false);
+  if (S.k > 0 && S.k <= g.plies.length) html += `<line class="cursor" x1="${x(S.k - 1)}" x2="${x(S.k - 1)}" y1="6" y2="${H - 6}"/>`;
+  html += `<rect x="0" y="0" width="${W}" height="${H}" fill="transparent" id="eval-hit"/>`;
+  svg.innerHTML = html;
+  $('eval-hit').addEventListener('click', ev => { const r = svg.getBoundingClientRect(); const i = Math.floor((ev.clientX - r.left - 6 * r.width / W) / ((W - 12) * r.width / W) * n); goTo(Math.max(0, Math.min(g.plies.length, i + 1))); });
+}
+function renderTime() {
+  const g = S.game, [svg, W] = stripSetup('time', 70), H = 70, n = Math.max(g.plies.length, 1);
+  const max = Math.max(1, ...g.plies.map(p => p.time_ms || 0));
+  const bw = (W - 12) / n;
+  let html = '';
+  g.plies.forEach((p, i) => { const h = (H - 16) * (p.time_ms || 0) / max; html += `<rect x="${(6 + i * bw).toFixed(1)}" y="${(H - 4 - h).toFixed(1)}" width="${Math.max(bw - 1, 1).toFixed(1)}" height="${h.toFixed(1)}" fill="${S.k === i + 1 ? 'var(--accent-2)' : p.side === 'w' ? '#cfd3dc' : '#5a6070'}" opacity=".85"><title>${esc(p.san)} · ${fmtMs(p.time_ms)}</title></rect>`; });
+  html += `<text x="6" y="10" fill="#5d6579" font-size="10">max ${fmtMs(max)}</text>`;
+  svg.innerHTML = html;
+}
+
+// ------------------------------------------------------------------ navigation
+function goTo(k) {
+  const total = S.game ? S.game.plies.length : 0;
+  k = Math.max(0, Math.min(total, k));
+  if (k !== total) { S.follow = false; $('follow').checked = false; }
+  S.k = k; S.hover = null; S.showAll = false;
+  renderBoard(); renderMoves(); renderAnalysis(); renderEval(); renderTime();
+}
+function stopAuto() { if (S.timer) { clearInterval(S.timer); S.timer = null; $('c-play').textContent = '▶'; } }
+function toggleAuto() {
+  if (S.timer) return stopAuto();
+  $('c-play').textContent = '❚❚';
+  S.timer = setInterval(() => { if (S.k >= S.game.plies.length) return stopAuto(); goTo(S.k + 1); }, +$('c-speed').value);
+}
+$('c-start').addEventListener('click', () => goTo(0));
+$('c-prev').addEventListener('click', () => goTo(S.k - 1));
+$('c-next').addEventListener('click', () => goTo(S.k + 1));
+$('c-end').addEventListener('click', () => goTo(S.game.plies.length));
+$('c-play').addEventListener('click', toggleAuto);
+$('c-speed').addEventListener('change', () => { if (S.timer) { stopAuto(); toggleAuto(); } });
+$('c-flip').addEventListener('click', () => { S.flip = !S.flip; renderBoard(); });
+$('follow').addEventListener('change', e => { S.follow = e.target.checked; if (S.follow) goTo(S.game.plies.length); });
+document.querySelectorAll('#metric button').forEach(b => b.addEventListener('click', () => { S.metric = b.dataset.m; document.querySelectorAll('#metric button').forEach(x => x.classList.toggle('on', x === b)); if (S.game) { renderArrows(); renderAnalysis(); } }));
+$('btn-stop').addEventListener('click', () => api(`/api/games/${S.openId}/stop`, { method: 'POST' }).then(() => pollGame(true)).catch(e => alert(e.message)));
+$('btn-delete').addEventListener('click', async () => { if (!confirm(`Delete game #${S.openId}? It only exists in memory.`)) return; try { await api(`/api/games/${S.openId}`, { method: 'DELETE' }); } catch (e) {} delete S.cache[S.openId]; await refreshJobs(); showSetup(); });
+document.addEventListener('keydown', e => {
+  if ($('view-game').classList.contains('hidden') || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;
+  const map = { ArrowLeft: () => goTo(S.k - 1), ArrowRight: () => goTo(S.k + 1), Home: () => goTo(0), End: () => goTo(S.game.plies.length), ' ': toggleAuto, f: () => $('c-flip').click() };
+  if (map[e.key]) { e.preventDefault(); map[e.key](); }
+});
+window.addEventListener('resize', () => { if (S.game && !$('view-game').classList.contains('hidden')) { renderEval(); renderTime(); } });
+
+// ------------------------------------------------------------------ boot
+(async function boot() {
+  try {
+    const [models, dev] = await Promise.all([api('/api/models'), api('/api/device')]);
+    S.models = models; S.devices = dev.available; S.defaultDevice = dev.default;
+  } catch (e) { $('setup-err').textContent = 'Server unreachable: ' + e.message; }
+  $('g-device').innerHTML = S.devices.map(d => `<option value="${d}"${d === S.defaultDevice ? ' selected' : ''}>${d}</option>`).join('');
+  renderSide('white'); renderSide('black');
+  const pref = S.models.find(m => /expert_iter\/gen_03\/model$/.test(m.label)) || S.models.find(m => m.has_value_head);
+  if (pref) { $('white-model').value = pref.path; $('black-model').value = pref.path; applyEngine('white'); applyEngine('black'); }
+  await refreshJobs();
+  // deep link: ?game=ID[&k=N][&metric=pi|prior|sel][&flip=1]
+  const q = new URLSearchParams(location.search);
+  if (q.has('game')) {
+    if (q.has('flip')) S.flip = true;
+    if (q.has('metric')) document.querySelector(`#metric button[data-m="${q.get('metric')}"]`)?.click();
+    await openGame(+q.get('game'));
+    if (q.has('k')) goTo(+q.get('k'));
+  }
+})();
+</script>
+</body>
+</html>
