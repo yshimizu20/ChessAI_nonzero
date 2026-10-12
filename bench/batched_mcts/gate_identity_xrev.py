@@ -112,15 +112,16 @@ def gate(snap_a, snap_b, out_json, stub=False, model_a=None, model_b=None, reuse
     work = os.path.splitext(os.path.abspath(out_json))[0] + "_work"
     shutil.rmtree(work, ignore_errors=True)
     os.makedirs(work)
-    vl = all(accepts_vl_k(s, work) for s in snaps.values())
+    vl_side = {k: accepts_vl_k(s, work) for k, s in snaps.items()}  # rejection: per snapshot
+    vl = all(vl_side.values())                                        # lock_k4: both
     revs = {k: rev(s) for k, s in snaps.items()}
     rows = []
 
     def record(row):
         rows.append(row)
         print(json.dumps(row), flush=True)
-    if vl:
-        for side, s in snaps.items():
+    for side, s in snaps.items():
+        if vl_side[side]:
             d = os.path.join(work, f"{side}_reject")
             rc, err = run_in(s, ["-m", "chess_engine.selfplay_gen", "--model", model_a,
                                  "--out-dir", d, *sizes["sp"], "--seed", "3", "--device", "cpu",
@@ -158,13 +159,13 @@ def gate(snap_a, snap_b, out_json, stub=False, model_a=None, model_b=None, reuse
         record({"cell": f"arena_reuse_{reuse}", "kind": "arena", "pass": ok, "exit": rc,
                 "detail": detail})
     out = {"kind": "gate_identity_xrev", "A": snaps["A"], "B": snaps["B"], "rev_a": revs["A"],
-           "rev_b": revs["B"], "stub": stub, "vl_k_cells": vl, "model_a": model_a,
+           "rev_b": revs["B"], "stub": stub, "vl_k_cells": vl, "vl_k_sides": vl_side, "model_a": model_a,
            "model_b": model_b, "cells": rows, "pass": all(r["pass"] for r in rows)}
     with open(out_json, "w") as f:
         json.dump(out, f, indent=1)
     print(f"gate_identity_xrev {revs['A']} vs {revs['B']}: "
           f"{sum(r['pass'] for r in rows)}/{len(rows)} cells pass"
-          f"{'' if vl else ' (no --vl-k on both sides: lock_k4 and the rejection skipped)'}"
+          f"{'' if vl else ' (--vl-k on ' + (', '.join(k for k, v in vl_side.items() if v) or 'neither side') + ' only: lock_k4 skipped, rejection on the sides that have it)'}"
           f" -> {'PASS' if out['pass'] else 'FAIL'}", flush=True)
     return out
 
@@ -203,8 +204,20 @@ def self_test():
         res = [os.path.join(work, f"{s}_arena_reuse_on.results.json") for s in "AB"]
         flip_byte(res[0])
         assert not same_results(*res)[0]
+        # a pre-C4 B (no --vl-k): A's rejection still runs; no lock_k4 cell
+        real = accepts_vl_k
+        globals()["accepts_vl_k"] = lambda snap, work: snap != os.path.abspath(d)
+        try:
+            mixed = gate(root, d, os.path.join(d, "mixed.json"), stub=True, model_a=model,
+                         model_b=model, reuses=())
+        finally:
+            globals()["accepts_vl_k"] = real
+        assert [(r["cell"], r.get("side")) for r in mixed["cells"]] == [
+            ("reject_vl_k_sequential", "A")] and mixed["cells"][0]["pass"], mixed["cells"]
+        assert mixed["vl_k_sides"] == {"A": True, "B": False} and not mixed["vl_k_cells"], mixed
     print("gate_identity_xrev self-test: this checkout vs itself passes (stub, reuse on); a "
-          "flipped byte in a part and in a results.json each fail; the rejection predicate")
+          "flipped byte in a part and in a results.json each fail; the rejection predicate; "
+          "a snapshot without --vl-k: the other's rejection still runs, no lock_k4 cell")
 
 
 def main(argv=None):

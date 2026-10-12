@@ -1,11 +1,13 @@
 #!/bin/sh
 # Overnight speed queue: tasks/todo_overnight_speed.md §6 (gates §5; decisions by overnight_speed_lib.py).
 #
-# Usage (from the checkout root: tree clean, HEAD == origin/<branch>, PRE an ancestor of TIP, TIP of HEAD):
+# Usage (from the checkout root: branch research/overnight-speed, tree clean, HEAD ==
+# origin/research/overnight-speed, PRE an ancestor of TIP, TIP of HEAD):
 #   PRE=<sha> TIP=<sha> nohup sh bench/batched_mcts/run_overnight_speed.sh > /dev/null 2> ~/Desktop/overnight_speed_launch.err &
 # then, after 2 min: the PID is alive and $OUT/overnight.log says 'pre-flight passed'; an error
 # before the log opens (bad env, OUT exists) is in overnight_speed_launch.err.
 # Dry run (§6, from a scratch clone): STUB=1 DRY=1 COOL_S=5 PRE=.. TIP=.. OUT=.. RES=.. sh bench/batched_mcts/run_overnight_speed.sh
+# Self-test (quoting: quarantine and lib with spaces in the paths): sh bench/batched_mcts/run_overnight_speed.sh --self-test <dir>
 #
 # Snapshots (git archive, each with .source_rev): $OUT/src_pre (PRE), $OUT/src_tip (TIP) and
 # $OUT/src_tools (HEAD: these tools; PRE and TIP may predate them). Every engine run has cwd and
@@ -20,9 +22,11 @@
 #          NO_PIPELINE=1 (item 2 out) -> E0 F0 F0 E0; both -> skipped. Then PROD = `lib prod`
 #          (--mps-freeze F_sp if D1 passed else off; --pipeline on if D3 passed else off).
 #   vl     PRE under PROD: K1 V4 V46 V46 V4 K1 (--vl-k 1 / --vl-k 4 --vl-frac 1.0 / --vl-k 4 --vl-frac 0.6)
-#   py     under PROD: PRE TIP TIP PRE
-#   ar     PRE: blocks 1-6 of (cpu, cand) in the manifest's pre-drawn order; then one spare block
-#          (7, 8: at most 2, orders pre-drawn) per block 1-6 with an unclean or missing arm
+#   py     under PROD: PRE TIP TIP PRE. It runs whatever bundle G2 says, but decide's D4 is
+#          NOT PASSED whenever a bundle G2 (C9 / C7b / C8) did not pass (the py ratio is reported)
+#   ar     PRE: blocks 1-6 of (cpu, cand) in the manifest's pre-drawn order; then the spare blocks
+#          7, 8 (orders pre-drawn), in order, while fewer than 6 blocks are clean: a spare counts
+#          only if it is clean, so a dirty spare 7 is followed by spare 8
 # Cells (run_6d.sh): 8 workers, --games 4096 --chunk 512 --seed 11 --device mps --lockstep on
 #   --lockstep-games 64, tree reuse on (the default); one rerun (<slot>r) per unclean cell, at the
 #   end of its item. Names <item>_<slot>[r]_$TAG, e.g. sp_E0_1_$TAG (overnight_speed_lib's).
@@ -32,18 +36,21 @@
 # Every run: pgroup.py run with a hang watchdog (micro 30, cell 70, arena 60 min; exit 124 = hung,
 # a failure). After each run: lib validate-* (source revision, model, every game, flags). A failed
 # run or check quarantines its RES files to $OUT/failed_<name>/ and stops the queue; with STUB=1
-# the queue goes on with the next run, so a dry run shows every item. The teardown runs
-# `lib decide` (also after a stop) -> $RES/decisions_$TAG.json and copies the log to
+# the queue goes on with the next run, so a dry run shows every item. A run cut off by a signal
+# or a stop is quarantined the same way in the teardown, before decide. The teardown runs
+# `lib decide` (also after a stop; an unreadable file -> that gate INCONCLUSIVE, decisions always
+# written) -> $RES/decisions_$TAG.json and copies the log to
 # $RES/overnight_speed_$TAG.log. Exit 0 = every run passed and decide wrote; 1 = any failure;
 # 143 = signal.
 #
 # Env: PRE, TIP (required; PRE = the commit before the bundle, TIP = C8); TAG (default today,
 #   YYYYmmdd); OUT (default ~/Desktop/overnight_speed_$TAG.noindex; must not exist); RES (default
 #   bench/batched_mcts/results/overnight_speed); ITEMS; NO_PIPELINE (0; 1 = item 2 out); AR_SEED
-#   (0: the arena order draw); a CPU arena arm right after an MPS run waits max(COOL_S, 90 s); dry runs only: STUB=1 (cells --games 64 --chunk 8, 16-game arenas,
-#   micro_mps --seconds 1 --repeats 1, micro_bundle --quick), COOL_S (120), DRY=1 (dirty tree,
-#   HEAD != origin, no fetch, battery, Jupyter, vl without --vl-k: warnings; leftovers neither
-#   checked nor killed, since other sessions may run).
+#   (0: the arena order draw); a CPU arena arm right after an MPS run waits max(COOL_S, 90 s);
+#   dry runs only: STUB=1 (needs DRY=1; cells --games 64 --chunk 8, 16-game arenas, micro_mps
+#   --seconds 1 --repeats 1, micro_bundle --quick), COOL_S (120), DRY=1 (dirty tree, another
+#   branch, HEAD != origin, no fetch, battery, Jupyter, vl without --vl-k: warnings; leftovers
+#   neither checked nor killed, since other sessions may run).
 set -u
 NEW=$(cd "$(dirname "$0")/../.." && pwd)
 PY=/opt/anaconda3/envs/chess/bin/python
@@ -53,7 +60,35 @@ MODEL_B=$EI/gen_00/model.pth; MODEL_B_SHA=8ab599c0fc96071c
 POS_REL=bench/batched_mcts/results/mcts_speed/arena_s2rec_B64_20261006.results.json  # micro_bundle positions
 LEFT_RE='chess_engine\.selfplay_gen|multiprocessing\.|match\.py|micro_mps\.py|micro_bundle\.py'
 MIN_FREE_GB=20
-[ -n "${PRE:-}" ] && [ -n "${TIP:-}" ] || { sed -n 4,8p "$0" >&2; exit 2; }
+BRANCH_WANT=research/overnight-speed
+
+log() { echo "[$(date '+%F %T')] $*"; }
+lib() { "$PY" "$T/overnight_speed_lib.py" "$@"; }  # T: the tools snapshot (set in the pre-flight)
+quarantine() {  # quarantine <name> <dir>: move the run's RES files (6d_<name>.*, arena_<name>.*, <name>.*) to dir
+  mkdir -p "$2" || log "quarantine: cannot make $2"
+  for q_f in "$RES/6d_$1".* "$RES/arena_$1".* "$RES/$1".*; do
+    [ -e "$q_f" ] || continue  # an unmatched glob stays literal
+    mv "$q_f" "$2/" 2>/dev/null || { log "quarantine: cannot move $q_f; deleting"; rm -f "$q_f"; }
+    [ -e "$q_f" ] && log "QUARANTINE FAILED: $q_f still in RES"
+  done
+}
+if [ "${1:-}" = --self-test ]; then  # quarantine and lib with spaces in RES, the target and T
+  [ -n "${2:-}" ] || { echo "usage: $0 --self-test <dir>" >&2; exit 2; }
+  st=$2/"self test"; RES=$st/"r e s"; T=$st/"tools dir"; n=sp_E0_1_T
+  mkdir -p "$RES" && ln -s "$(cd "$(dirname "$0")" && pwd)" "$T" || exit 1
+  for f in "6d_$n.meta.json" "6d_$n.samples.jsonl" "arena_$n.log" "$n.json" "6d_sp_E0_1r_T.meta.json"; do
+    echo x > "$RES/$f" || exit 1
+  done
+  quarantine "$n" "$st/failed $n" > /dev/null
+  q_n=0; for f in "$st/failed $n"/*; do [ -e "$f" ] && q_n=$((q_n + 1)); done
+  [ "$q_n" = 4 ] && [ -e "$RES/6d_sp_E0_1r_T.meta.json" ] && [ ! -e "$RES/6d_$n.meta.json" ] \
+    || { echo "run_overnight_speed self-test: quarantine moved $q_n of 4 files" >&2; exit 1; }
+  lib manifest "$RES/manifest_T.json" 0 items=ar > /dev/null && o=$(lib orders "$RES/manifest_T.json") \
+    && set -- $o && [ $# = 8 ] || { echo "run_overnight_speed self-test: lib failed with spaces" >&2; exit 1; }
+  echo "run_overnight_speed self-test: quarantine (4 files moved, the rerun's kept) and lib with spaces in RES, the target and the tools path"
+  exit 0
+fi
+[ -n "${PRE:-}" ] && [ -n "${TIP:-}" ] || { sed -n 4,9p "$0" >&2; exit 2; }
 TAG=${TAG:-$(date +%Y%m%d)}
 OUT=${OUT:-$HOME/Desktop/overnight_speed_$TAG.noindex}
 RES=${RES:-$NEW/bench/batched_mcts/results/overnight_speed}
@@ -62,6 +97,7 @@ STUB=${STUB:-0}; DRY=${DRY:-0}; COOL_S=${COOL_S:-120}; NO_PIPELINE=${NO_PIPELINE
 for v in "STUB=$STUB" "DRY=$DRY" "NO_PIPELINE=$NO_PIPELINE"; do
   case ${v#*=} in 0|1) ;; *) echo "${v%%=*} must be 0 or 1" >&2; exit 2 ;; esac
 done
+[ "$STUB" = 1 ] && [ "$DRY" = 0 ] && { echo "STUB=1 needs DRY=1 (stub sizes are a dry run, never evidence)" >&2; exit 2; }
 LAST=0
 for it in $ITEMS; do  # a subset of 'sp vl py ar', in that order, each once
   case $it in sp) i=1 ;; vl) i=2 ;; py) i=3 ;; ar) i=4 ;; *) echo "unknown item $it" >&2; exit 2 ;; esac
@@ -90,7 +126,6 @@ PREFLIGHT_OK=0; IPID=; STOP=; STATUS=; CODE=0; FIRST=1; RUNNING=0; LOG=$OUT/over
 F_SP=none; F_AR=none; NET=off; PIPE=off
 
 exec 3>&2
-log() { echo "[$(date '+%F %T')] $*"; }
 status() { STATUS="$STATUS
   $*"; log "ITEM $*"; }
 bad() { [ "$CODE" -eq 0 ] && CODE=1; }
@@ -106,13 +141,17 @@ teardown() {
     log "teardown: stopping the running run (supervisor $IPID)"; kill -TERM "$IPID"; wait "$IPID"
   fi
   if [ $PREFLIGHT_OK -eq 1 ]; then
+    if [ $RUNNING -eq 1 ]; then  # cut off: its RES files may be partial; keep them out of decide
+      status "$r_name CUT OFF (quarantined to $OUT/failed_$r_name)"; bad
+      quarantine "$r_name" "$OUT/failed_$r_name"
+    fi
     if [ "$DRY" = 0 ]; then
       if [ $RUNNING -eq 1 ]; then  # a run was cut off: its stragglers are ours
         $PY "$T/pgroup.py" leftovers --kill --pattern "$LEFT_RE" || log "teardown: leftover kill failed"
       fi
       $PY "$T/pgroup.py" leftovers --pattern "$LEFT_RE" || { log "teardown: LEFTOVERS REMAIN"; bad; }
     fi
-    if $LIB decide "$RES" "$TAG"; then
+    if lib decide "$RES" "$TAG"; then
       $PY -c "import json, sys; [print('  ' + g['line']) for g in json.load(open(sys.argv[1]))['gates']]" \
         "$RES/decisions_$TAG.json" || bad
     else
@@ -145,10 +184,12 @@ snapshot() {  # tracked edits and untracked files outside RES, and the diff's ha
 }
 [ -z "$(git status --porcelain --untracked-files=all)" ] || warn_or_fail "tree not clean: $(git status --short | head -5)"
 BRANCH=$(git rev-parse --abbrev-ref HEAD)
-if perl -e 'alarm 60; exec @ARGV' git fetch -q origin "$BRANCH" 2>/dev/null; then
-  [ "$(git rev-parse HEAD)" = "$(git rev-parse "origin/$BRANCH" 2>/dev/null)" ] || warn_or_fail "HEAD != origin/$BRANCH"
+[ "$BRANCH" = "$BRANCH_WANT" ] || warn_or_fail "branch $BRANCH != $BRANCH_WANT"
+if perl -e 'alarm 60; exec @ARGV' git fetch -q origin "$BRANCH_WANT" 2>/dev/null; then
+  [ "$(git rev-parse HEAD)" = "$(git rev-parse "origin/$BRANCH_WANT" 2>/dev/null)" ] \
+    || warn_or_fail "HEAD $(git rev-parse --short HEAD) != origin/$BRANCH_WANT $(git rev-parse --short "origin/$BRANCH_WANT" 2>/dev/null)"
 else
-  warn_or_fail "git fetch origin $BRANCH failed or took > 60 s"
+  warn_or_fail "git fetch origin $BRANCH_WANT failed or took > 60 s"
 fi
 HEAD0=$(git rev-parse HEAD); H=$(git rev-parse --short HEAD)
 PRE_C=$(git rev-parse --verify -q "$PRE^{commit}") || fail_preflight "PRE $PRE is not a commit"
@@ -175,7 +216,6 @@ for s in "$PRE_SNAP:$PRE_C" "$TIP_SNAP:$TIP_C" "$TOOLS:$HEAD0"; do
     || fail_preflight "snapshot $d of $c failed"
 done
 PRE_REV=$(cat "$PRE_SNAP/.source_rev"); TIP_REV=$(cat "$TIP_SNAP/.source_rev")
-LIB="$PY $T/overnight_speed_lib.py"
 POS_JSON=$TOOLS/$POS_REL
 [ -s "$POS_JSON" ] || fail_preflight "no micro_bundle positions file $POS_REL in HEAD"
 if has vl && ! grep -q -- "--vl-k" "$PRE_SNAP/chess_engine/selfplay_gen.py"; then
@@ -185,13 +225,15 @@ for t in overnight_speed_lib.py summarize_arena.py compare_parts.py pgroup.py mi
   (cd "$TOOLS" && PYTHONPATH=. $PY "bench/batched_mcts/$t" --test > "$OUT/test_$t.log" 2>&1) \
     || fail_preflight "$t --test failed (see $OUT/test_$t.log)"
 done
+sh "$T/run_overnight_speed.sh" --self-test "$OUT" > "$OUT/test_run_overnight_speed.sh.log" 2>&1 \
+  || fail_preflight "run_overnight_speed.sh --self-test failed (see $OUT/test_run_overnight_speed.sh.log)"
 if [ "$DRY" = 1 ]; then
   log "DRY: leftover processes not checked (other sessions may run): $($PY "$T/pgroup.py" leftovers --pattern "$LEFT_RE|pytest" 2>&1 | tail -3 | tr '\n' ' ')"
 else
   $PY "$T/pgroup.py" leftovers --pattern "$LEFT_RE|pytest" || fail_preflight "leftover processes"
 fi
 MAN=$RES/manifest_$TAG.json
-$LIB manifest "$MAN" "$AR_SEED" "pre=$PRE_REV" "tip=$TIP_REV" "head=$H" "items=$ITEMS" \
+lib manifest "$MAN" "$AR_SEED" "pre=$PRE_REV" "tip=$TIP_REV" "head=$H" "items=$ITEMS" \
   "no_pipeline=$NO_PIPELINE" "arena_games=$GAMES" "stub=$STUB" "dry=$DRY" || fail_preflight "manifest failed"
 log "HEAD $H; PRE $PRE_REV; TIP $TIP_REV; models $MODEL_A_SHA / $MODEL_B_SHA; free disk $FREE_GB GB; top processes:"
 ps -Ao pid,%cpu,comm -r | head -8
@@ -203,12 +245,9 @@ check_source() {  # HEAD unchanged, no tracked edit, untracked only under RES
   [ "$(git rev-parse HEAD)" = "$HEAD0" ] || { STOP="HEAD moved: $(git rev-parse HEAD)"; return 1; }
   [ "$(snapshot)" = "$SNAP0" ] || { STOP="source identity: the checkout changed: $(git status --short | head -5)"; return 1; }
 }
-files_of() { ls "$RES/6d_$1".* "$RES/arena_$1".* "$RES/$1".* 2>/dev/null; }
 failed() {  # failed <name> <why>: quarantine its evidence; stop the queue unless STUB
   status "$1 FAILED ($2)"; bad
-  mkdir -p "$OUT/failed_$1" && for f in $(files_of "$1"); do mv "$f" "$OUT/failed_$1/"; done
-  for f in $(files_of "$1"); do log "quarantine: cannot move $f; deleting"; rm -f "$f"; done
-  for f in $(files_of "$1"); do log "QUARANTINE FAILED: $f still in RES"; done
+  quarantine "$1" "$OUT/failed_$1"
   if [ "$STUB" = 0 ]; then STOP="hard failure: $1: $2"; exit 1; fi
 }
 run_one() {  # run_one <name> <watchdog min> -- <cmd ...>: 0 ran and exited 0; 1 failed (quarantined)
@@ -237,7 +276,7 @@ cell() {  # cell <item> <slot> <snapshot> <rerun 0|1> <arm flags ...>
   c_item=$1; c_slot=$2; c_snap=$3; c_r=; [ "$4" = 1 ] && c_r=r; shift 4
   c_name=${c_item}_${c_slot}${c_r}_$TAG
   RUN_MPS=1; run_one "$c_name" $WD_CELL -- sh "$T/run_6d.sh" "$c_snap" "$MODEL_A" "$OUT/$c_name" "$RES" "$c_name" $CELL "$@" || return 1
-  $LIB validate-cell "$RES" "$c_name" "$(cat "$c_snap/.source_rev")" "$MODEL_A_SHA" -- $CELL "$@" \
+  lib validate-cell "$RES" "$c_name" "$(cat "$c_snap/.source_rev")" "$MODEL_A_SHA" -- $CELL "$@" \
     || { failed "$c_name" "evidence check"; return 1; }
   $PY "$T/summarize_6d.py" "$RES" "$c_name" || log "summarize_6d failed (informational)"  # header + one row
   status "$c_name OK"
@@ -250,7 +289,7 @@ block() {  # block <item> <flags fn> <snapshot fn> <slot ...>: each slot, then o
   for b_slot in "$@"; do
     b_arm=${b_slot%_*}; b_n=${b_item}_${b_slot}_$TAG
     [ -e "$RES/6d_$b_n.meta.json" ] || continue  # failed and quarantined: nothing to rerun
-    $LIB clean 6d "$RES" "$b_n" && continue
+    lib clean 6d "$RES" "$b_n" && continue
     log "$b_n not clean: one rerun"
     cell "$b_item" "$b_slot" "$($b_sf "$b_arm")" 1 $($b_ff "$b_arm")
   done
@@ -275,7 +314,7 @@ micro() {  # micro <name> <kind> <snapshot> <tool args ...>: one micro tool in a
   m_name=$1; m_kind=$2; m_snap=$3; shift 3
   RUN_MPS=0; [ "$m_kind" = micro_mps ] && RUN_MPS=1
   run_one "$m_name" $WD_MICRO -- sh -c "$(in_snap)" sh "$m_snap" $PY "$@" || return 1
-  $LIB validate-micro "$RES/$m_name.json" "$m_kind" "$(cat "$m_snap/.source_rev")" "$MODEL_A_SHA" \
+  lib validate-micro "$RES/$m_name.json" "$m_kind" "$(cat "$m_snap/.source_rev")" "$MODEL_A_SHA" \
     || { failed "$m_name" "evidence check"; return 1; }
   status "$m_name OK"
 }
@@ -286,14 +325,14 @@ arena_arm() {  # arena_arm <block> <cpu|cand>
   else a_flags="--device mps --workers 8 --lockstep on --lockstep-games 64 --mps-freeze $CAND_FREEZE"; fi
   run_one "$a_name" $WD_ARENA -- sh "$T/run_arena.sh" "$PRE_SNAP" "$RES" "$a_name" $ARENA $a_flags
   a_rc=$?; MIN_GAP_S=0; [ $a_rc = 0 ] || return 1
-  $LIB validate-arena "$RES" "$a_name" "$GAMES" "$PRE_REV" -- $ARENA $a_flags \
+  lib validate-arena "$RES" "$a_name" "$GAMES" "$PRE_REV" "$MODEL_A_SHA" "$MODEL_B_SHA" -- $ARENA $a_flags \
     || { failed "$a_name" "evidence check"; return 1; }
   status "$a_name OK"
 }
 block_clean() {  # block_clean <k>: both arms have evidence and are clean
   for bc_a in cpu cand; do
     [ -e "$RES/arena_ar_b$1_${bc_a}_$TAG.summary.json" ] || return 1
-    $LIB clean arena "$RES" "ar_b$1_${bc_a}_$TAG" || return 1
+    lib clean arena "$RES" "ar_b$1_${bc_a}_$TAG" || return 1
   done
 }
 
@@ -302,19 +341,19 @@ item_micro() {
   micro "micro_mps_$TAG" micro_mps "$PRE_SNAP" "$T/micro_mps.py" "$MODEL_A" "$RES/micro_mps_$TAG.json" $MICRO_MPS
   micro "micro_bundle_pre_$TAG" micro_bundle "$PRE_SNAP" "$T/micro_bundle.py" "$MODEL_A" "$POS_JSON" "$RES/micro_bundle_pre_$TAG.json" $MICRO_BUNDLE
   micro "micro_bundle_tip_$TAG" micro_bundle "$TIP_SNAP" "$T/micro_bundle.py" "$MODEL_A" "$POS_JSON" "$RES/micro_bundle_tip_$TAG.json" $MICRO_BUNDLE
-  FZ=$($LIB freeze "$RES/micro_mps_$TAG.json") || { log "lib freeze failed: F_sp and F_ar none"; FZ="none none"; }
+  FZ=$(lib freeze "$RES/micro_mps_$TAG.json") || { log "lib freeze failed: F_sp and F_ar none"; FZ="none none"; }
   set -- $FZ; F_SP=$1; F_AR=$2
   log "item 1 G2: F_sp $F_SP, F_ar $F_AR"
 }
 item_sp() {
   status "item sp"
-  sp_slots=$($LIB sp-slots "$F_SP" "$NO_PIPELINE") || { log "lib sp-slots failed: sp not run"; bad; return; }
+  sp_slots=$(lib sp-slots "$F_SP" "$NO_PIPELINE") || { log "lib sp-slots failed: sp not run"; bad; return; }
   [ -n "$sp_slots" ] || { status "sp SKIPPED: F_sp failed G2 and item 2 is out"; return; }
   log "sp slots: $sp_slots (F_sp $F_SP, NO_PIPELINE $NO_PIPELINE)"
   block sp sp_flags pre_snap $sp_slots
 }
 set_prod() {
-  P=$($LIB prod "$RES" "$TAG") || { log "lib prod failed: PROD falls back to E0"; P="off off"; bad; }
+  P=$(lib prod "$RES" "$TAG") || { log "lib prod failed: PROD falls back to E0"; P="off off"; bad; }
   set -- $P; NET=$1; PIPE=$2
   log "PROD: --mps-freeze $NET --pipeline $PIPE"
 }
@@ -323,14 +362,18 @@ item_py() { status "item py"; block py prod_flags py_snap $PY_SLOTS; }
 item_ar() {
   status "item ar"
   CAND_FREEZE=$F_AR; [ "$CAND_FREEZE" = none ] && CAND_FREEZE=off
-  orders=$($LIB orders "$MAN") || { log "lib orders failed: ar not run"; bad; return; }
+  orders=$(lib orders "$MAN") || { log "lib orders failed: ar not run"; bad; return; }
   log "ar orders (blocks 1-6, spares 7-8): $orders; cand --mps-freeze $CAND_FREEZE"
-  k=0; need=0
+  k=0; need=0  # need: clean blocks short of 6; only a clean spare reduces it
   for o in $orders; do
     k=$((k + 1))
-    if [ $k -gt 6 ]; then [ $need -gt 0 ] || break; need=$((need - 1)); log "spare block $k"; fi
+    if [ $k -gt 6 ]; then [ $need -gt 0 ] || break; log "spare block $k ($need clean block(s) short)"; fi
     for a in $(echo "$o" | tr , ' '); do arena_arm "$k" "$a"; done
-    if [ $k -le 6 ] && ! block_clean "$k"; then need=$((need + 1)); log "block $k not clean or incomplete"; fi
+    if block_clean "$k"; then
+      [ $k -gt 6 ] && need=$((need - 1))
+    else
+      [ $k -le 6 ] && need=$((need + 1)); log "block $k not clean or incomplete"
+    fi
   done
 }
 

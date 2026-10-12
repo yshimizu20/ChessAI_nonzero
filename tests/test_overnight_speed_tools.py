@@ -24,3 +24,22 @@ def test_self_test(tool):
                        text=True, timeout=600)
     assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
     assert "self-test" in r.stdout, r.stdout[-2000:]
+
+
+def test_queue_self_test_with_spaces(tmp_path):
+    """run_overnight_speed.sh --self-test: quarantine and lib with spaces in every path."""
+    d = tmp_path / "a b"
+    d.mkdir()
+    script = os.path.join(ROOT, "bench", "batched_mcts", "run_overnight_speed.sh")
+    r = subprocess.run(["sh", script, "--self-test", str(d)], cwd=ROOT, capture_output=True,
+                       text=True, timeout=120)
+    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
+    assert "self-test" in r.stdout, r.stdout
+
+
+def test_queue_refuses_stub_without_dry():
+    script = os.path.join(ROOT, "bench", "batched_mcts", "run_overnight_speed.sh")
+    r = subprocess.run(["sh", script], cwd=ROOT, env=dict(os.environ, STUB="1", DRY="0", PRE="x",
+                                                          TIP="y"),
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 2 and "STUB=1 needs DRY=1" in r.stderr, (r.returncode, r.stderr)

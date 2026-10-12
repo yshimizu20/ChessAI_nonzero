@@ -14,7 +14,7 @@ Usage (any directory; the evidence paths are arguments):
   python overnight_speed_lib.py sp-slots <F_sp|none> <no_pipeline 0|1>   # the sp runs, in order
   python overnight_speed_lib.py validate-micro <out.json> <kind> <source_rev> <model sha prefix>
   python overnight_speed_lib.py validate-cell <res> <name> <source_rev> <model sha prefix> -- <selfplay flags>
-  python overnight_speed_lib.py validate-arena <res> <name> <games> <source_rev> -- <match.py flags>
+  python overnight_speed_lib.py validate-arena <res> <name> <games> <source_rev> <sha A> <sha B> -- <match.py flags>
   python overnight_speed_lib.py clean <6d|arena> <res> <name>   # exit 0 clean, 1 not clean
   python overnight_speed_lib.py prod <res> <tag>            # "NET PIPE" (PROD rule; fallback "off off")
   python overnight_speed_lib.py decide <res> <tag>          # writes <res>/decisions_<tag>.json
@@ -46,7 +46,12 @@ Verdicts: PASS, FAIL, INCONCLUSIVE (not clean after its rerun, or fewer than 6
 clean arena blocks), INVALID (a run did not finish, positions per game more
 than 5% apart, or a run's flags are not the configuration the gate names),
 INCOMPLETE (a planned run's evidence is missing: failed and quarantined, or
-never run), SKIPPED (not planned: the item is not in ITEMS, or a §6 fallback).
+never run), SKIPPED (not planned: the item is not in ITEMS, or a §6 fallback),
+NOT PASSED (D4 only: a bundle G2 did not pass; the py ratio is still reported).
+decide always writes decisions_<tag>.json: an evidence file it cannot read (cut
+off mid-write, malformed) makes the gates that read it INCONCLUSIVE, with the
+reason; an unreadable manifest makes every gate INCONCLUSIVE (PROD falls back
+to E0).
 """
 import contextlib
 import datetime
@@ -123,13 +128,22 @@ def arm_verdict(samples, wall, cpu_only):
                 contaminated=bool(v["contaminated"] or hot))
 
 
+def verdict_text(v):
+    """A sampler verdict in one line: the foreign-CPU, GPU and coverage numbers."""
+    def num(x, fmt):
+        return "-" if x is None else format(x, fmt)
+    return (f"contaminated {v['contaminated']}, unmonitored {v['unmonitored']}; foreign CPU: "
+            f"flagged {v['flagged_share']:.1%}, max {v['max_consecutive_flagged']} in a row; "
+            f"GPU: mean {num(v.get('gpu_util_mean'), '.0f')}%, max {num(v.get('gpu_util_max'), '.0f')}%"
+            + (f", > {GPU_IDLE_MAX}% streak after {GPU_SETTLE_S} s {v['gpu_hot_max_run']} "
+               f"(CPU arm, contaminated at {GPU_HOT_RUN})" if "gpu_hot_max_run" in v else "")
+            + f", missing GPU {v.get('missing_gpu', '-')}; coverage {v['coverage']:.0%}")
+
+
 def check_clean(runs):
     """runs: [(name, sample_verdict dict)]. AssertionError naming every run
     that is contaminated or unmonitored."""
-    bad = [f"{n} ({'contaminated' if v['contaminated'] else ''}"
-           f"{' unmonitored' if v['unmonitored'] else ''}; flagged {v['flagged_share']:.1%}, "
-           f"max {v['max_consecutive_flagged']} in a row, coverage {v['coverage']:.0%})"
-           for n, v in runs if v["contaminated"] or v["unmonitored"]]
+    bad = [f"{n} ({verdict_text(v)})" for n, v in runs if v["contaminated"] or v["unmonitored"]]
     assert not bad, "not clean: " + "; ".join(bad)
     print(f"clean: {len(runs)} runs ({', '.join(n for n, _ in runs)})")
 
@@ -141,23 +155,27 @@ def check_cell_finished(name, meta):
     assert meta.get("jobs_skipped") == 0 and "finished_utc" in meta and played == games, (
         f"{name}: jobs_skipped {meta.get('jobs_skipped')}, finished "
         f"{'finished_utc' in meta}, games kept + capped {played} != --games {games}")
-    print(f"finished: {name}: {played} games, {meta['positions']} positions")
+    print(f"finished: {name}: {played} games ({meta.get('games_kept', 0)} kept, "
+          f"{meta.get('capped', 0)} capped at max plies), {meta['positions']} positions")
 
 
 def check_arena_finished(name, summary, results, games):
-    """An arena ran all `games`, one result row per game index."""
+    """An arena ran all `games`, one result row per game index (a game cut at
+    max plies is unfinished, not missing: reported, not refused)."""
     idx = sorted(r[0] for r in results)
     assert summary["games"] == games and idx == list(range(games)), (
         f"{name}: summary games {summary['games']}, results rows {len(results)} "
-        f"(indices {idx[:3]}...{idx[-3:]}), want {games}")
-    print(f"finished: {name}: {games} games")
+        f"(indices {idx[:3]}...{idx[-3:]}), want {games}, one per index")
+    print(f"finished: {name}: {games} games ({summary.get('unfinished', '-')} unfinished at "
+          f"max plies)")
 
 
 def check_ppg(base_ppg, cand_ppg, label="", tol=PPG_TOL):
     """Positions per game of the candidate within `tol` of the base arm."""
-    d = cand_ppg / base_ppg - 1
-    assert abs(d) <= tol, (f"{label}: positions per game {cand_ppg:.2f} vs base "
-                           f"{base_ppg:.2f}: {d:+.1%} outside +/-{tol:.0%}")
+    d = cand_ppg / base_ppg - 1  # reported only: the test has no subtraction (exact edges)
+    assert (1 - tol) * base_ppg <= cand_ppg <= (1 + tol) * base_ppg, (
+        f"{label}: positions per game {cand_ppg:.2f} vs base "
+        f"{base_ppg:.2f}: {d:+.1%} outside +/-{tol:.0%}")
     print(f"positions per game {label}: {cand_ppg:.2f} vs {base_ppg:.2f} ({d:+.1%}, "
           f"within {tol:.0%})")
     return d
@@ -556,19 +574,69 @@ def decide_ar(res, tag, man, f_ar):
         return _gate("D2", s.args[0], s.args[1], ev)
 
 
+GATES = ("G2_F_sp", "G2_F_ar", "D1", "D3", "PROD", "G2_C9", "G2_C7b", "G2_C8",
+         "D5_V4", "D5_V46", "D5", "D4", "D2")
+
+
+def _unreadable(names, e):
+    """INCONCLUSIVE gates for evidence decide could not read (a file cut off
+    mid-write, malformed JSON, a missing key)."""
+    return [_gate(g, "INCONCLUSIVE", f"evidence unreadable: {type(e).__name__}: {e}")
+            for g in names]
+
+
+def _fallback_prod(why):
+    return _gate("PROD", "SET", f"--mps-freeze off --pipeline off ({why}; fallback E0)",
+                 net="off", pipeline="off")
+
+
+def decide_d4(res, tag, prod_flags, bundle):
+    """D4 (py: TIP vs PRE under PROD); NOT PASSED whenever a bundle G2 did not
+    pass, whatever the py ratio (still reported)."""
+    d4 = compare_cells(res, tag, "D4", "py", PY_ARMS, "PRE", "TIP", expect=lambda arm: prod_flags)
+    bad = [f"{g['gate']} {g['verdict']}" for g in bundle if g["verdict"] != "PASS"]
+    if not bad:
+        return d4
+    return _gate("D4", "NOT PASSED", f"bundle G2 failed for {', '.join(bad)}; py: {d4['line']}",
+                 d4["evidence"], py_verdict=d4["verdict"], **d4["numbers"])
+
+
 def decide(res, tag):
+    """Every gate of the plan -> <res>/decisions_<tag>.json, always written."""
     man_p = os.path.join(res, f"manifest_{tag}.json")
-    man = json.load(open(man_p))
-    items = man.get("items", "").split()
-    f_sp, f_ar, gates, (net, pipe) = decide_sp(res, tag, man)
-    gates += decide_bundle(res, tag)
+    try:
+        man = json.load(open(man_p))
+        items = man.get("items", "").split()
+    except Exception as e:  # noqa: BLE001 - every gate says why
+        out = {"tag": tag, "manifest": os.path.basename(man_p), "F_sp": None, "F_ar": None,
+               "prod": {"mps_freeze": "off", "pipeline": "off"},
+               "gates": [_fallback_prod("manifest unreadable") if g == "PROD" else
+                         _unreadable([g], e)[0] for g in GATES]}
+        return _write_decisions(res, tag, out)
+    try:
+        f_sp, f_ar, gates, (net, pipe) = decide_sp(res, tag, man)
+    except Exception as e:  # noqa: BLE001
+        f_sp = f_ar = None
+        net, pipe = "off", "off"
+        gates = _unreadable(("G2_F_sp", "G2_F_ar", "D1", "D3"), e) + [
+            _fallback_prod("sp evidence unreadable")]
+    try:
+        bundle = decide_bundle(res, tag)
+    except Exception as e:  # noqa: BLE001
+        bundle = _unreadable(("G2_C9", "G2_C7b", "G2_C8"), e)
+    gates += bundle
     prod_flags = {"mps_freeze": net, "pipeline": pipe}
     if "vl" in items:
         vl_flags = {"K1": {"vl_k": 1}, "V4": {"vl_k": 4, "vl_frac": 1.0},
                     "V46": {"vl_k": 4, "vl_frac": 0.6}}
         expect = lambda arm: dict(prod_flags, **vl_flags[arm])  # noqa: E731
-        d5 = [compare_cells(res, tag, f"D5_{a}", "vl", VL_ARMS, "K1", a, ppg_gate=False,
-                            expect=expect) for a in ("V4", "V46")]
+        d5 = []
+        for a in ("V4", "V46"):
+            try:
+                d5.append(compare_cells(res, tag, f"D5_{a}", "vl", VL_ARMS, "K1", a,
+                                        ppg_gate=False, expect=expect))
+            except Exception as e:  # noqa: BLE001
+                d5 += _unreadable([f"D5_{a}"], e)
         v = [g["verdict"] for g in d5]
         other = [x for x in v if x not in ("PASS", "FAIL")]
         overall = "PASS" if "PASS" in v else other[0] if other else "FAIL"
@@ -577,23 +645,32 @@ def decide(res, tag):
     else:
         gates.append(_gate("D5", "SKIPPED", "vl not in ITEMS"))
     if "py" in items:
-        gates.append(compare_cells(res, tag, "D4", "py", PY_ARMS, "PRE", "TIP",
-                                   expect=lambda arm: prod_flags))
+        try:
+            gates.append(decide_d4(res, tag, prod_flags, bundle))
+        except Exception as e:  # noqa: BLE001
+            gates += _unreadable(["D4"], e)
     else:
         gates.append(_gate("D4", "SKIPPED", "py not in ITEMS"))
     if "ar" in items:
-        gates.append(decide_ar(res, tag, man, f_ar))
+        try:
+            gates.append(decide_ar(res, tag, man, f_ar))
+        except Exception as e:  # noqa: BLE001
+            gates += _unreadable(["D2"], e)
     else:
         gates.append(_gate("D2", "SKIPPED", "ar not in ITEMS"))
     out = {"tag": tag, "manifest": os.path.basename(man_p),
-           "written_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
            "F_sp": f_sp, "F_ar": f_ar, "prod": {"mps_freeze": net, "pipeline": pipe},
            "gates": gates}
+    return _write_decisions(res, tag, out)
+
+
+def _write_decisions(res, tag, out):
+    out["written_utc"] = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
     path = os.path.join(res, f"decisions_{tag}.json")
     with open(path + ".tmp", "w") as f:
         json.dump(out, f, indent=1)
     os.replace(path + ".tmp", path)
-    print(f"decide: {len(gates)} gates -> {path}")
+    print(f"decide: {len(out['gates'])} gates -> {path}")
     return 0
 
 
@@ -622,7 +699,16 @@ def validate_cell(res, name, rev, sha, flags):
           + ("" if coll is None else f", vl_collisions {coll}"))
 
 
-def validate_arena(res, name, games, rev, flags):
+def _sha256(path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def validate_arena(res, name, games, rev, sha_a, sha_b, flags):
     p = os.path.join(res, f"arena_{name}")
     summary = json.load(open(p + ".summary.json"))
     results = json.load(open(p + ".results.json"))
@@ -630,7 +716,11 @@ def validate_arena(res, name, games, rev, flags):
     assert f": source {rev}:" in head, (name, "source", head)
     check_arena_finished(name, summary, results, int(games))
     want = _flag_pairs(flags)
-    want.pop("model_a", None), want.pop("model_b", None)  # resolved paths may differ in form
+    for side, sha in (("model_a", sha_a), ("model_b", sha_b)):
+        path = want.pop(side, None)  # the recorded path may differ in form: compare files
+        got = summary["args"][side]
+        assert path is None or os.path.realpath(got) == os.path.realpath(path), (name, side, got, path)
+        assert _sha256(got).startswith(sha), (name, side, "model sha", _sha256(got)[:16], sha)
     check_flags(name, summary["args"], want)
     print(f"  {name}: {summary['s_per_game']:.3f} s/game, W-L-D {summary['W']}-{summary['L']}-"
           f"{summary['D']}, Elo {summary['elo']} +/- {summary['elo_se']}")
@@ -648,9 +738,7 @@ def is_clean(kind, res, name):
     r = load_cell(res, name) if kind == "6d" else load_arena(res, name)
     assert r is not None, f"no evidence for {kind} {name} in {res}"
     v = r["verdict"]
-    print(f"clean {name}: {'yes' if r['clean'] else 'NO'} (contaminated {v['contaminated']}, "
-          f"unmonitored {v['unmonitored']}, flagged {v['flagged_share']:.1%}, max "
-          f"{v['max_consecutive_flagged']} in a row, coverage {v['coverage']:.0%})")
+    print(f"clean {name}: {'yes' if r['clean'] else 'NO'} ({verdict_text(v)})")
     return r["clean"]
 
 
@@ -702,15 +790,33 @@ def self_test():
         assert sample_verdict(samples(range(1, 11)), wall, True)["contaminated"]  # the old rule
         assert arm_verdict(samples((), foreign_at=range(1, 13)), wall, True)["contaminated"]
         assert not arm_verdict(samples((), foreign_at=range(1, 5)), wall, True)["contaminated"]
+        # the 12-in-a-row rule alone: 12 / 200 flagged (6% < 10%) -> contaminated; 11 -> clean
+        v = arm_verdict(samples((), n=200, foreign_at=range(50, 62)), 200 * INTERVAL_S, False)
+        assert v["contaminated"] and v["flagged_share"] <= 0.10 and v["max_consecutive_flagged"] == 12, v
+        assert not arm_verdict(samples((), n=200, foreign_at=range(50, 61)), 200 * INTERVAL_S,
+                               False)["contaminated"]
+        # a dirty line carries the GPU numbers (a GPU-only contamination is visible)
+        try:
+            check_clean([("g", arm_verdict(samples(range(20, 23)), wall, True))])
+            raise SystemExit("self-test: check_clean passed a GPU-contaminated CPU arm")
+        except AssertionError as e:
+            assert "GPU: mean" in str(e) and "streak after 60 s 3" in str(e) and "missing GPU 0" in str(e), e
         m = {"args": {"games": 64}, "games_kept": 60, "capped": 4, "jobs_skipped": 0,
              "finished_utc": "x", "positions": 9000, "wall_seconds": 100.0}
         check_cell_finished("m", m)
         _raises(check_cell_finished, "m", dict(m, capped=3))
+        _raises(check_cell_finished, "m", dict(m, games_kept=59))           # a game missing
         _raises(check_cell_finished, "m", dict(m, jobs_skipped=1))
         rows = [[g, True, "1-0", 9, "X", ["e2e4"]] for g in range(4)]
-        check_arena_finished("a", {"games": 4}, rows, 4)
+        check_arena_finished("a", {"games": 4, "unfinished": 1}, rows, 4)
         _raises(check_arena_finished, "a", {"games": 4}, rows[:3], 4)
+        _raises(check_arena_finished, "a", {"games": 4}, rows[:3] + rows[2:3], 4)  # index twice
+        _raises(check_arena_finished, "a", {"games": 3}, rows[:3], 4)
         check_ppg(100.0, 104.9)
+        check_ppg(100.0, 105.0), check_ppg(100.0, 95.0)                    # both exact edges
+        check_ppg(106.75, 1.05 * 106.75), check_ppg(106.75, 0.95 * 106.75)
+        _raises(check_ppg, 100.0, 105.0000001)
+        _raises(check_ppg, 100.0, 94.9999999)
         _raises(check_ppg, 100.0, 105.1)
         _raises(check_ppg, 100.0, 94.0)
         base = [dict(positions=1000, wall_seconds=10.0)] * 2
@@ -774,30 +880,104 @@ def self_test():
                                              "F0_2", "E0_2"]
         assert [sp_layout(f, n) for f, n in (("on", 0), (None, 0), ("on", 1), (None, 1))] == \
             ["full", "no_freeze", "no_pipeline", None]
-        # decide end to end on fake evidence: D1 pass, D3 fail, PROD (F, off); D2 pass
+        # the validators: provenance, every game, flags
+        with tempfile.TemporaryDirectory() as res:
+            _validator_cases(res)
+        # decide end to end on fake evidence: D1 pass, D3 fail, PROD (F, off); D2 pass;
+        # bundle G2 fails -> D4 NOT PASSED although py's ratio passes
+        def decided(res):
+            decide(res, "T")
+            return {g["gate"]: g["verdict"] for g in json.load(open(
+                os.path.join(res, "decisions_T.json")))["gates"]}
         with tempfile.TemporaryDirectory() as res:
             _fake_queue(res)
-            decide(res, "T")
-            got = {g["gate"]: g["verdict"] for g in json.load(open(
-                os.path.join(res, "decisions_T.json")))["gates"]}
+            got = decided(res)
+            # a cut-off write (truncated JSON) -> only that gate INCONCLUSIVE, decisions written
+            meta = os.path.join(res, "6d_py_TIP_1_T.meta.json")
+            text = open(meta).read()
+            open(meta, "w").write(text[:len(text) // 2])
+            cut = decided(res)
+            open(os.path.join(res, "manifest_T.json"), "w").write('{"items": "sp')
+            no_man = json.load(open(os.path.join(res, "decisions_T.json"))) if decided(res) else None
+        with tempfile.TemporaryDirectory() as res:
+            _fake_queue(res, bundle_ok=True)
+            ok = decided(res)
     want = {"G2_F_sp": "PASS", "G2_F_ar": "FAIL", "D1": "PASS", "D3": "FAIL", "PROD": "SET",
             "G2_C9": "FAIL", "G2_C7b": "FAIL", "G2_C8": "FAIL",
             "D5_V4": "INCOMPLETE", "D5_V46": "INCOMPLETE", "D5": "INCOMPLETE",
-            "D4": "SKIPPED", "D2": "PASS"}
+            "D4": "NOT PASSED", "D2": "PASS"}
     assert got == want, {k: (got.get(k), v) for k, v in want.items() if got.get(k) != v}
-    print("overnight_speed_lib self-test: freeze G2 (1.10x edge, tie, x 8), clean (CPU arm GPU rule: first 60 s skipped, 3 in a row; foreign-CPU rule as before), finished, "
-          "positions per game (5% edge), pos/s ratio (1.05 edge), sign-flip (6 in favour p = "
-          "1/64, mixed p > 0.05, all against p = 1), same moves (95% edge, by game index), "
-          "bundle G2 (1.3x edge, select not slower, absent), flags, PROD rule, arena orders "
-          "and decide on fake evidence: each passes clean and raises dirty")
+    assert cut == dict(want, D4="INCONCLUSIVE"), cut
+    assert ok == dict(want, G2_C9="PASS", G2_C7b="PASS", G2_C8="PASS", D4="PASS"), ok
+    assert [g["gate"] for g in no_man["gates"]] == list(GATES), no_man
+    assert all(g["verdict"] == ("SET" if g["gate"] == "PROD" else "INCONCLUSIVE")
+               for g in no_man["gates"]), no_man
+    assert no_man["prod"] == {"mps_freeze": "off", "pipeline": "off"}, no_man
+    print("overnight_speed_lib self-test: freeze G2 (1.10x edge, tie, x 8), clean (CPU arm "
+          "GPU rule: first 60 s skipped, 3 in a row; 12 in a row at 6% flagged; GPU numbers in "
+          "the dirty line), finished (a missing game, an index twice), positions per game (both "
+          "exact 5% edges), pos/s ratio (1.05 edge), sign-flip (6 in favour p = 1/64, mixed "
+          "p > 0.05, all against p = 1), same moves (95% edge, by game index), bundle G2 (1.3x "
+          "edge, select not slower, absent), flags, PROD rule, arena orders, validate-cell / "
+          "-arena / -micro (source, model sha, a missing game, flags) and decide on fake "
+          "evidence (D4 NOT PASSED on a failed bundle G2; a truncated file or manifest -> "
+          "INCONCLUSIVE, decisions written): each passes clean and raises dirty")
 
 
-def _fake_queue(res, tag="T"):
+def _validator_cases(res):
+    """validate_cell / validate_arena / validate_micro: clean passes; a wrong
+    source revision, model sha, a missing game and a wrong flag each raise."""
+    sha = "1ab412b3cbaed2ed" + "0" * 48
+    meta = {"source_rev": "abc1234", "model_sha256": sha, "games_kept": 60, "capped": 4,
+            "jobs_skipped": 0, "finished_utc": "x", "positions": 9000, "wall_seconds": 100.0,
+            "args": {"games": 64, "seed": 11, "device": "mps", "vl_k": 4, "vl_frac": 0.6}}
+    flags = ["--games", "64", "--seed", "11", "--workers", "8", "--vl-k", "4", "--vl-frac", "0.6"]
+
+    def cell(**kw):
+        json.dump(dict(meta, **kw), open(os.path.join(res, "6d_c.meta.json"), "w"))
+    cell()
+    validate_cell(res, "c", "abc1234", "1ab412b3", flags)
+    _raises(validate_cell, res, "c", "abc1235", "1ab412b3", flags)
+    _raises(validate_cell, res, "c", "abc1234", "8ab599c0", flags)
+    _raises(validate_cell, res, "c", "abc1234", "1ab412b3", flags[:-1] + ["1.0"])
+    cell(games_kept=59)
+    _raises(validate_cell, res, "c", "abc1234", "1ab412b3", flags)
+    ma, mb = (os.path.join(res, f"m{x}.pth") for x in "ab")
+    open(ma, "wb").write(b"a"), open(mb, "wb").write(b"b")
+    sa, sb = _sha256(ma)[:16], _sha256(mb)[:16]
+    rows = [[g, True, "1-0", 9, "X", ["e2e4"]] for g in range(4)]
+    args = {"model_a": ma, "model_b": mb, "games": 4, "device": "cpu", "cpu_freeze": "on"}
+    aflags = ["--model-a", ma, "--model-b", mb, "--games", "4", "--device", "cpu", "--cpu-freeze", "on"]
+
+    def arena(results=rows, **kw):
+        json.dump({"games": 4, "unfinished": 0, "s_per_game": 1.0, "W": 2, "L": 1, "D": 1,
+                   "elo": 88.7, "elo_se": 9.9, "args": dict(args, **kw)},
+                  open(os.path.join(res, "arena_a.summary.json"), "w"))
+        json.dump(results, open(os.path.join(res, "arena_a.results.json"), "w"))
+        open(os.path.join(res, "arena_a.log"), "w").write("run_arena: a: source abc1234: match.py\n")
+    arena()
+    validate_arena(res, "a", "4", "abc1234", sa, sb, aflags)
+    _raises(validate_arena, res, "a", "4", "abc1235", sa, sb, aflags)
+    _raises(validate_arena, res, "a", "4", "abc1234", sb, sb, aflags)          # model A's sha
+    _raises(validate_arena, res, "a", "4", "abc1234", sa, sa, aflags)          # model B's sha
+    _raises(validate_arena, res, "a", "4", "abc1234", sa, sb, aflags[:7] + ["mps"] + aflags[8:])
+    _raises(validate_arena, res, "a", "4", "abc1234", sa, sb, ["--model-a", mb] + aflags[2:])
+    arena(results=rows[:3])
+    _raises(validate_arena, res, "a", "4", "abc1234", sa, sb, aflags)          # a game missing
+    mp = os.path.join(res, "micro.json")
+    json.dump({"kind": "micro_bundle", "source_rev": "abc1234", "model_sha256": sha}, open(mp, "w"))
+    validate_micro(mp, "micro_bundle", "abc1234", "1ab412b3")
+    _raises(validate_micro, mp, "micro_mps", "abc1234", "1ab412b3")
+    _raises(validate_micro, mp, "micro_bundle", "abc1235", "1ab412b3")
+    _raises(validate_micro, mp, "micro_bundle", "abc1234", "8ab599c0")
+
+
+def _fake_queue(res, tag="T", bundle_ok=False):
     """Evidence for decide's self-test: micro F_sp on_cl / F_ar none, sp full layout
     (F0 +8% pos/s, F2 -1% vs F0; one F2 run contaminated and rerun clean), a PRE-only
-    bundle JSON (C9 absent), vl incomplete, py not in ITEMS, 6 arena blocks + 1 spare
-    (block 2 contaminated -> spare 7)."""
-    json.dump({"items": "sp vl ar", "no_pipeline": "0", "arena_games": "4"},
+    bundle JSON (C9 absent; bundle_ok: a passing pair), vl incomplete, py TIP +10% pos/s
+    under PROD (on_cl, off), 6 arena blocks + 1 spare (block 2 contaminated -> spare 7)."""
+    json.dump({"items": "sp vl py ar", "no_pipeline": "0", "arena_games": "4"},
               open(os.path.join(res, f"manifest_{tag}.json"), "w"))
     json.dump({"procs": 8, "summary": {
         "64": {"eager": {"us_per_call": 1200}, "on": {"us_per_call": 1150},
@@ -806,8 +986,13 @@ def _fake_queue(res, tag="T"):
                "on_cl": {"us_per_call": 470}}}},
         open(os.path.join(res, f"micro_mps_{tag}.json"), "w"))
     json.dump({"c9": {"encode_stack_us_per_board": 13.0, "create_state_batch": "absent"},
-               "c7b": {}, "c8": {}}, open(os.path.join(res, f"micro_bundle_pre_{tag}.json"), "w"))
-    json.dump({"c9": {"create_state_batch": "absent"}, "c7b": {}, "c8": {}},
+               "c7b": {"expand_us_per_node": 6.9, "select_us_per_node": 10.0},
+               "c8": {"collect_us_per_board": 50.0}},
+              open(os.path.join(res, f"micro_bundle_pre_{tag}.json"), "w"))
+    json.dump({"c9": {"create_state_batch": "present", "encode_batch_us_per_board": 5.0},
+               "c7b": {"expand_us_per_node": 1.4, "select_us_per_node": 9.0},
+               "c8": {"collect_us_per_board": 30.0}} if bundle_ok else
+              {"c9": {"create_state_batch": "absent"}, "c7b": {}, "c8": {}},
               open(os.path.join(res, f"micro_bundle_tip_{tag}.json"), "w"))
     sample = {"utc": "t", "load_avg": [1, 1, 1], "gpu_util_pct": 50, "sampler_pid": 1,
               "run": [], "top": []}
@@ -825,6 +1010,14 @@ def _fake_queue(res, tag="T"):
         rows = [hot] * 20 if slot == "F2_1" else [sample] * 20
         with open(os.path.join(res, name + ".samples.jsonl"), "w") as f:
             f.writelines(json.dumps(s) + "\n" for s in rows)
+    for slot in slots(PY_ARMS):
+        meta = {"positions": 1000, "wall_seconds": 100.0 if slot.startswith("PRE") else 1000 / 11,
+                "games_kept": 10, "capped": 0, "jobs_skipped": 0, "finished_utc": "x",
+                "args": {"games": 10, "mps_freeze": "on_cl", "pipeline": "off"}}
+        name = f"6d_py_{slot}_{tag}"
+        json.dump(meta, open(os.path.join(res, name + ".meta.json"), "w"))
+        with open(os.path.join(res, name + ".samples.jsonl"), "w") as f:
+            f.writelines(json.dumps(sample) + "\n" for _ in range(20))
     moves = [[g, g % 2 == 0, "1-0", 3, "X", ["e2e4", "e7e5", "d2d4"]] for g in range(4)]
     for k in range(1, 8):
         for arm, sec in (("cpu", 40.0), ("cand", 20.0 + k)):
