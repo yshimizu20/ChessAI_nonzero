@@ -64,7 +64,8 @@ differently.
 
 Virtual loss (a search with vl_k > 1; plan §4 step 3): such a search's
 request may be a LIST of `(board, True)` (several leaves of one search,
-mcts.search_coroutine). Every step flattens the positions of all requests
+mcts.search_coroutine; the driver creates every search with batched=True,
+which a vl_k > 1 search requires). Every step flattens the positions of all requests
 of a group (halves=2: of a half) into one evaluator call, in `live` order, a
 list request's boards in its order, and splits the outputs back: a list
 request gets the list of its outputs. The output count is checked against
@@ -127,7 +128,7 @@ class _Games:
                 # A statement, not an assert: python -O would strip the pop.
                 if kwargs.pop("prior_temp") != self.prior_temp:
                     raise ValueError("lockstep batches share one prior_temp")
-            search = search_coroutine(board, **kwargs)
+            search = search_coroutine(board, **kwargs, batched=True)  # list requests OK
             try:
                 live[key] = (game, search, model_idx, _boards_of(next(search)))
                 return

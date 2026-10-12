@@ -326,7 +326,7 @@ def test_collision_ends_the_step(net, tracker):
     """One legal move: walk 2 reaches walk 1's pending leaf. The step yields
     one leaf, the collision is counted, nothing stays reserved."""
     board = _board(fen=ONE_MOVE)
-    search = search_coroutine(board, num_simulations=2, vl_k=4)
+    search = search_coroutine(board, num_simulations=2, vl_k=4, batched=True)
     request = next(search)
     assert request[1] is False  # the root request stays a single tuple
     request = search.send(_answer(net, request))
@@ -343,34 +343,47 @@ def test_collision_ends_the_step(net, tracker):
     tracker.assert_clear()
 
 
-def test_terminal_inside_a_grouped_step(tracker):
-    """Mate in one, the mate second in prior: walk 1 reserves the decoy,
-    every later walk mates and backs up at once (a simulation each, no
-    reservation), until the budget is reached with the decoy pending."""
+def test_terminal_walks_count_toward_vl_k(tracker, monkeypatch):
+    """Mate in one, the mate second in prior, vl_k 4, 10 sims. Step 1: walk 1
+    reserves the decoy, walks 2-4 mate and back up at once; terminal walks
+    use up the step's 4, so the step yields the decoy alone with 3
+    simulations done. Steps 2 (4 mates) and 3 (2 mates, the budget) have no
+    pending leaf: they yield nothing, and the search ends at the send that
+    answers step 1."""
     board = _board(fen=MATE_IN_1)
     mate, decoy = board.parse_san("Ra8#"), board.parse_san("Kf1")
     moves = list(board.legal_moves)
     rest = 0.1 / (len(moves) - 2)
     priors = {m: 0.6 if m == decoy else 0.3 if m == mate else rest for m in moves}
-    search = search_coroutine(board, num_simulations=10, vl_k=4, repetition_draws=False)
+    walks, real_descend = [], mcts._descend
+
+    def descend(*args, **kw):
+        walks.append(len(tracker.trails))  # pending walks when this one starts
+        return real_descend(*args, **kw)
+
+    monkeypatch.setattr(mcts, "_descend", descend)
+    search = search_coroutine(board, num_simulations=10, vl_k=4, repetition_draws=False,
+                              batched=True)
     next(search)
     request = search.send((priors, 0.0))
     assert isinstance(request, list) and len(request) == 1
     assert request[0][0].fen() == _board("Kf1", fen=MATE_IN_1).fen()
+    assert len(walks) == 4  # vl_k walks, then the yield
     (trail,) = tracker.trails
     root = trail[0][0]
-    assert root.sum_n == 9 and root.children[mate].n == 9 and root.children[mate].w == 9.0
+    assert root.sum_n == 3 and root.children[mate].n == 3 and root.children[mate].w == 3.0
     assert root.children[mate].vl == 0 and root.children[decoy].vl == 1 and root.vl_n == 1
     with pytest.raises(StopIteration) as done:
         search.send([({m: 1.0 / 20 for m in request[0][0].legal_moves}, 0.5)])
-    assert done.value.value is root and root.sum_n == 10
+    assert done.value.value is root and root.sum_n == 10 and root.children[mate].n == 9
     assert root.children[decoy].n == 1 and root.children[decoy].w == -0.5
+    assert walks == [0, 1, 1, 1] + [0] * 6 and tracker.max_pending == 1
     _check_tree(root)
     tracker.assert_clear()
 
 
 def _grouped_request(net, board, **kw):
-    search = search_coroutine(board, num_simulations=12, vl_k=4, **kw)
+    search = search_coroutine(board, num_simulations=12, vl_k=4, batched=True, **kw)
     request = search.send(_answer(net, next(search)))
     assert isinstance(request, list) and len(request) == 4
     return search
@@ -427,14 +440,51 @@ def test_evaluator_error_through_the_driver_clears_the_counters(net, tracker, ha
 # 4. Refusals ---------------------------------------------------------------------
 
 def test_drive_and_run_search_refuse_vl(net, tracker):
-    with pytest.raises(ValueError, match="lockstep"):
-        drive(search_coroutine(_board("e4"), num_simulations=12, vl_k=4),
-              lambda board, need_value: policy_value_eval(net, board, CPU))
-    tracker.assert_clear()  # drive closed the search
+    calls = []
+
+    def evaluate(board, need_value):
+        calls.append(board)
+        return policy_value_eval(net, board, CPU)
+
+    with pytest.raises(ValueError, match="lockstep driver only"):
+        drive(search_coroutine(_board("e4"), num_simulations=12, vl_k=4), evaluate)
+    assert calls == []  # refused on the first next(), before the root request
+    tracker.assert_clear()
     with pytest.raises(ValueError, match="vl_k must be 1"):
         run_search(net, _board("e4"), CPU, num_simulations=12, vl_k=4)
     with pytest.raises(ValueError, match="vl_k must be 1"):
         selfplay_gen.play_one_game(net, CPU, 0, _cfg())
+
+
+def test_drive_refuses_vl_even_without_a_request(tracker):
+    """A reused mate-in-one root whose new walks all mate makes no request at
+    all (no list could give it away); drive still refuses vl_k 4, on the
+    first next(), and the root is untouched. Control: vl_k 1 really passes
+    through drive without a request, and so does vl_k 4 with batched=True."""
+    board = _board(fen=MATE_IN_1)
+    mate = board.parse_san("Ra8#")
+    moves = list(board.legal_moves)
+    priors = {m: 0.9 if m == mate else 0.1 / (len(moves) - 1) for m in moves}
+    calls = []
+
+    def evaluate(b, need_value):
+        calls.append(b.fen())
+        return dict(priors), 0.0
+
+    root = drive(search_coroutine(board, num_simulations=5, repetition_draws=False), evaluate)
+    assert calls == [board.fen()] and root.sum_n == root.children[mate].n == 5
+    with pytest.raises(ValueError, match="lockstep driver only"):
+        drive(search_coroutine(board, num_simulations=9, repetition_draws=False,
+                               reuse_root=root, vl_k=4), evaluate)
+    assert root.sum_n == 5
+    assert drive(search_coroutine(board, num_simulations=9, repetition_draws=False,
+                                  reuse_root=root), evaluate) is root
+    with pytest.raises(StopIteration):
+        next(search_coroutine(board, num_simulations=13, repetition_draws=False,
+                              reuse_root=root, vl_k=4, batched=True))
+    assert calls == [board.fen()] and root.sum_n == root.children[mate].n == 13
+    _check_tree(root)
+    tracker.assert_clear()
 
 
 @pytest.mark.parametrize("kw", [dict(vl_k=0), dict(vl_frac=0.0), dict(vl_frac=1.5),
@@ -520,14 +570,15 @@ def test_cli_defaults_and_old_meta(model_path, tmp_path):
 
 @pytest.mark.parametrize("new, frac, want", [(10, 0.6, 6), (100, 0.6, 60), (10, 1.0, 10),
                                              (37, 0.6, 23), (1, 0.01, 1), (7, 0.5, 4),
-                                             (3, 0.3, 1), (100, 0.07, 7)])
+                                             (3, 0.3, 1), (100, 0.07, 7), (1, 1e-10, 1),
+                                             (10, 0.60000000001, 7), (100, 0.14, 14)])
 def test_grouped_sims(new, frac, want):
     assert _grouped_sims(new, frac) == want
 
 
 def _requests(net, board, sims, **kw):
     """Drive one vl search by hand. -> (root, list sizes, single leaf requests)."""
-    search = search_coroutine(board, num_simulations=sims, vl_k=4, **kw)
+    search = search_coroutine(board, num_simulations=sims, vl_k=4, batched=True, **kw)
     sizes, singles = [], 0
     try:
         request = next(search)

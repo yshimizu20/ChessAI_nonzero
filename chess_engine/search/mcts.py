@@ -77,12 +77,15 @@ and `value_model`.
 
 Virtual loss (`vl_k > 1`, lockstep only; plan: tasks/todo_overnight_speed.md
 §2 "C4" and §4 step 3 in the main checkout). During the first `vl_frac` of a
-search's new simulations, each step collects up to `vl_k` walks and yields
-them as ONE request, a list of `(leaf board, True)`, answered by a list of
-`(priors, value)` in the same order. Each walk to a non-terminal leaf
-reserves its path: `edge.vl += 1` on every edge of its trail and
-`node.vl_n += 1` on every node it leaves, so `_select_vl` makes the next
-walk of the step see each reserved visit as a loss and take another path.
+search's new simulations, each step makes up to `vl_k` walks (each one
+counts, a terminal one too) and yields their pending leaves as ONE request,
+a list of `(leaf board, True)`, answered by a list of `(priors, value)` in
+the same order; a step with no pending leaf yields nothing. Only the
+lockstep driver creates such a search (`batched=True`); without it
+`vl_k > 1` raises. Each walk to a non-terminal leaf reserves its path:
+`edge.vl += 1` on every edge of its trail and `node.vl_n += 1` on every
+node it leaves, so `_select_vl` makes the next walk of the step see each
+reserved visit as a loss and take another path.
 A walk that reaches a terminal backs up at once (it reserves nothing); a
 walk that reaches a leaf already pending in the step is a collision: it is
 counted (`root.vl_collisions`), reserves nothing, and ends the step's
@@ -97,6 +100,7 @@ changes a counter. It changes the search, so it is measured for speed first.
 """
 
 import math
+from decimal import Decimal
 
 import numpy as np
 import torch
@@ -340,11 +344,11 @@ def _release(trail):
 
 
 def _grouped_sims(new, vl_frac):
-    """How many of a search's `new` simulations are grouped:
-    ceil(vl_frac * new), the product rounded to 9 decimals first so a float
-    product just above an integer (0.07 * 100 = 7.000000000000001) does not
-    ceil one past it."""
-    return min(new, math.ceil(round(vl_frac * new, 9)))
+    """How many of a search's `new` simulations are grouped: the exact
+    ceil(vl_frac * new) of vl_frac as written (its shortest decimal, str), so
+    0.07 * 100 is 7 (the float product 7.000000000000001 would ceil to 8),
+    1e-10 * 1 is 1 and 0.60000000001 * 10 is 7 (no rounding hides them)."""
+    return min(new, math.ceil(Decimal(str(float(vl_frac))) * new))
 
 
 def subtree(root, moves):
@@ -468,17 +472,23 @@ def _grouped_steps(root, b, c_puct, repetition_draws, pre_root, root_key, vl_k, 
     root, and is back at the root at every yield. -> (simulations run, which
     is `grouped`; collisions).
 
-    Never more than `grouped` simulations: a step stops collecting when the
-    simulations done plus its pending walks reach it. Every step makes
-    progress: its first walk cannot collide (nothing is pending yet), so it
-    either backs up a terminal or becomes a pending leaf.
+    Every walk counts toward a step's vl_k: one to a pending leaf, one to a
+    terminal (backed up at once) and a collision alike. A step ends after
+    vl_k walks, at a collision, or when the simulations done plus its
+    pending walks reach `grouped` (never more than `grouped` simulations); a
+    step that ends with no pending leaf (every walk hit a terminal) yields
+    nothing and the next step starts. Every step makes progress: its first
+    walk cannot collide (nothing is pending yet), so it either backs up a
+    terminal or becomes a pending leaf.
     """
     done = collisions = 0
     reserved = []  # this step's pending walks: (trail, leaf, leaf board), reserved
     try:
         while done < grouped:
             pending = set()  # leaf nodes of `reserved` (one node per path)
-            while done + len(reserved) < grouped and len(reserved) < vl_k:
+            walks = 0  # this step's walks: pending, terminal and collision
+            while walks < vl_k and done + len(reserved) < grouped:
+                walks += 1
                 path = _Path(pre_root, root_key) if repetition_draws else None
                 trail, leaf = _descend(root, b, c_puct, path, vl=True)
                 try:
@@ -499,15 +509,15 @@ def _grouped_steps(root, b, c_puct, repetition_draws, pre_root, root_key, vl_k, 
             if not reserved:  # every walk of the step ended at a terminal
                 continue
             outs = yield [(leaf_board, True) for _, _, leaf_board in reserved]
-            walks, reserved = reserved, []
-            for trail, _, _ in walks:
+            step, reserved = reserved, []
+            for trail, _, _ in step:
                 _release(trail)
-            if len(outs) != len(walks):
-                raise ValueError(f"{len(outs)} outputs for {len(walks)} positions")
-            for (trail, leaf, _), (priors, value) in zip(walks, outs):
+            if len(outs) != len(step):
+                raise ValueError(f"{len(outs)} outputs for {len(step)} positions")
+            for (trail, leaf, _), (priors, value) in zip(step, outs):
                 _expand_with(leaf, priors)
                 _backup(trail, value)
-            done += len(walks)
+            done += len(step)
     finally:  # close() or an exception at the yield: no reservation outlives the step
         for trail, _, _ in reserved:
             _release(trail)
@@ -516,7 +526,7 @@ def _grouped_steps(root, b, c_puct, repetition_draws, pre_root, root_key, vl_k, 
 
 def search_coroutine(board, num_simulations=100, c_puct=1.5, dirichlet_eps=0.0,
                      dirichlet_alpha=0.3, generator=None, repetition_draws=True,
-                     reuse_root=None, vl_k=1, vl_frac=1.0):
+                     reuse_root=None, vl_k=1, vl_frac=1.0, *, batched=False):
     """The search of run_search as a generator (see run_search for the
     arguments; prior_temp, prior_reshape and value_model belong to the
     evaluator).
@@ -544,11 +554,19 @@ def search_coroutine(board, num_simulations=100, c_puct=1.5, dirichlet_eps=0.0,
     simulations stay single requests. The root's vl_collisions is set to the
     number of walks that hit a leaf already pending. vl_k == 1 (the default)
     is the search above, unchanged: no counter is read or changed.
+
+    batched (keyword only): True only from the lockstep driver, which takes
+    list requests. vl_k > 1 without it raises ValueError on the first next(),
+    before any request, so a search that would never yield a list (every
+    walk a terminal) cannot pass through drive or run_search either.
     """
     if num_simulations < 1:
         raise ValueError("num_simulations must be >= 1")
     if vl_k < 1 or not 0 < vl_frac <= 1:
         raise ValueError(f"need vl_k >= 1 and 0 < vl_frac <= 1, got {vl_k}, {vl_frac}")
+    if vl_k > 1 and not batched:
+        raise ValueError(f"vl_k > 1 (got {vl_k}) runs in the lockstep driver only "
+                         "(batched=True): it yields list requests")
     if board.is_game_over() or not any(board.legal_moves):
         raise ValueError("No legal moves in this position")
 
@@ -634,16 +652,14 @@ def drive(search, evaluate):
     -> its return value (the root). StopIteration is caught only around
     next()/send(), never around the evaluator: an evaluator that raised
     StopIteration would otherwise pass for a finished search. One position
-    per request: a list request (a vl_k > 1 search) raises ValueError."""
+    per request: a vl_k > 1 search refuses to run without batched=True
+    (search_coroutine), so a list request cannot reach here."""
     try:
         request = next(search)
     except StopIteration as done:
         return done.value
     while True:
-        if isinstance(request, list):
-            search.close()
-            raise ValueError("drive evaluates one position per request; a vl_k > 1 "
-                             "search needs the lockstep driver")
+        assert not isinstance(request, list), "drive got a list request (vl_k > 1)"
         result = evaluate(*request)
         try:
             request = search.send(result)
