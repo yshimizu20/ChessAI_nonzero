@@ -29,12 +29,19 @@ machine, no evidence file in the repo) ran 176.3 pos/s frozen vs 103.6 eager
 from eager (~1e-5), so its parts are not byte-comparable with an eager run's;
 --cpu-freeze off restores the eager net (what revisions before this flag ran).
 
+--mps-freeze {off,on,on_cl} (default off; --device mps only, other devices
+ignore it): workers load play.load_model(mps_freeze=...), a traced and frozen
+copy of the net on MPS (play.freeze_for_device; on_cl = channels_last). It
+rounds differently from the eager MPS net (<= 6e-6 on gen_03), so its parts
+are not byte-comparable with an off run's. Speed is the open question of
+tasks/todo_overnight_speed.md (D1); off is what revisions before this flag ran.
+
 --lockstep on (default off): each worker plays --lockstep-games games of its
 chunk at once. Every step collects the one position each game's search is
 waiting on and evaluates all of them in ONE batched forward
 (inference.policy_value_eval_batch); a finished game is replaced from the
 chunk at once. Each game's search is unchanged (mcts.search_coroutine:
-simulations stay sequential, no virtual loss) and draws from its own
+simulations stay sequential, no virtual loss unless --vl-k > 1) and draws from its own
 generator, so with identical evaluator outputs the parts are byte-identical
 to --lockstep off. A batched forward is not bit-identical to batch-1
 forwards, though (~1e-5 in logits on MPS, ~1e-4 batched on CPU), so a
@@ -54,12 +61,44 @@ of a worker's time is per-evaluation work, not the per-call MPS cost, and at
 Peak RSS per worker rose from ~455 MB at --chunk 128 to ~1165 MB at 512;
 a linear estimate from those two points is ~1.85 MB per game of --chunk.
 
+--pipeline {auto,on,off} (default off; on needs --lockstep on): each worker
+splits its --lockstep-games games in two halves (half 0 gets the odd game)
+and overlaps them: while the device runs one half's batched forward
+(inference.submit_policy_value_batch, which does not wait), Python advances
+the other half's searches, then waits for the first half's outputs
+(collect_policy_value_batch); search.lockstep.run_lockstep(halves=2). At most
+one call is in flight at every wait. It pays two net calls per step for
+hiding the wait, so it can only help where the forward runs asynchronously
+(MPS, CUDA); auto = on iff --lockstep on and --device is not cpu. Each
+search is unchanged, so with identical evaluator outputs the parts are
+byte-identical to --pipeline off
+(bench/batched_mcts/gate_pipeline_identity.py); a forward of half the batch
+rounds differently from the full one, though, so a real run's parts are not
+byte-comparable with an off run's. meta.json locks the literal (auto) and
+records the resolved value as pipeline_resolved. Speed is D3 of
+tasks/todo_overnight_speed.md; off is what revisions before this flag ran.
+
+--vl-k K (default 1; K > 1 needs --lockstep on) and --vl-frac F (default 1.0,
+in (0, 1]): virtual loss. During the first ceil(F x new) of each search's new
+simulations (new = --sims minus the visits a reused root carries), the
+search collects up to K walks per step, each walk marking its path as a
+temporary loss so the next takes another path, and sends the K leaves in
+one request (mcts.search_coroutine vl_k / vl_frac); the rest run one by one.
+"The first 60 of 100 sims in groups of 4, the last 40 one by one" is --vl-k 4
+--vl-frac 0.6. Fewer steps per move means fewer net calls, but it changes the
+search (pi differs from --vl-k 1), so it is measured for speed first (D5 of
+tasks/todo_overnight_speed.md). --vl-k 1 is today's search exactly; F is then
+unused. meta.json gains vl_collisions (walks that hit a leaf already pending
+in their step, summed over every search; this invocation only, like
+batch_hist).
+
 Usage:
     python -m chess_engine.selfplay_gen --model <best.pth> --out-dir <gen_N/selfplay> \\
         --games 3000 [--sims 100] [--c-puct 1.5] [--dirichlet-eps 0.25] \\
         [--dirichlet-alpha 0.3] [--temp-plies 30] [--max-plies 300] \\
         [--chunk 50] [--workers 8] [--seed 0] [--device cpu] [--repetition-draws on] \\
-        [--tree-reuse off] [--cpu-freeze on] [--lockstep off] [--lockstep-games 64]
+        [--tree-reuse off] [--cpu-freeze on] [--mps-freeze off] [--lockstep off] \\
+        [--lockstep-games 64] [--pipeline off] [--vl-k 1] [--vl-frac 1.0]
 
 Output, in --out-dir:
     meta.json            written FIRST (args, model sha256, git HEAD, start time);
@@ -92,7 +131,8 @@ import torch
 
 import play
 from chess_engine import rules
-from chess_engine.inference import policy_value_eval_batch
+from chess_engine.inference import (collect_policy_value_batch, policy_value_eval_batch,
+                                    submit_policy_value_batch)
 from chess_engine.model.model import is_policy_only
 from chess_engine.search.lockstep import run_lockstep
 from chess_engine.search.mcts import root_visit_policy, run_search, subtree
@@ -107,7 +147,7 @@ ARG_KEYS_UNLOCKED = ("workers",)  # may change across a resume
 _ZIP_TIME = (1980, 1, 1, 0, 0, 0)
 DONE_KEYS = STATS_FIELDS + ("positions", "mean_plies", "wall_seconds", "jobs_run",
                             "jobs_skipped", "batch_hist", "peak_rss_mb",
-                            "finished_utc")  # written at completion
+                            "vl_collisions", "finished_utc")  # written at completion
 # --device choices -> availability check in the parent (no silent fallback to
 # cpu). cuda is not checked: torch.cuda.is_available() in the parent can
 # initialise the driver and break CUDA in fork-started workers (Linux).
@@ -132,7 +172,8 @@ def play_one_game(model, device, game_seed, cfg):
     temp_plies, max_plies, start_fen (None = the initial position),
     repetition_draws (bool: the search scores repeated positions as draws),
     tree_reuse (bool, absent = off: each search starts from the previous
-    search's subtree under the move played).
+    search's subtree under the move played), vl_k / vl_frac (absent = 1 /
+    1.0; run_search refuses vl_k > 1, which needs play_chunk_lockstep).
     """
     game = _game_coroutine(game_seed, cfg)
     try:
@@ -147,11 +188,13 @@ def play_one_game(model, device, game_seed, cfg):
             return done.value
 
 
-def _game_coroutine(game_seed, cfg):
+def _game_coroutine(game_seed, cfg, tally=None):
     """play_one_game's game as a generator: yields a search request (board,
     run_search kwargs, model index 0), receives the searched root, returns
     (records, result, fens). The board is the game's live board (full move_stack); nothing
-    touches it while the game waits, and the search copies it."""
+    touches it while the game waits, and the search copies it. tally (a
+    Counter, optional): "vl_collisions" += each searched root's
+    vl_collisions."""
     board = chess.Board(cfg["start_fen"]) if cfg.get("start_fen") else chess.Board()
     gen = torch.Generator().manual_seed(game_seed)
     records, fens = [], []
@@ -162,7 +205,10 @@ def _game_coroutine(game_seed, cfg):
                                  prior_temp=1.0, dirichlet_eps=cfg["dirichlet_eps"],
                                  dirichlet_alpha=cfg["dirichlet_alpha"], generator=gen,
                                  repetition_draws=cfg["repetition_draws"],
-                                 reuse_root=reuse), 0
+                                 reuse_root=reuse, vl_k=cfg.get("vl_k", 1),
+                                 vl_frac=cfg.get("vl_frac", 1.0)), 0
+        if tally is not None:
+            tally["vl_collisions"] += root.vl_collisions
         pi = root_visit_policy(root)
         moves, idx = legal_flat_indices(board)
         probs = np.array([pi.get(m, 0.0) for m in moves], dtype=np.float32)
@@ -215,27 +261,35 @@ def play_chunk(model, device, games, seed, cfg):
     return _assemble(games, results)
 
 
-def play_chunk_lockstep(model, device, games, seed, cfg, batch_games, batch_hist=None):
+def play_chunk_lockstep(model, device, games, seed, cfg, batch_games, batch_hist=None,
+                        halves=1, tally=None):
     """play_chunk with up to `batch_games` games in flight: one batched net
     call per step over every game waiting for an evaluation. -> the same part
     arrays, assembled in `games` order. `batch_hist` (a Counter) counts the
-    batch sizes of the steps.
+    batch sizes of the steps (positions per call). halves=2: --pipeline on
+    (two halves, one call each per step, overlapped; module docstring).
+    tally (a Counter): _game_coroutine's, summed over the chunk's games.
 
     Each game is a _game_coroutine (model index 0, prior_temp 1.0) played by
     the shared driver, search.lockstep.run_lockstep: a finished game is
     replaced from the queue after the step.
     """
     games = list(games)  # iterated twice: the queue, then assemble
-    starts = [(g, partial(_lockstep_game, seed * GAME_SEED_STRIDE + g, cfg)) for g in games]
+    starts = [(g, partial(_lockstep_game, seed * GAME_SEED_STRIDE + g, cfg, tally))
+              for g in games]
     results = run_lockstep(starts, (model,), device, 1.0, batch_games, batch_hist,
-                           evaluate=policy_value_eval_batch)
+                           evaluate=policy_value_eval_batch, halves=halves,
+                           submit=submit_policy_value_batch,
+                           collect=collect_policy_value_batch)
     return _assemble(games, results)
 
 
-def _lockstep_game(game_seed, cfg):
+def _lockstep_game(game_seed, cfg, tally=None):
     """_game_coroutine for run_lockstep, returning _kept's (records, result):
-    a capped game's records are dropped as soon as it ends."""
-    return _kept((yield from _game_coroutine(game_seed, cfg)))
+    a capped game's records are dropped as soon as it ends. Without a tally
+    the call is _game_coroutine(game_seed, cfg), as before --vl-k."""
+    game = _game_coroutine(game_seed, cfg) if tally is None else _game_coroutine(game_seed, cfg, tally)
+    return _kept((yield from game))
 
 
 def _assemble(games, results):
@@ -302,11 +356,13 @@ def part_stats(path):
 _W = {}
 
 
-def _worker_init(model_path, device, cpu_freeze=False):
+def _worker_init(model_path, device, cpu_freeze=False, mps_freeze="off"):
     """cpu_freeze: on a CPU device, load the frozen net (play.load_model
-    inference=True); other devices ignore it."""
+    inference=True); mps_freeze: on an MPS device, the frozen MPS net
+    (play.load_model mps_freeze). Each other device ignores it."""
     torch.set_num_threads(1)
-    _W.update(model=play.load_model(model_path, torch.device(device), inference=cpu_freeze),
+    _W.update(model=play.load_model(model_path, torch.device(device), inference=cpu_freeze,
+                                    mps_freeze=mps_freeze),
               device=torch.device(device))
 
 
@@ -319,18 +375,23 @@ def _peak_rss_mb():
 
 def _run_job(job):
     """job = (j, games, seed, cfg, path). Writes the part; returns (j, stats,
-    seconds, batch_hist {size: steps} ({} unless lockstep), peak_rss_mb)."""
+    seconds, batch_hist {size: steps} ({} unless lockstep), peak_rss_mb).
+    stats is part_stats plus "vl_collisions" (this run's, not in the part)."""
     j, games, seed, cfg, path = job
     t0 = time.perf_counter()
-    hist = Counter()
+    hist, tally = Counter(), Counter()
     with torch.no_grad():
         if cfg.get("lockstep", False):  # absent = off, which is the sequential path
             arrays = play_chunk_lockstep(_W["model"], _W["device"], games, seed, cfg,
-                                         cfg["lockstep_games"], hist)
+                                         cfg["lockstep_games"], hist,
+                                         halves=2 if cfg.get("pipeline", False) else 1,
+                                         tally=tally)
         else:
             arrays = play_chunk(_W["model"], _W["device"], games, seed, cfg)
         write_part(arrays, path)
-    return j, part_stats(path), time.perf_counter() - t0, dict(hist), _peak_rss_mb()
+    stats = part_stats(path)
+    stats["vl_collisions"] = tally["vl_collisions"]
+    return j, stats, time.perf_counter() - t0, dict(hist), _peak_rss_mb()
 
 
 # ---------------------------------------------------------------------------
@@ -367,9 +428,26 @@ def validate(args):
         return "--sims, --workers and --max-plies must be >= 1"
     if args.lockstep_games < 1:
         return f"--lockstep-games ({args.lockstep_games}) must be >= 1"
+    if args.pipeline == "on" and args.lockstep != "on":
+        return "--pipeline on needs --lockstep on (it splits the lockstep batch in two)"
+    if args.vl_k < 1:
+        return f"--vl-k ({args.vl_k}) must be >= 1"
+    if args.vl_k > 1 and args.lockstep != "on":
+        return "--vl-k > 1 needs --lockstep on (virtual loss batches several leaves of a search)"
+    if not 0 < args.vl_frac <= 1:
+        return f"--vl-frac ({args.vl_frac}) must be in (0, 1]"
     if not DEVICE_AVAILABLE[args.device]():
         return f"--device {args.device} is not available on this machine; use --device cpu"
     return None
+
+
+def pipeline_resolved(args):
+    """--pipeline as a bool: on / off as given; auto = on iff --lockstep on
+    and --device is not cpu (the forward runs asynchronously only on a
+    device)."""
+    if args.pipeline == "auto":
+        return args.lockstep == "on" and args.device != "cpu"
+    return args.pipeline == "on"
 
 
 def chunk_warning(args):
@@ -426,6 +504,7 @@ def generate(args):
     else:
         os.makedirs(args.out_dir, exist_ok=True)
         meta = {"args": locked_args(args), "model_sha256": model_sha,
+                "pipeline_resolved": pipeline_resolved(args),  # a function of locked args
                 "git_head": git_head(), "started_utc": _utc_now()}
         save_json(meta, meta_path)
 
@@ -436,6 +515,8 @@ def generate(args):
     cfg["tree_reuse"] = args.tree_reuse == "on"
     cfg["lockstep"] = args.lockstep == "on"
     cfg["lockstep_games"] = args.lockstep_games
+    cfg["pipeline"] = pipeline_resolved(args)
+    cfg["vl_k"], cfg["vl_frac"] = args.vl_k, args.vl_frac
     jobs, skipped = [], []
     for j in range(n_jobs):
         path = part_path(args.out_dir, j)
@@ -452,17 +533,23 @@ def generate(args):
         save_json(meta, meta_path)
     for j in skipped:
         print(f"job {j:5d}  skipped (part exists)", flush=True)
-    freeze = f" | cpu_freeze {args.cpu_freeze}" if args.device == "cpu" else ""
+    freeze = (f" | cpu_freeze {args.cpu_freeze}" if args.device == "cpu" else
+              f" | mps_freeze {args.mps_freeze}" if args.device == "mps" else "")
+    if cfg["lockstep"]:
+        freeze += f" | pipeline {'on' if cfg['pipeline'] else 'off'}"
+        if args.vl_k > 1:
+            freeze += f" | vl_k {args.vl_k} vl_frac {args.vl_frac}"
     print(f"{len(jobs)} jobs to run, {len(skipped)} skipped | {args.chunk} games/job | "
           f"sims {args.sims} | workers {args.workers}{freeze}", flush=True)
 
     t0 = time.perf_counter()
-    done_games = 0
+    done_games = vl_collisions = 0
     batch_hist, peak_rss = Counter(), []
 
     def report(j, stats, seconds, hist, peak_rss_mb):
-        nonlocal done_games
+        nonlocal done_games, vl_collisions
         done_games += args.chunk
+        vl_collisions += stats["vl_collisions"]
         batch_hist.update(hist)
         peak_rss.append(peak_rss_mb)
         elapsed = time.perf_counter() - t0
@@ -477,7 +564,7 @@ def generate(args):
               f"mean batch {mean_batch} | peak rss {peak_rss_mb:.0f} MB",
               flush=True)
 
-    init_args = (args.model, args.device, args.cpu_freeze == "on")
+    init_args = (args.model, args.device, args.cpu_freeze == "on", args.mps_freeze)
     if args.workers > 1 and len(jobs) > 1:
         with ProcessPoolExecutor(max_workers=args.workers, initializer=_worker_init,
                                  initargs=init_args) as ex:
@@ -504,6 +591,7 @@ def generate(args):
     meta["jobs_run"], meta["jobs_skipped"] = len(jobs), len(skipped)
     if cfg["lockstep"]:  # this invocation only, like wall_seconds
         meta["batch_hist"] = {str(b): batch_hist[b] for b in sorted(batch_hist)}
+        meta["vl_collisions"] = vl_collisions
     meta["peak_rss_mb"] = round(max(peak_rss), 1) if peak_rss else None  # max over jobs
     meta["finished_utc"] = _utc_now()
     save_json(meta, meta_path)
@@ -547,6 +635,12 @@ def parse_args(argv=None):
                         "the eager net. Other devices ignore it. A meta.json written "
                         "before this flag existed lacks it, so such a run refuses "
                         "to resume")
+    p.add_argument("--mps-freeze", default="off", choices=list(play.MPS_FREEZE),
+                   help="--device mps: on = workers load the traced, frozen MPS net "
+                        "(play.freeze_for_device), on_cl = the same with channels_last; "
+                        "off (default) = the eager net. Other devices ignore it. A "
+                        "meta.json written before this flag existed lacks it, so such "
+                        "a run refuses to resume")
     p.add_argument("--lockstep", default="off", choices=["on", "off"],
                    help="play --lockstep-games games per worker at once, one batched "
                         "net call per step (see above; use with --device mps). A "
@@ -556,6 +650,23 @@ def parse_args(argv=None):
                    help="with --lockstep on: games in flight per worker (>= 1). "
                         "A meta.json written before this flag existed lacks it, "
                         "so such a run refuses to resume")
+    p.add_argument("--pipeline", default="off", choices=["auto", "on", "off"],
+                   help="with --lockstep on: split each worker's games in two halves "
+                        "and overlap one half's forward with the other half's search "
+                        "(see above). on needs --lockstep on; auto = on iff --lockstep "
+                        "on and --device is not cpu; off (default) = one batch. A "
+                        "meta.json written before this flag existed lacks it, so such "
+                        "a run refuses to resume")
+    p.add_argument("--vl-k", type=int, default=1,
+                   help="virtual loss: walks per step of each search (see above); "
+                        "> 1 needs --lockstep on; 1 (default) = today's search. A "
+                        "meta.json written before this flag existed lacks it, so such "
+                        "a run refuses to resume")
+    p.add_argument("--vl-frac", type=float, default=1.0,
+                   help="with --vl-k > 1: the share of each search's new simulations "
+                        "run in groups, in (0, 1] (default 1.0 = all; 0.6 = the first "
+                        "60%%, the rest one by one). A meta.json written before this "
+                        "flag existed lacks it, so such a run refuses to resume")
     p.add_argument("--start-fen", default=None,
                    help="testing: start every game from this FEN instead of the initial position")
     return p.parse_args(argv)

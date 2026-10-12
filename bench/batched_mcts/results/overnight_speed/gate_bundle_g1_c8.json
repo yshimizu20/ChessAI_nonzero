@@ -1,0 +1,110 @@
+{
+ "kind": "gate_identity_xrev",
+ "A": "/private/tmp/claude-501/-Users-yukohshimizu-Desktop-ChessAI-nonzero-rl/0274b9d1-45c5-460e-8ccf-2d30adb93411/scratchpad/day/499ba2b",
+ "B": "/private/tmp/claude-501/-Users-yukohshimizu-Desktop-ChessAI-nonzero-rl/0274b9d1-45c5-460e-8ccf-2d30adb93411/scratchpad/day/5f7a1e2",
+ "rev_a": "499ba2b",
+ "rev_b": "5f7a1e2",
+ "stub": false,
+ "vl_k_cells": true,
+ "model_a": "/Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_03/model.pth",
+ "model_b": "/Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_00/model.pth",
+ "cells": [
+  {
+   "cell": "reject_vl_k_sequential",
+   "side": "A",
+   "rev": "499ba2b",
+   "pass": true,
+   "exit": 1,
+   "message": "selfplay_gen: --vl-k > 1 needs --lockstep on (virtual loss batches several leaves of a search)"
+  },
+  {
+   "cell": "reject_vl_k_sequential",
+   "side": "B",
+   "rev": "5f7a1e2",
+   "pass": true,
+   "exit": 1,
+   "message": "selfplay_gen: --vl-k > 1 needs --lockstep on (virtual loss batches several leaves of a search)"
+  },
+  {
+   "cell": "seq_k1_reuse_off",
+   "kind": "selfplay",
+   "pass": true,
+   "exit": [
+    0,
+    0
+   ],
+   "detail": "B_seq_k1_reuse_off vs A_seq_k1_reuse_off: 2/2 parts byte-identical; missing -; extra -; arrays differing -; positions with different pi 0 of 1813; max |d pi| 0.0000 -> IDENTICAL"
+  },
+  {
+   "cell": "lock_k1_reuse_off",
+   "kind": "selfplay",
+   "pass": true,
+   "exit": [
+    0,
+    0
+   ],
+   "detail": "B_lock_k1_reuse_off vs A_lock_k1_reuse_off: 2/2 parts byte-identical; missing -; extra -; arrays differing -; positions with different pi 0 of 1813; max |d pi| 0.0000 -> IDENTICAL"
+  },
+  {
+   "cell": "lock_k4_reuse_off",
+   "kind": "selfplay",
+   "pass": true,
+   "exit": [
+    0,
+    0
+   ],
+   "detail": "B_lock_k4_reuse_off vs A_lock_k4_reuse_off: 2/2 parts byte-identical; missing -; extra -; arrays differing -; positions with different pi 0 of 1906; max |d pi| 0.0000 -> IDENTICAL"
+  },
+  {
+   "cell": "arena_reuse_off",
+   "kind": "arena",
+   "pass": true,
+   "exit": [
+    0,
+    0
+   ],
+   "detail": "A_arena_reuse_off.results.json byte-identical"
+  },
+  {
+   "cell": "seq_k1_reuse_on",
+   "kind": "selfplay",
+   "pass": true,
+   "exit": [
+    0,
+    0
+   ],
+   "detail": "B_seq_k1_reuse_on vs A_seq_k1_reuse_on: 2/2 parts byte-identical; missing -; extra -; arrays differing -; positions with different pi 0 of 1715; max |d pi| 0.0000 -> IDENTICAL"
+  },
+  {
+   "cell": "lock_k1_reuse_on",
+   "kind": "selfplay",
+   "pass": true,
+   "exit": [
+    0,
+    0
+   ],
+   "detail": "B_lock_k1_reuse_on vs A_lock_k1_reuse_on: 2/2 parts byte-identical; missing -; extra -; arrays differing -; positions with different pi 0 of 1715; max |d pi| 0.0000 -> IDENTICAL"
+  },
+  {
+   "cell": "lock_k4_reuse_on",
+   "kind": "selfplay",
+   "pass": true,
+   "exit": [
+    0,
+    0
+   ],
+   "detail": "B_lock_k4_reuse_on vs A_lock_k4_reuse_on: 2/2 parts byte-identical; missing -; extra -; arrays differing -; positions with different pi 0 of 1573; max |d pi| 0.0000 -> IDENTICAL"
+  },
+  {
+   "cell": "arena_reuse_on",
+   "kind": "arena",
+   "pass": true,
+   "exit": [
+    0,
+    0
+   ],
+   "detail": "A_arena_reuse_on.results.json byte-identical"
+  }
+ ],
+ "pass": true
+}

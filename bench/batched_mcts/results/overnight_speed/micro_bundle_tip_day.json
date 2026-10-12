@@ -1,0 +1,47 @@
+{
+ "kind": "micro_bundle",
+ "source_rev": "5f7a1e2",
+ "model": "/Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_03/model.pth",
+ "model_sha256": "1ab412b3cbaed2ed64c255059eef3a66af5a4d3b9f84872a679da09b0b0ae1e7",
+ "results": "/Users/yukohshimizu/Desktop/ChessAI_nonzero_main-research-overnight-speed/bench/batched_mcts/results/mcts_speed/arena_s2rec_B64_20261006.results.json",
+ "positions": 805,
+ "quick": false,
+ "repeat": 5,
+ "sims": 100,
+ "c_puct": 1.5,
+ "c9": {
+  "batch": 64,
+  "encode_stack_us_per_board": 7.396484375021828,
+  "create_state_batch": "present",
+  "encode_batch_us_per_board": 1.8931968739366312,
+  "batch_equal": true
+ },
+ "c7b": {
+  "expand_positions": 100,
+  "expand_us_per_node": 0.6251326005440205,
+  "select_nodes": 795,
+  "tree_positions": 24,
+  "select_us_per_node": 1.9985995552563536
+ },
+ "c8": {
+  "batch": 64,
+  "collect_us_per_board": 37.70224609240813,
+  "legal_memo_hits_per_board": 1.0,
+  "legal_memo_fns": [
+   "_legal_flat_indices"
+  ],
+  "priors_us_per_board": 8.594660937433218
+ },
+ "loadavg_before": [
+  1.79443359375,
+  6.0625,
+  8.23779296875
+ ],
+ "loadavg_after": [
+  1.79443359375,
+  6.0625,
+  8.23779296875
+ ],
+ "wall_seconds": 1.7,
+ "torch": "2.5.1"
+}

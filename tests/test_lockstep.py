@@ -25,7 +25,7 @@ from chess_engine.inference import (_forward_policy_value, _forward_policy_value
                                     policy_value_eval_batch)
 from chess_engine.model.model import ChessModel, PolicyModel
 from chess_engine.search import mcts
-from chess_engine.search.mcts import (_backup, _check_tree, _descend, _Edge, _expand_with,
+from chess_engine.search.mcts import (_add_child, _backup, _check_tree, _descend, _expand_with,
                                       _Node, _single_evaluator, drive, run_search,
                                       search_coroutine, subtree)
 
@@ -147,7 +147,9 @@ def test_batch_with_policy_only_model_raises():
 # Frozen reference: the search at 02b66f3 ------------------------------------
 # run_search, _search_reused, _simulate and _expand verbatim, except that
 # every mcts name is looked up through the module object (so monkeypatches on
-# it apply to both arms) and the functions are renamed _ref02b_*.
+# it apply to both arms), the functions are renamed _ref02b_*, and (C7b) an
+# edge is added with _add_child and _select's index is turned into its move;
+# `node.children[move]` is the read view whose fields write the node's lists.
 
 def _ref02b_expand(node, model, board, device, prior_temp, value_model=None):
     priors, value = mcts.policy_value_eval(model, board, device, prior_temp=prior_temp)
@@ -156,7 +158,7 @@ def _ref02b_expand(node, model, board, device, prior_temp, value_model=None):
     if value_model is not None:
         _, value = mcts._forward_policy_value(value_model, board, device)
     for move, prior in priors.items():
-        node.children[move] = mcts._Edge(prior)
+        mcts._add_child(node, move, prior)
     node.expanded = True
     return value
 
@@ -168,7 +170,7 @@ def _ref02b_simulate(node, model, board, device, c_puct, prior_temp, value_model
     if not node.expanded:
         return _ref02b_expand(node, model, board, device, prior_temp, value_model)
 
-    move = mcts._select(node, c_puct)
+    move = node.moves[mcts._select(node, c_puct)]
     edge = node.children[move]
     child = edge.child
     if child is None:
@@ -216,7 +218,7 @@ def _ref02b_run_search(model, board, device, num_simulations=100, c_puct=1.5,
         for i, move in enumerate(moves):
             priors[move] = (1 - dirichlet_eps) * priors[move] + dirichlet_eps * noise[i]
     for move in moves:
-        root.children[move] = mcts._Edge(priors[move])
+        mcts._add_child(root, move, priors[move])
     root.expanded = True
 
     pre_root = mcts._pre_root_counts(board) if repetition_draws else None
@@ -458,7 +460,7 @@ def _terminal_only_root(num_simulations):
     root = _Node(key=board._transposition_key())
     moves = list(board.legal_moves)
     for m in moves:
-        root.children[m] = _Edge(0.9 if m == mate else 0.1 / (len(moves) - 1))
+        _add_child(root, m, 0.9 if m == mate else 0.1 / (len(moves) - 1))
     root.expanded = True
     k = num_simulations - 1
     edge = root.children[mate]
@@ -507,14 +509,14 @@ def test_backup_sign_on_a_hand_built_tree(net):
     root = _Node()
     moves = list(board.legal_moves)
     for m in moves:
-        root.children[m] = _Edge(0.9 if m == e4 else 0.1 / (len(moves) - 1))
+        _add_child(root, m, 0.9 if m == e4 else 0.1 / (len(moves) - 1))
     root.expanded = True
     child = _Node()
     after_e4 = board.copy()
     after_e4.push(e4)
     replies = list(after_e4.legal_moves)
     for m in replies:
-        child.children[m] = _Edge(0.9 if m == e5 else 0.1 / (len(replies) - 1))
+        _add_child(child, m, 0.9 if m == e5 else 0.1 / (len(replies) - 1))
     child.expanded = True
     root_edge = root.children[e4]
     root_edge.child, root_edge.n = child, 1  # the child's own expansion visit
@@ -542,9 +544,10 @@ def test_backup_sign_on_a_hand_built_tree(net):
 
 def test_backup_alone():
     a, b = _Node(), _Node()
-    ea, eb = _Edge(0.5), _Edge(0.5)
-    _backup([(a, ea), (b, eb)], 0.25)
-    assert (eb.n, eb.w, ea.n, ea.w, a.sum_n, b.sum_n) == (1, -0.25, 1, 0.25, 1, 1)
+    ia = _add_child(a, chess.Move.from_uci("e2e4"), 0.5)
+    ib = _add_child(b, chess.Move.from_uci("e7e5"), 0.5)
+    _backup([(a, ia), (b, ib)], 0.25)
+    assert (b.N[ib], b.W[ib], a.N[ia], a.W[ia], a.sum_n, b.sum_n) == (1, -0.25, 1, 0.25, 1, 1)
 
 
 

@@ -71,35 +71,61 @@ class _ChannelsLastInput(torch.nn.Module):
         return self.net(x.contiguous(memory_format=torch.channels_last))
 
 
+MPS_FREEZE = ("off", "on", "on_cl")  # load_model(mps_freeze=...) choices
+
+
+def freeze_for_device(model, device, channels_last):
+    """An inference copy of `model` on `device`, traced and frozen
+    (torch.jit.freeze folds BatchNorm into the convolutions). channels_last:
+    channels_last weights, and the input converted inside the traced graph
+    (_ChannelsLastInput), so callers keep passing contiguous tensors.
+
+    The example input is traced on `device`. Inference only: no gradients,
+    no state_dict to train, and forward takes the input alone (a ChessModel's
+    apply_tanh=True default is baked in). Any batch size runs (the trace has
+    no shape-dependent control flow). Not bit-identical to eager: outputs
+    differ by rounding. `model` itself is not changed.
+
+    On MPS (gen_03, 256 positions, 2026-10-12) both layouts traced and froze;
+    max abs diff vs the eager MPS net <= 6e-6 (policy) and 6e-7 (value) at
+    batch 1 and 64 (tests/test_mps_freeze.py bounds it by 1e-4).
+    """
+    device = torch.device(device)
+    net = copy.deepcopy(model).to(device)
+    if channels_last:
+        net = _ChannelsLastInput(net.to(memory_format=torch.channels_last))
+    net = net.eval()
+    example = createStateObj(chess.Board()).unsqueeze(0).to(device)
+    with torch.no_grad():
+        return torch.jit.freeze(torch.jit.trace(net, example))
+
+
 def freeze_for_cpu(model):
-    """A CPU inference copy of `model`: channels_last weights and input,
-    traced and frozen (torch.jit.freeze folds BatchNorm into the convolutions).
+    """A CPU inference copy of `model`: freeze_for_device(model, "cpu",
+    channels_last=True).
 
     2.3x faster per batch-1 forward than eager on this Mac, 1 thread
     (bench/batched_mcts/results/mcts_speed/step1_gate1_freeze.json). Not
     bit-identical to eager: outputs differ by rounding (max abs diff 1.3e-5 at
     batch 1 over 256 positions; tests/test_cpu_freeze.py bounds it by 1e-4 at
     batch 5).
-    Inference only: no gradients, no state_dict to train, and forward takes
-    the input alone (a ChessModel's apply_tanh=True default is baked in). Any
-    batch size runs (the trace has no shape-dependent control flow). `model`
-    itself is not changed.
     """
-    net = copy.deepcopy(model).to(memory_format=torch.channels_last)
-    net = _ChannelsLastInput(net).eval()
-    example = createStateObj(chess.Board()).unsqueeze(0)
-    with torch.no_grad():
-        return torch.jit.freeze(torch.jit.trace(net, example))
+    return freeze_for_device(model, "cpu", channels_last=True)
 
 
-def load_model(spec, device, inference=False):
+def load_model(spec, device, inference=False, mps_freeze="off"):
     """Load a checkpoint as a ChessModel, or a PolicyModel for a policy-only
     state_dict, on `device`, in eval mode.
 
     inference=True on a CPU device returns freeze_for_cpu(model) instead: a
     faster module for play only (match.py). Training callers keep the default.
     Other devices ignore it (MPS keeps the eager model).
+    mps_freeze (MPS_FREEZE) on an MPS device: "on" returns
+    freeze_for_device(model, device, channels_last=False), "on_cl" the
+    channels_last one, "off" the eager model. Other devices ignore it.
     """
+    if mps_freeze not in MPS_FREEZE:
+        raise ValueError(f"mps_freeze must be one of {MPS_FREEZE}, got {mps_freeze!r}")
     path = resolve_checkpoint(spec)
     if not os.path.exists(path):
         raise FileNotFoundError(f"Checkpoint not found: {path}")
@@ -118,8 +144,11 @@ def load_model(spec, device, inference=False):
         model.load_state_dict(state_dict)
     model.to(device)
     model.eval()
-    if inference and torch.device(device).type == "cpu":
+    kind = torch.device(device).type
+    if inference and kind == "cpu":
         return freeze_for_cpu(model)
+    if mps_freeze != "off" and kind == "mps":
+        return freeze_for_device(model, device, channels_last=mps_freeze == "on_cl")
     return model
 
 

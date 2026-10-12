@@ -1,0 +1,50 @@
+{
+ "pre": "acdc54e",
+ "tip": "5f7a1e2",
+ "head": "154547a",
+ "items": "sp vl py ar",
+ "no_pipeline": "0",
+ "arena_games": "500",
+ "stub": "0",
+ "dry": "0",
+ "arena_orders": {
+  "seed": 0,
+  "blocks": [
+   [
+    "cand",
+    "cpu"
+   ],
+   [
+    "cand",
+    "cpu"
+   ],
+   [
+    "cpu",
+    "cand"
+   ],
+   [
+    "cpu",
+    "cand"
+   ],
+   [
+    "cand",
+    "cpu"
+   ],
+   [
+    "cpu",
+    "cand"
+   ]
+  ],
+  "spares": [
+   [
+    "cand",
+    "cpu"
+   ],
+   [
+    "cpu",
+    "cand"
+   ]
+  ]
+ },
+ "written_utc": "2026-10-12T09:42:09+00:00"
+}

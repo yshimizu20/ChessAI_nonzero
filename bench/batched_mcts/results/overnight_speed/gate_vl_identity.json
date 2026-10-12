@@ -1,0 +1,162 @@
+[
+ {
+  "gate": "C4_G1_identity",
+  "cell": "sequential_reuse_off",
+  "identical": true,
+  "source_rev": {
+   "new": "808ee0b",
+   "old": "95b9ae5"
+  },
+  "model": "/Users/yukohshimizu/Desktop/ChessAI_nonzero_main-research-overnight-speed/runs/default/expert_iter/gen_03/model.pth",
+  "model_sha256": "1ab412b3cbaed2ed",
+  "games": 16,
+  "seed": 3,
+  "batch_games": 8,
+  "cfg": {
+   "sims": 20,
+   "c_puct": 1.5,
+   "dirichlet_eps": 0.25,
+   "dirichlet_alpha": 0.3,
+   "temp_plies": 30,
+   "max_plies": 300,
+   "start_fen": null,
+   "repetition_draws": true,
+   "vl_k": 1,
+   "vl_frac": 1.0
+  },
+  "positions": 747,
+  "games_kept": 16,
+  "capped": 0,
+  "sha256": {
+   "new": "cc18e1360cc13b83",
+   "old": "cc18e1360cc13b83"
+  },
+  "seconds": {
+   "new": 14.5,
+   "old": 14.2
+  },
+  "compare": [
+   "new/sequential_reuse_off vs old/sequential_reuse_off: 1/1 parts byte-identical; missing -; extra -; arrays differing -; positions with different pi 0 of 747; max |d pi| 0.0000 -> IDENTICAL"
+  ]
+ },
+ {
+  "gate": "C4_G1_identity",
+  "cell": "sequential_reuse_on",
+  "identical": true,
+  "source_rev": {
+   "new": "808ee0b",
+   "old": "95b9ae5"
+  },
+  "model": "/Users/yukohshimizu/Desktop/ChessAI_nonzero_main-research-overnight-speed/runs/default/expert_iter/gen_03/model.pth",
+  "model_sha256": "1ab412b3cbaed2ed",
+  "games": 16,
+  "seed": 3,
+  "batch_games": 8,
+  "cfg": {
+   "sims": 20,
+   "c_puct": 1.5,
+   "dirichlet_eps": 0.25,
+   "dirichlet_alpha": 0.3,
+   "temp_plies": 30,
+   "max_plies": 300,
+   "start_fen": null,
+   "repetition_draws": true,
+   "vl_k": 1,
+   "vl_frac": 1.0
+  },
+  "positions": 779,
+  "games_kept": 16,
+  "capped": 0,
+  "sha256": {
+   "new": "4e7b40ad1b9a8cfd",
+   "old": "4e7b40ad1b9a8cfd"
+  },
+  "seconds": {
+   "new": 7.5,
+   "old": 7.4
+  },
+  "compare": [
+   "new/sequential_reuse_on vs old/sequential_reuse_on: 1/1 parts byte-identical; missing -; extra -; arrays differing -; positions with different pi 0 of 779; max |d pi| 0.0000 -> IDENTICAL"
+  ]
+ },
+ {
+  "gate": "C4_G1_identity",
+  "cell": "lockstep_reuse_off",
+  "identical": true,
+  "source_rev": {
+   "new": "808ee0b",
+   "old": "95b9ae5"
+  },
+  "model": "/Users/yukohshimizu/Desktop/ChessAI_nonzero_main-research-overnight-speed/runs/default/expert_iter/gen_03/model.pth",
+  "model_sha256": "1ab412b3cbaed2ed",
+  "games": 16,
+  "seed": 3,
+  "batch_games": 8,
+  "cfg": {
+   "sims": 20,
+   "c_puct": 1.5,
+   "dirichlet_eps": 0.25,
+   "dirichlet_alpha": 0.3,
+   "temp_plies": 30,
+   "max_plies": 300,
+   "start_fen": null,
+   "repetition_draws": true,
+   "vl_k": 1,
+   "vl_frac": 1.0
+  },
+  "positions": 747,
+  "games_kept": 16,
+  "capped": 0,
+  "sha256": {
+   "new": "cc18e1360cc13b83",
+   "old": "cc18e1360cc13b83"
+  },
+  "seconds": {
+   "new": 13.6,
+   "old": 13.8
+  },
+  "compare": [
+   "new/lockstep_reuse_off vs old/lockstep_reuse_off: 1/1 parts byte-identical; missing -; extra -; arrays differing -; positions with different pi 0 of 747; max |d pi| 0.0000 -> IDENTICAL"
+  ]
+ },
+ {
+  "gate": "C4_G1_identity",
+  "cell": "lockstep_reuse_on",
+  "identical": true,
+  "source_rev": {
+   "new": "808ee0b",
+   "old": "95b9ae5"
+  },
+  "model": "/Users/yukohshimizu/Desktop/ChessAI_nonzero_main-research-overnight-speed/runs/default/expert_iter/gen_03/model.pth",
+  "model_sha256": "1ab412b3cbaed2ed",
+  "games": 16,
+  "seed": 3,
+  "batch_games": 8,
+  "cfg": {
+   "sims": 20,
+   "c_puct": 1.5,
+   "dirichlet_eps": 0.25,
+   "dirichlet_alpha": 0.3,
+   "temp_plies": 30,
+   "max_plies": 300,
+   "start_fen": null,
+   "repetition_draws": true,
+   "vl_k": 1,
+   "vl_frac": 1.0
+  },
+  "positions": 779,
+  "games_kept": 16,
+  "capped": 0,
+  "sha256": {
+   "new": "4e7b40ad1b9a8cfd",
+   "old": "4e7b40ad1b9a8cfd"
+  },
+  "seconds": {
+   "new": 7.6,
+   "old": 7.5
+  },
+  "compare": [
+   "new/lockstep_reuse_on vs old/lockstep_reuse_on: 1/1 parts byte-identical; missing -; extra -; arrays differing -; positions with different pi 0 of 779; max |d pi| 0.0000 -> IDENTICAL"
+  ]
+ }
+]
