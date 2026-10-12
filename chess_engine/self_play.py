@@ -27,10 +27,9 @@ from chess_engine.model.model import ChessModel
 from chess_engine.utils.state import createStateObj, canonicalize_move
 from chess_engine.utils.utils import get_73_plane_move_encoding
 from chess_engine.utils.dataloader import DataLoader, TestLoader
+from chess_engine import rules
+from chess_engine.losses import masked_label_smoothing_loss
 from chess_engine.search import run_search, root_visit_policy
-# masked_label_smoothing_loss is imported lazily inside train()'s dataset branch:
-# importing supervised_learning at module load builds a DataLoaderCluster that
-# reads data/training (H15), which would break importing this module.
 
 if torch.cuda.is_available():
     device = torch.device("cuda")
@@ -118,13 +117,13 @@ def self_play(model, device, num_games=num_games, num_simulations=NUM_SIMULATION
         records = []  # (state, pi_target, mask, side_to_move_is_white)
         ply = 0
 
-        while not board.is_game_over() and ply < max_plies:
+        while rules.outcome(board) is None and ply < max_plies:
             state = createStateObj(board)
-            tree, root_key = run_search(
+            root = run_search(
                 model, board, device, num_simulations=num_simulations,
                 dirichlet_eps=dirichlet_eps, dirichlet_alpha=dirichlet_alpha,
             )
-            pi_dict = root_visit_policy(tree, root_key)
+            pi_dict = root_visit_policy(root)
             pi_target, legal_mask = _encode_policy_and_mask(board, pi_dict)
             records.append((state, pi_target, legal_mask, board.turn == chess.WHITE))
 
@@ -137,7 +136,8 @@ def self_play(model, device, num_games=num_games, num_simulations=NUM_SIMULATION
             board.push(moves[idx])
             ply += 1
 
-        result = board.result(claim_draw=False) if board.is_game_over() else "1/2-1/2"
+        o = rules.outcome(board)  # threefold repetition is a draw
+        result = o.result() if o is not None else "1/2-1/2"
         for state, pi_target, legal_mask, stm_white in records:
             X.append(state)
             P.append(pi_target)
@@ -165,7 +165,6 @@ def train(start_epoch=0, end_epoch=5000, data_source="self-play", model_path=Non
     # Lazy dataset loaders: only touch disk when the dataset path is used.
     training_iterators, testing_iterator, training_idx = None, None, 0
     if data_source == "dataset":
-        from chess_engine.supervised_learning import masked_label_smoothing_loss
         training_iterators = [
             DataLoader(f"filtered/output-{year}_{month:02d}.pgn")
             for year in range(2015, 2018)

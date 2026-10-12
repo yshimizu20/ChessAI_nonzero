@@ -8,10 +8,10 @@ and error dumps. Two runs reach the same step numbers, so they write
 model_5000.pth at the same moment and sharing any of those paths silently
 destroys one of them.
 
-The active run is named by CHESS_RUN, which run.py sets from --run before
-importing anything under chess_engine. That ordering is not stylistic:
-supervised_learning builds its DataLoaderCluster at module import time, so the
-variable must already be in the environment by then.
+The trainer takes its run as an argument: run.py resolves --run (else
+CHESS_RUN, else the default) once and passes the name to
+supervised_learning.build_data, whose DataLoaderCluster keeps it. Helpers here
+still accept name=None and read CHESS_RUN, for scripts that have no --run flag.
 
 There is deliberately no environment variable holding a checkpoint *path*. An
 earlier design had one, and an inherited or stale value silently redirected a

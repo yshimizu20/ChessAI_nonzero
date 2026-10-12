@@ -1,10 +1,7 @@
 import os
 import sys
 
-# Resolve the run BEFORE importing supervised_learning, because DataLoaderCluster
-# is instantiated at module import time and reads CHESS_RUN to decide which
-# runs/<name>/ directory owns its checkpoint, logs and PGN cursor. run_config is
-# a leaf module (it imports only os), so importing it here is safe.
+from chess_engine.supervised_learning import build_data, select_device, train
 from chess_engine.utils import run_config
 
 
@@ -32,36 +29,41 @@ def parse_run_name(argv):
     return name
 
 
-run_name = parse_run_name(sys.argv)
-os.environ["CHESS_RUN"] = run_name
+def main(argv):
+    """Resolve the run from argv, open its data and train it.
 
-use_error_checkpoint = "--err-checkpoint" in sys.argv
-if use_error_checkpoint:
-    # Resume from this run's own error dump. A flag rather than a path, so it
-    # cannot select a directory belonging to the other run.
-    os.environ[run_config.ERR_CHECKPOINT_ENV] = "1"
-else:
-    # Clear an inherited value rather than letting it stand: without this an
-    # exported flag left over from an earlier command silently resumes from the
-    # error dump while the banner below reports a normal run.
-    os.environ.pop(run_config.ERR_CHECKPOINT_ENV, None)
+    The run is chosen here, once, and passed down: build_data builds the cluster
+    for it and every path the trainer writes derives from that cluster. Nothing
+    is resolved at import time, so there is no earlier, frozen run for --run to
+    disagree with.
+    """
+    run_name = parse_run_name(argv)
+    # Not read by the trainer, which takes the run as an argument. Set so that any
+    # name-less run_config call in this process resolves to the same run rather
+    # than to whatever CHESS_RUN this process inherited.
+    os.environ["CHESS_RUN"] = run_name
 
-from chess_engine.supervised_learning import RUN_NAME, train, cluster, saved_models_dir
+    use_error_checkpoint = "--err-checkpoint" in argv
+    if use_error_checkpoint:
+        # Resume from this run's own error dump. A flag rather than a path, so it
+        # cannot select a directory belonging to the other run.
+        os.environ[run_config.ERR_CHECKPOINT_ENV] = "1"
+    else:
+        # Clear an inherited value rather than letting it stand: without this an
+        # exported flag left over from an earlier command silently resumes from the
+        # error dump while the banner below reports a normal run.
+        os.environ.pop(run_config.ERR_CHECKPOINT_ENV, None)
 
-# The training module froze its run when it imported; if anything imported it
-# before this file resolved --run, the flag is a lie and the cluster is already
-# reading the other run's data. Fail rather than train the wrong run.
-if RUN_NAME != run_name:
-    raise SystemExit(
-        f"--run says {run_name!r} but the training modules were already imported "
-        f"for {RUN_NAME!r}. Run run.py as the entry point, not as a late import."
-    )
+    device = select_device()
+    # Must follow the flag handling above: the cluster picks checkpoint/ or
+    # error_checkpoint/ when it is built.
+    data = build_data(run_name)
+    cluster = data.cluster
 
-if __name__ == "__main__":
     # Read the weights back from the directory the training module will save them
     # to, rather than re-deriving it here. Re-deriving is how the resume model and
     # the periodic save drift into different directories.
-    model_dir = saved_models_dir
+    model_dir = data.saved_models_dir
 
     if os.path.isdir(model_dir):
         model_files = [f for f in os.listdir(model_dir) if f.endswith(".pth") and f.startswith("model_")]
@@ -82,7 +84,7 @@ if __name__ == "__main__":
     end_step = start_step + 100000
 
     # Check for debug flag
-    debug_mode = "--debug" in sys.argv
+    debug_mode = "--debug" in argv
 
     min_tc = run_config.min_tc_seconds(run_name)
     print(f"Run: {run_name} (dir {run_config.run_dir(run_name)})")
@@ -106,8 +108,14 @@ if __name__ == "__main__":
             print("Debug mode enabled: printing detailed board visualizations")
 
     train(
+        data,
         start_step=start_step,
         end_step=end_step,
         model_path=latest_model,
         debug_print=debug_mode,
+        device=device,
     )
+
+
+if __name__ == "__main__":
+    main(sys.argv)

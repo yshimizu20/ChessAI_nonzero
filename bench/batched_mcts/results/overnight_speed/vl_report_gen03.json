@@ -1,0 +1,58 @@
+{
+ "kind": "vl_report",
+ "model": "/Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_03/model.pth",
+ "positions": 500,
+ "seed": 0,
+ "sims": 100,
+ "c_puct": 1.5,
+ "dirichlet_eps": 0.0,
+ "batch_games": 64,
+ "configs": {
+  "k1": {
+   "vl_k": 1,
+   "vl_frac": 1.0
+  },
+  "v4": {
+   "vl_k": 4,
+   "vl_frac": 1.0
+  },
+  "v46": {
+   "vl_k": 4,
+   "vl_frac": 0.6
+  }
+ },
+ "seconds": {
+  "k1": 68.8,
+  "v4": 62.6,
+  "v46": 64.5
+ },
+ "vs_k1": {
+  "k1": {
+   "top_move_agreement": 1.0,
+   "tvd_mean": 0.0,
+   "tvd_median": 0.0,
+   "tvd_max": 0.0,
+   "collisions_mean": 0.0,
+   "collisions_reported": 500
+  },
+  "v4": {
+   "top_move_agreement": 0.96,
+   "tvd_mean": 0.060540000000000004,
+   "tvd_median": 0.039999999999999994,
+   "tvd_max": 0.71,
+   "collisions_mean": 0.29,
+   "collisions_reported": 500
+  },
+  "v46": {
+   "top_move_agreement": 0.99,
+   "tvd_mean": 0.030420000000000003,
+   "tvd_median": 0.010000000000000005,
+   "tvd_max": 0.71,
+   "collisions_mean": 0.29,
+   "collisions_reported": 500
+  }
+ },
+ "torch": "2.5.1",
+ "model_sha256": "1ab412b3cbaed2ed",
+ "source_rev": "5f7a1e2"
+}

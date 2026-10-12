@@ -1,0 +1,219 @@
+{
+ "gate": "step2_gate1_arena_identity",
+ "pairs": {
+  "reuse_off": [
+   "g1_arena/reuse_off_seq.json",
+   "g1_arena/reuse_off_lock.json"
+  ],
+  "reuse_a_on": [
+   "g1_arena/reuse_a_on_seq.json",
+   "g1_arena/reuse_a_on_lock.json"
+  ],
+  "split_opts": [
+   "g1_arena/split_opts_seq.json",
+   "g1_arena/split_opts_lock.json"
+  ]
+ },
+ "runs": {
+  "reuse_off": {
+   "identical": true,
+   "checks": {
+    "bytes_equal": true,
+    "games_expected": true,
+    "same_setup": true,
+    "evaluations_equal": true,
+    "reused_equal": true,
+    "paths_taken": true,
+    "reuse_exercised": true
+   },
+   "games": 32,
+   "moves": 3491,
+   "source_rev": "f060c3f",
+   "models": {
+    "a": [
+     "/Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_03/model.pth",
+     "1ab412b3cbaed2ed"
+    ],
+    "b": [
+     "/Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_00/model.pth",
+     "8ab599c0fc96071c"
+    ]
+   },
+   "match_args": [
+    "--model-a",
+    "/Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_03/model.pth",
+    "--model-b",
+    "/Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_00/model.pth",
+    "--engine",
+    "mcts",
+    "--games",
+    "32",
+    "--seed",
+    "0",
+    "--device",
+    "cpu",
+    "--workers",
+    "1",
+    "--tree-reuse",
+    "off"
+   ],
+   "lockstep_args": [
+    "--lockstep",
+    "on",
+    "--lockstep-games",
+    "8"
+   ],
+   "evaluations": {
+    "seq": 318299,
+    "lock": 318299
+   },
+   "batched": {
+    "seq": 0,
+    "lock": 318299
+   },
+   "reused_searches": {
+    "seq": 0,
+    "lock": 0
+   },
+   "sha256": {
+    "seq": "671308fbed0d2368",
+    "lock": "671308fbed0d2368"
+   }
+  },
+  "reuse_a_on": {
+   "identical": true,
+   "checks": {
+    "bytes_equal": true,
+    "games_expected": true,
+    "same_setup": true,
+    "evaluations_equal": true,
+    "reused_equal": true,
+    "paths_taken": true,
+    "reuse_exercised": true
+   },
+   "games": 32,
+   "moves": 3491,
+   "source_rev": "f060c3f",
+   "models": {
+    "a": [
+     "/Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_03/model.pth",
+     "1ab412b3cbaed2ed"
+    ],
+    "b": [
+     "/Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_00/model.pth",
+     "8ab599c0fc96071c"
+    ]
+   },
+   "match_args": [
+    "--model-a",
+    "/Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_03/model.pth",
+    "--model-b",
+    "/Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_00/model.pth",
+    "--engine",
+    "mcts",
+    "--games",
+    "32",
+    "--seed",
+    "0",
+    "--device",
+    "cpu",
+    "--workers",
+    "1",
+    "--tree-reuse-a",
+    "on"
+   ],
+   "lockstep_args": [
+    "--lockstep",
+    "on",
+    "--lockstep-games",
+    "8"
+   ],
+   "evaluations": {
+    "seq": 276790,
+    "lock": 276790
+   },
+   "batched": {
+    "seq": 0,
+    "lock": 276790
+   },
+   "reused_searches": {
+    "seq": 1605,
+    "lock": 1605
+   },
+   "sha256": {
+    "seq": "671308fbed0d2368",
+    "lock": "671308fbed0d2368"
+   }
+  },
+  "split_opts": {
+   "identical": true,
+   "checks": {
+    "bytes_equal": true,
+    "games_expected": true,
+    "same_setup": true,
+    "evaluations_equal": true,
+    "reused_equal": true,
+    "paths_taken": true,
+    "reuse_exercised": true
+   },
+   "games": 32,
+   "moves": 3078,
+   "source_rev": "f060c3f",
+   "models": {
+    "a": [
+     "/Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_03/model.pth",
+     "1ab412b3cbaed2ed"
+    ],
+    "b": [
+     "/Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_00/model.pth",
+     "8ab599c0fc96071c"
+    ]
+   },
+   "match_args": [
+    "--model-a",
+    "/Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_03/model.pth",
+    "--model-b",
+    "/Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_00/model.pth",
+    "--engine",
+    "mcts",
+    "--games",
+    "32",
+    "--seed",
+    "0",
+    "--device",
+    "cpu",
+    "--workers",
+    "1",
+    "--tree-reuse",
+    "on",
+    "--c-puct-b",
+    "2.5",
+    "--repetition-draws-b",
+    "off"
+   ],
+   "lockstep_args": [
+    "--lockstep",
+    "on",
+    "--lockstep-games",
+    "8"
+   ],
+   "evaluations": {
+    "seq": 203616,
+    "lock": 203616
+   },
+   "batched": {
+    "seq": 0,
+    "lock": 203616
+   },
+   "reused_searches": {
+    "seq": 2810,
+    "lock": 2810
+   },
+   "sha256": {
+    "seq": "8278015199e6b94c",
+    "lock": "8278015199e6b94c"
+   }
+  }
+ },
+ "identical": true
+}

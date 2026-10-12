@@ -1,0 +1,64 @@
+{
+ "gate": "item2_G1_overlap",
+ "verdict": "PASS",
+ "reason": null,
+ "ratio": 0.0056,
+ "max_ratio": 0.2,
+ "mps_freeze": "on",
+ "batch_per_half": 32,
+ "call_ms": 5.9894,
+ "wait_busy": {
+  "median_ms": 0.0063,
+  "p10_ms": 0.0057,
+  "p90_ms": 0.0105,
+  "n": 240
+ },
+ "wait_idle": {
+  "median_ms": 1.1309,
+  "p10_ms": 1.0115,
+  "p90_ms": 2.2386,
+  "n": 240
+ },
+ "submit_busy": {
+  "median_ms": 2.6976,
+  "p10_ms": 2.6037,
+  "p90_ms": 2.856,
+  "n": 246
+ },
+ "submit_idle": {
+  "median_ms": 2.7558,
+  "p10_ms": 2.6283,
+  "p90_ms": 2.9072,
+  "n": 246
+ },
+ "two_queued": {
+  "submit_b": {
+   "median_ms": 4.069,
+   "p10_ms": 4.022,
+   "p90_ms": 4.1963,
+   "n": 60
+  },
+  "wait_a": {
+   "median_ms": 0.006,
+   "p10_ms": 0.0055,
+   "p90_ms": 0.0082,
+   "n": 60
+  },
+  "wait_b": {
+   "median_ms": 0.0058,
+   "p10_ms": 0.0051,
+   "p90_ms": 0.0775,
+   "n": 60
+  }
+ },
+ "model": "/Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_03/model.pth",
+ "model_sha256": "1ab412b3cbaed2ed",
+ "source_rev": "d18386e-dirty",
+ "torch": "2.5.1",
+ "machine": "arm64",
+ "load_avg": [
+  10.85,
+  8.55,
+  5.87
+ ]
+}

@@ -12,7 +12,7 @@ import torch
 
 from chess_engine.model.model import ChessModel
 from chess_engine.search import run_search
-from chess_engine.search.mcts import _expand, _Node
+from chess_engine.search.mcts import _expand_with, _Node, _single_evaluator
 from chess_engine.value_net_train import (
     POLICY_HEAD_MODULES,
     configure_grads,
@@ -86,10 +86,12 @@ class TestTwoNetSearch:
         board = chess.Board()
         model.eval(), other.eval()
 
+        priors, v_single = _single_evaluator(model, DEVICE, 1.0)(board, True)
         node_single = _Node()
-        v_single = _expand(node_single, model, board, DEVICE, 1.0)
+        _expand_with(node_single, priors)
+        priors, v_split = _single_evaluator(model, DEVICE, 1.0, value_model=other)(board, True)
         node_split = _Node()
-        v_split = _expand(node_split, model, board, DEVICE, 1.0, value_model=other)
+        _expand_with(node_split, priors)
 
         assert v_single != v_split                     # value came from `other`
         assert node_single.children.keys() == node_split.children.keys()
@@ -99,8 +101,8 @@ class TestTwoNetSearch:
     def test_value_model_none_is_unchanged_behaviour(self, model):
         board = chess.Board()
         model.eval()
-        a = _expand(_Node(), model, board, DEVICE, 1.0)
-        b = _expand(_Node(), model, board, DEVICE, 1.0, value_model=None)
+        a = _single_evaluator(model, DEVICE, 1.0)(board, True)[1]
+        b = _single_evaluator(model, DEVICE, 1.0, value_model=None)(board, True)[1]
         assert a == b
 
     def test_run_search_threads_the_value_model_through(self, model):
@@ -108,11 +110,11 @@ class TestTwoNetSearch:
         other = ChessModel(verbose=False)
         model.eval(), other.eval()
         board = chess.Board()
-        tree_a, key = run_search(model, board, DEVICE, num_simulations=8)
-        tree_b, _ = run_search(model, board, DEVICE, num_simulations=8,
-                               value_model=other)
-        qs_a = {m: e.q for m, e in tree_a[key].children.items()}
-        qs_b = {m: e.q for m, e in tree_b[key].children.items()}
+        root_a = run_search(model, board, DEVICE, num_simulations=8)
+        root_b = run_search(model, board, DEVICE, num_simulations=8,
+                            value_model=other)
+        qs_a = {m: e.q for m, e in root_a.children.items()}
+        qs_b = {m: e.q for m, e in root_b.children.items()}
         assert qs_a != qs_b  # different leaf values reach the root
 
 

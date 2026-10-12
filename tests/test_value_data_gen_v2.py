@@ -53,6 +53,61 @@ def checkpoint(tmp_path_factory):
     return str(path)
 
 
+@pytest.fixture
+def spawn_pool(monkeypatch):
+    """Run generate()'s worker pool with spawn, as macOS does. Under fork (the
+    Linux default before Python 3.14) a worker inherits the parent's memory --
+    monkeypatches and module globals included -- so a test of what reaches
+    the workers would pass on Linux without testing it."""
+    import functools
+    import multiprocessing
+    from concurrent.futures import ProcessPoolExecutor
+
+    monkeypatch.setattr(v2, "ProcessPoolExecutor", functools.partial(
+        ProcessPoolExecutor, mp_context=multiprocessing.get_context("spawn")))
+
+
+def _stub_game(model, device, rng, torch_gen=None, **protocol):
+    """play_one_game stand-in: a legal FEN and a label drawn from the chunk's
+    rng, so rows differ per game and per seed, without a forward pass."""
+    board = chess.Board()
+    for _ in range(rng.randint(1, 8)):
+        board.push(rng.choice(list(board.legal_moves)))
+    return board.fen(), rng.choice((-1.0, 0.0, 1.0))
+
+
+class _InProcessPool:
+    """ProcessPoolExecutor stand-in that runs the real initializer and job
+    function in this process. On exit it does what a worker's exit does --
+    closes its part file -- and undoes _worker_init's process-wide effects."""
+
+    def __init__(self, max_workers=None, initializer=None, initargs=()):
+        self._initializer, self._initargs = initializer, initargs
+
+    def __enter__(self):
+        self._threads = torch.get_num_threads()
+        self._rng = torch.get_rng_state()
+        try:
+            if self._initializer is not None:
+                self._initializer(*self._initargs)
+        except BaseException:
+            self.__exit__()
+            raise
+        return self
+
+    def map(self, fn, jobs):
+        return [fn(job) for job in jobs]
+
+    def __exit__(self, *exc):
+        fp = v2._W.pop("fp", None)
+        if fp is not None:
+            fp.close()
+        v2._W.clear()
+        torch.set_num_threads(self._threads)
+        torch.set_rng_state(self._rng)
+        return False
+
+
 def _play(module, seed, model, **kwargs):
     """Play one game and return (sample, python RNG state, torch RNG state).
 
@@ -128,11 +183,25 @@ class TestDefaultsMatchV1:
         assert torch.equal(got[2], want[2])   # same torch RNG draws
 
     def test_the_compared_seeds_are_not_all_vacuous(self, model):
-        """Guard against the class above degenerating into None == None."""
-        samples = [_play(v2, s, model, u_max=10)[0] for s in self.SEEDS]
-        kept = [s for s in samples if s is not None]
-        assert len(kept) >= 4, f"only {len(kept)}/{len(self.SEEDS)} seeds kept"
-        assert {z for _, z in kept} != {0.0}, "every compared seed was a draw"
+        """Guard against the class above degenerating into None == None.
+
+        Which seeds keep a sample depends on the float stream of the random
+        net (it differs between macOS arm64 and Linux x86_64), so SEEDS alone
+        can be mostly discards. Past SEEDS this test compares v1 and v2 itself,
+        seed by seed, until at least 4 kept samples, one of them decisive, have
+        been compared.
+        """
+        kept, seed = [], 0
+        while len(kept) < 4 or {z for _, z in kept} == {0.0}:
+            assert seed < 64, f"64 seeds gave only {len(kept)} kept: {kept}"
+            got = _play(v2, seed, model, u_max=10)
+            if seed not in self.SEEDS:  # SEEDS are compared by the test above
+                want = _play(v1, seed, model, u_max=10)
+                assert got[0] == want[0] and got[1] == want[1]
+                assert torch.equal(got[2], want[2])
+            if got[0] is not None:
+                kept.append(got[0])
+            seed += 1
 
     def test_defaults_are_v1s_constants(self):
         import inspect
@@ -171,6 +240,7 @@ class TestDefaultsMatchV1:
         assert got == want
 
 
+@pytest.mark.usefixtures("spawn_pool")
 class TestProtocolReachesWorkers:
     """The variant flags must survive the trip into the spawned workers."""
 
@@ -494,8 +564,18 @@ class TestGenerate:
         import sys
 
         out = tmp_path / "values.csv"
+        # `python -m` with the pool forced to spawn. Under fork (the Linux
+        # default before Python 3.14) the worker inherits the parent's
+        # `__main__` and the bug above cannot show. run_module with
+        # run_name="__main__" and alter_sys=True is what -m does: the worker
+        # re-imports the module by its spec name, exactly as under -m.
+        launch_as_m_with_spawn = (
+            "import multiprocessing, runpy; "
+            "multiprocessing.set_start_method('spawn'); "
+            "runpy.run_module('chess_engine.value_data_gen_v2', "
+            "run_name='__main__', alter_sys=True)")
         proc = subprocess.run(
-            [sys.executable, "-m", "chess_engine.value_data_gen_v2",
+            [sys.executable, "-c", launch_as_m_with_spawn,
              "--games", "4", "--run", "default", "--workers", "1",
              "--seed", "0", "--model", checkpoint, "--out", str(out),
              "--no-random-move"],
@@ -555,7 +635,8 @@ class TestMetaSidecar:
         want_modules = {}
         for name in ("chess_engine.value_data_gen_v2", "chess_engine.value_data_gen",
                      "chess_engine.inference", "chess_engine.model.model",
-                     "chess_engine.utils.state", "chess_engine.utils.utils"):
+                     "chess_engine.utils.moves", "chess_engine.utils.state",
+                     "chess_engine.utils.utils"):
             with open(importlib.import_module(name).__file__, "rb") as fp:
                 want_modules[name] = hashlib.sha256(fp.read()).hexdigest()
         assert got["modules"] == want_modules
@@ -676,6 +757,18 @@ class TestOutputGuard:
     """One protocol per CSV, and never a file this module did not write."""
 
     FEN_LINE = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1,0.0\n"
+
+    @pytest.fixture(autouse=True)
+    def _in_process_stub_games(self, request, monkeypatch):
+        """These tests are about the files generate() reads and writes, not the
+        games: run the pool in-process with stub games (~5 s -> ~0.1 s per
+        call). The initializer, _play_chunk, part files and merge stay real.
+        Real spawned workers and real games stay covered by TestDefaultsMatchV1,
+        TestProtocolReachesWorkers and TestGenerate."""
+        if "spawn_pool" in request.fixturenames:
+            return                                # the test IS the real worker
+        monkeypatch.setattr(v2, "ProcessPoolExecutor", _InProcessPool)
+        monkeypatch.setattr(v2, "play_one_game", _stub_game)
 
     def _owned(self, tmp_path, name="values.csv", **overrides):
         """A CSV that looks like this module's own output."""
@@ -1122,12 +1215,14 @@ class TestOutputGuard:
 
     def test_a_worker_refuses_code_that_changed_mid_run(self, tmp_path,
                                                         checkpoint,
-                                                        monkeypatch):
+                                                        monkeypatch,
+                                                        spawn_pool):
         """Spawned workers import this code fresh, minutes after the parent
         hashed it."""
         # A well-formed manifest with a wrong aggregate: the parent still gets
         # its own generator hash from it, and the worker recomputes the real
-        # one and rejects the mismatch.
+        # one and rejects the mismatch. spawn_pool: under fork the worker
+        # would inherit this patch and agree with the fake.
         fake = dict(v2.source_manifest(), manifest_sha256="c" * 64)
         monkeypatch.setattr(v2, "source_manifest", lambda: fake)
         with pytest.raises(BrokenProcessPool):
@@ -1211,9 +1306,11 @@ class TestOutputGuard:
                       model_path=checkpoint, workers=1, chunk=4,
                       random_move=False)
         n = v2.generate(12, seed=0, **common)
-        rows = out.read_text().splitlines()
+        before = out.read_text()
+        rows = before.splitlines()
         out.write_text("\n".join(reversed(rows)) + "\n")   # same count, new bytes
         assert len(out.read_text().splitlines()) == n
+        assert out.read_text() != before, "rows identical: reversal is a no-op"
         with pytest.raises(ValueError, match="not the same contents"):
             v2.generate(12, seed=1, **common)
 

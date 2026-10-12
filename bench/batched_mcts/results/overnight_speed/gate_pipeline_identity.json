@@ -1,0 +1,108 @@
+[
+ {
+  "gate": "item2_G1_identity",
+  "tree_reuse": "off",
+  "identical": true,
+  "source_rev": "d18386e-dirty",
+  "model": "/Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_03/model.pth",
+  "model_sha256": "1ab412b3cbaed2ed",
+  "games": 32,
+  "seed": 3,
+  "batch_games": 8,
+  "cfg": {
+   "sims": 20,
+   "c_puct": 1.5,
+   "dirichlet_eps": 0.25,
+   "dirichlet_alpha": 0.3,
+   "temp_plies": 30,
+   "max_plies": 300,
+   "start_fen": null,
+   "repetition_draws": true
+  },
+  "positions": 1813,
+  "games_kept": 32,
+  "capped": 0,
+  "sha256": {
+   "h1": "5687f4e325b7bffd",
+   "h2": "5687f4e325b7bffd"
+  },
+  "seconds": {
+   "h1": 49.7,
+   "h2": 31.8
+  },
+  "batch_hist": {
+   "h1": {
+    "1": 825,
+    "2": 250,
+    "3": 17,
+    "4": 19,
+    "5": 219,
+    "6": 237,
+    "7": 531,
+    "8": 3517
+   },
+   "h2": {
+    "1": 844,
+    "2": 469,
+    "3": 1260,
+    "4": 7565
+   }
+  },
+  "compare": [
+   "off_h2 vs off_h1: 1/1 parts byte-identical; missing -; extra -; arrays differing -; positions with different pi 0 of 1813; max |d pi| 0.0000 -> IDENTICAL"
+  ]
+ },
+ {
+  "gate": "item2_G1_identity",
+  "tree_reuse": "on",
+  "identical": true,
+  "source_rev": "d18386e-dirty",
+  "model": "/Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_03/model.pth",
+  "model_sha256": "1ab412b3cbaed2ed",
+  "games": 32,
+  "seed": 3,
+  "batch_games": 8,
+  "cfg": {
+   "sims": 20,
+   "c_puct": 1.5,
+   "dirichlet_eps": 0.25,
+   "dirichlet_alpha": 0.3,
+   "temp_plies": 30,
+   "max_plies": 300,
+   "start_fen": null,
+   "repetition_draws": true
+  },
+  "positions": 1715,
+  "games_kept": 32,
+  "capped": 0,
+  "sha256": {
+   "h1": "e2714d68665c006a",
+   "h2": "e2714d68665c006a"
+  },
+  "seconds": {
+   "h1": 16.0,
+   "h2": 16.0
+  },
+  "batch_hist": {
+   "h1": {
+    "1": 199,
+    "2": 172,
+    "3": 52,
+    "4": 50,
+    "5": 280,
+    "6": 18,
+    "7": 53,
+    "8": 1816
+   },
+   "h2": {
+    "1": 529,
+    "2": 190,
+    "3": 155,
+    "4": 3983
+   }
+  },
+  "compare": [
+   "on_h2 vs on_h1: 1/1 parts byte-identical; missing -; extra -; arrays differing -; positions with different pi 0 of 1715; max |d pi| 0.0000 -> IDENTICAL"
+  ]
+ }
+]

@@ -23,6 +23,7 @@ The written PGN can be pasted into lichess.org/paste for a graphical board.
 """
 
 import argparse
+import copy
 import os
 
 import chess
@@ -31,9 +32,11 @@ import torch
 
 from chess_engine.model.model import (ChessModel, PolicyModel, is_policy_only,
                                       value_head_shape)
+from chess_engine import rules
 from chess_engine.inference import select_policy_move, select_policy_topk_value_move
 from chess_engine.search import select_mcts_move
 from chess_engine.utils import run_config
+from chess_engine.utils.state import createStateObj
 
 
 def pick_device():
@@ -56,7 +59,73 @@ def resolve_checkpoint(spec):
     return spec
 
 
-def load_model(spec, device):
+class _ChannelsLastInput(torch.nn.Module):
+    """Runs `net` on a channels_last copy of its input. Inside the traced
+    graph, so callers keep passing ordinary contiguous tensors."""
+
+    def __init__(self, net):
+        super().__init__()
+        self.net = net
+
+    def forward(self, x):
+        return self.net(x.contiguous(memory_format=torch.channels_last))
+
+
+MPS_FREEZE = ("off", "on", "on_cl")  # load_model(mps_freeze=...) choices
+
+
+def freeze_for_device(model, device, channels_last):
+    """An inference copy of `model` on `device`, traced and frozen
+    (torch.jit.freeze folds BatchNorm into the convolutions). channels_last:
+    channels_last weights, and the input converted inside the traced graph
+    (_ChannelsLastInput), so callers keep passing contiguous tensors.
+
+    The example input is traced on `device`. Inference only: no gradients,
+    no state_dict to train, and forward takes the input alone (a ChessModel's
+    apply_tanh=True default is baked in). Any batch size runs (the trace has
+    no shape-dependent control flow). Not bit-identical to eager: outputs
+    differ by rounding. `model` itself is not changed.
+
+    On MPS (gen_03, 256 positions, 2026-10-12) both layouts traced and froze;
+    max abs diff vs the eager MPS net <= 6e-6 (policy) and 6e-7 (value) at
+    batch 1 and 64 (tests/test_mps_freeze.py bounds it by 1e-4).
+    """
+    device = torch.device(device)
+    net = copy.deepcopy(model).to(device)
+    if channels_last:
+        net = _ChannelsLastInput(net.to(memory_format=torch.channels_last))
+    net = net.eval()
+    example = createStateObj(chess.Board()).unsqueeze(0).to(device)
+    with torch.no_grad():
+        return torch.jit.freeze(torch.jit.trace(net, example))
+
+
+def freeze_for_cpu(model):
+    """A CPU inference copy of `model`: freeze_for_device(model, "cpu",
+    channels_last=True).
+
+    2.3x faster per batch-1 forward than eager on this Mac, 1 thread
+    (bench/batched_mcts/results/mcts_speed/step1_gate1_freeze.json). Not
+    bit-identical to eager: outputs differ by rounding (max abs diff 1.3e-5 at
+    batch 1 over 256 positions; tests/test_cpu_freeze.py bounds it by 1e-4 at
+    batch 5).
+    """
+    return freeze_for_device(model, "cpu", channels_last=True)
+
+
+def load_model(spec, device, inference=False, mps_freeze="off"):
+    """Load a checkpoint as a ChessModel, or a PolicyModel for a policy-only
+    state_dict, on `device`, in eval mode.
+
+    inference=True on a CPU device returns freeze_for_cpu(model) instead: a
+    faster module for play only (match.py). Training callers keep the default.
+    Other devices ignore it (MPS keeps the eager model).
+    mps_freeze (MPS_FREEZE) on an MPS device: "on" returns
+    freeze_for_device(model, device, channels_last=False), "on_cl" the
+    channels_last one, "off" the eager model. Other devices ignore it.
+    """
+    if mps_freeze not in MPS_FREEZE:
+        raise ValueError(f"mps_freeze must be one of {MPS_FREEZE}, got {mps_freeze!r}")
     path = resolve_checkpoint(spec)
     if not os.path.exists(path):
         raise FileNotFoundError(f"Checkpoint not found: {path}")
@@ -75,6 +144,11 @@ def load_model(spec, device):
         model.load_state_dict(state_dict)
     model.to(device)
     model.eval()
+    kind = torch.device(device).type
+    if inference and kind == "cpu":
+        return freeze_for_cpu(model)
+    if mps_freeze != "off" and kind == "mps":
+        return freeze_for_device(model, device, channels_last=mps_freeze == "on_cl")
     return model
 
 
@@ -90,6 +164,7 @@ def make_model_player(model, device, engine, temperature, mcts_opts):
                 dirichlet_eps=mcts_opts["dirichlet_eps"],
                 dirichlet_alpha=mcts_opts["dirichlet_alpha"],
                 generator=mcts_opts["generator"],
+                repetition_draws=mcts_opts["repetition_draws"],
             )
         if engine == "topk-value":
             return select_policy_topk_value_move(model, board, device)
@@ -153,7 +228,7 @@ def play_game(white, black, max_plies=400):
 
     resigned_by = None
     plies = 0
-    while not board.is_game_over() and plies < max_plies:
+    while rules.outcome(board) is None and plies < max_plies:
         mover_color = board.turn
         move = players[mover_color](board)
         if isinstance(move, str):  # 'quit' / 'resign'
@@ -169,15 +244,17 @@ def play_game(white, black, max_plies=400):
         print(f"{plies}. {label}: {san}")
         print(render_board(board), "\n")
 
+    outcome = rules.outcome(board)  # threefold repetition is an automatic draw
     if resigned_by is not None:
         result = "0-1" if resigned_by == chess.WHITE else "1-0"
-    elif board.is_game_over():
-        result = board.result()  # claim_draw defaults to False
+    elif outcome is not None:
+        result = outcome.result()
     else:
         result = "*"  # hit the ply cap -> unfinished
 
     game.headers["Result"] = result
-    print(f"Result: {result}")
+    ending = f" ({outcome.termination.name})" if resigned_by is None and outcome else ""
+    print(f"Result: {result}{ending}")
     return game
 
 
@@ -202,6 +279,9 @@ def main():
                         help="mcts: root Dirichlet noise weight (0 = off)")
     parser.add_argument("--dirichlet-alpha", type=float, default=0.3,
                         help="mcts: root Dirichlet noise alpha")
+    parser.add_argument("--repetition-draws", default="on", choices=["on", "off"],
+                        help="mcts: score repeated positions in the search as draws "
+                             "(off = fivefold only). The game itself ends at threefold")
     parser.add_argument("--seed", type=int, default=None,
                         help="seed for reproducible sampling / root noise")
     parser.add_argument("--max-plies", type=int, default=400, help="ply cap before result is '*'")
@@ -223,6 +303,7 @@ def main():
         "dirichlet_eps": args.dirichlet_eps,
         "dirichlet_alpha": args.dirichlet_alpha,
         "generator": generator,
+        "repetition_draws": args.repetition_draws == "on",
     }
 
     def build(spec, engine):

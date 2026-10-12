@@ -1,0 +1,4 @@
+pytest -q -p no:cacheprovider at a8941aa (git-archive snapshot), 2026-10-05
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+798 passed, 20 skipped, 2 warnings in 1051.81s (0:17:31)

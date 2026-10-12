@@ -23,7 +23,7 @@ import chess.pgn
 
 from chess_engine.model.model import ChessModel
 from chess_engine.utils.state import createData
-from chess_engine.supervised_learning import masked_label_smoothing_loss
+from chess_engine.losses import masked_label_smoothing_loss
 from chess_engine.utils.debug_visualization import reconstruct_board_from_state
 from chess_engine.utils import run_config
 

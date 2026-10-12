@@ -1,0 +1,48 @@
+{
+ "kind": "bundle_g2_day",
+ "pre": "acdc54e",
+ "tip": "5f7a1e2",
+ "tool_rev": "3c6d164",
+ "note": "day look by hand (micro_bundle full, CPU, one run each, load avg 1.7); the queue repeats it tonight",
+ "gates": [
+  {
+   "gate": "G2_C9",
+   "verdict": "PASS",
+   "line": "G2_C9 PASS: 3.882x cheaper per call",
+   "evidence": [
+    "micro_bundle_pre_day.json",
+    "micro_bundle_tip_day.json"
+   ],
+   "numbers": {
+    "ratio": 3.8816172401221776
+   }
+  },
+  {
+   "gate": "G2_C7b",
+   "verdict": "PASS",
+   "line": "G2_C7b PASS: expand 11.424x, select 1.086x",
+   "evidence": [
+    "micro_bundle_pre_day.json",
+    "micro_bundle_tip_day.json"
+   ],
+   "numbers": {
+    "ratio": [
+     11.424190630977153,
+     1.0859450018463022
+    ]
+   }
+  },
+  {
+   "gate": "G2_C8",
+   "verdict": "PASS",
+   "line": "G2_C8 PASS: 2.471x cheaper per call",
+   "evidence": [
+    "micro_bundle_pre_day.json",
+    "micro_bundle_tip_day.json"
+   ],
+   "numbers": {
+    "ratio": 2.4709123561714987
+   }
+  }
+ ]
+}

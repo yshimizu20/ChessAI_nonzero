@@ -1,0 +1,195 @@
+{
+ "mode": "prior",
+ "comparator": "C_big",
+ "symbols": {
+  "W": 8,
+  "B": 64,
+  "C_min": 256,
+  "G_gate": 4096,
+  "C_big": 1250,
+  "G_big": 10000,
+  "G_min": 10240,
+  "n": 4
+ },
+ "c_call_s": [
+  0.00229,
+  0.00567
+ ],
+ "extra_calls": 116319.8125,
+ "drain_s": [
+  33.296546328125,
+  82.44166710937499
+ ],
+ "U_C_min": [
+  0.019400755325928623,
+  0.04803593130917698
+ ],
+ "balance": {
+  "idle_B": 0.0454757462686568,
+  "s_idle": 0.0,
+  "scale": 0.64,
+  "systematic": false,
+  "idle_prod": [
+   0.029104477611940353,
+   0.0454757462686568
+  ],
+  "U_C_big": [
+   0.02997694081475788,
+   0.047642316149523634
+  ]
+ },
+ "U_star": [
+  0.02997694081475788,
+  0.047642316149523634
+ ],
+ "m": 0.02,
+ "m_U": 0.02,
+ "stop": false,
+ "blocked": [],
+ "idle_needed": {
+  "statistical": 0.1022196261682243,
+  "systematic": 0.06542056074766356
+ },
+ "verdict": "RUN gate 1 (measure): upper end 4.76% >= 5% - m = 3.00%",
+ "late_jobs_check": "vacuous: with one chunk per worker and a common start, finish order equals s/game order by construction",
+ "runs": [
+  {
+   "name": "sweep_P8_B64",
+   "pos_per_s": 116.69337217771303,
+   "batch": {
+    "steps": 592710,
+    "evals": 30488972,
+    "mean": 51.4399487101618,
+    "extra_calls": 116319.8125,
+    "tail_pos": 0.03039551481106021,
+    "tail_steps": 0.20792630460090095
+   },
+   "job_s": [
+    2503.68,
+    2539.52,
+    2585.6,
+    2595.84,
+    2626.56,
+    2667.52,
+    2693.12,
+    2744.32
+   ],
+   "idle": 0.0454757462686568,
+   "workers": [
+    [
+     88391,
+     2583.0,
+     2275.739999999998
+    ],
+    [
+     88392,
+     2502.0,
+     2196.105000000003
+    ],
+    [
+     88393,
+     2744.0,
+     2430.645
+    ],
+    [
+     88394,
+     2537.0,
+     2236.705000000002
+    ],
+    [
+     88395,
+     2593.0,
+     2279.029999999999
+    ],
+    [
+     88396,
+     2669.0,
+     2358.7949999999987
+    ],
+    [
+     88397,
+     2694.0,
+     2369.205000000001
+    ],
+    [
+     88398,
+     2628.0,
+     2308.6099999999988
+    ]
+   ],
+   "slowest_rank": 2,
+   "jobs": [
+    {
+     "j": 2,
+     "games": 512,
+     "pos": 38275,
+     "s_game_worker": 4.89,
+     "s_game_wall": 4.89,
+     "line": "job     2  games 512  pos  38275  371-19-122  capped 0  4.89 s/game (worker)  4.89 s/game (wall)  ETA 292.1 min  mean batch 48.6 | peak rss 1130 MB"
+    },
+    {
+     "j": 5,
+     "games": 512,
+     "pos": 39300,
+     "s_game_worker": 4.96,
+     "s_game_wall": 2.48,
+     "line": "job     5  games 512  pos  39300  369-24-119  capped 0  4.96 s/game (worker)  2.48 s/game (wall)  ETA 127.0 min  mean batch 54.9 | peak rss 1142 MB"
+    },
+    {
+     "j": 1,
+     "games": 510,
+     "pos": 39184,
+     "s_game_worker": 5.05,
+     "s_game_wall": 1.68,
+     "line": "job     1  games 510  pos  39184  382-24-104  capped 2  5.05 s/game (worker)  1.68 s/game (wall)  ETA 71.8 min  mean batch 51.8 | peak rss 1147 MB"
+    },
+    {
+     "j": 7,
+     "games": 511,
+     "pos": 38944,
+     "s_game_worker": 5.07,
+     "s_game_wall": 1.27,
+     "line": "job     7  games 511  pos  38944  383-21-107  capped 1  5.07 s/game (worker)  1.27 s/game (wall)  ETA 43.3 min  mean batch 47.0 | peak rss 1144 MB"
+    },
+    {
+     "j": 0,
+     "games": 512,
+     "pos": 39992,
+     "s_game_worker": 5.13,
+     "s_game_wall": 1.03,
+     "line": "job     0  games 512  pos  39992  369-29-114  capped 0  5.13 s/game (worker)  1.03 s/game (wall)  ETA 26.3 min  mean batch 49.3 | peak rss 1150 MB"
+    },
+    {
+     "j": 6,
+     "games": 512,
+     "pos": 41567,
+     "s_game_worker": 5.21,
+     "s_game_wall": 0.87,
+     "line": "job     6  games 512  pos  41567  375-25-112  capped 0  5.21 s/game (worker)  0.87 s/game (wall)  ETA 14.8 min  mean batch 55.0 | peak rss 1147 MB"
+    },
+    {
+     "j": 3,
+     "games": 512,
+     "pos": 41542,
+     "s_game_worker": 5.26,
+     "s_game_wall": 0.75,
+     "line": "job     3  games 512  pos  41542  372-26-114  capped 0  5.26 s/game (worker)  0.75 s/game (wall)  ETA 6.4 min  mean batch 52.2 | peak rss 1164 MB"
+    },
+    {
+     "j": 4,
+     "games": 509,
+     "pos": 41636,
+     "s_game_worker": 5.36,
+     "s_game_wall": 0.67,
+     "line": "job     4  games 509  pos  41636  363-37-109  capped 3  5.36 s/game (worker)  0.67 s/game (wall)  ETA 0.0 min  mean batch 53.5 | peak rss 1165 MB"
+    }
+   ],
+   "flags": {
+    "flagged_share": 0.003683241252302026,
+    "max_consecutive_flagged": 1,
+    "contaminated": false,
+    "unmonitored": false
+   }
+  }
+ ]
+}

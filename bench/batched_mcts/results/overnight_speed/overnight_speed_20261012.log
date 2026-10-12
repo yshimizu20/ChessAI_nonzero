@@ -1,0 +1,734 @@
+[2026-10-12 05:41:30] launch: PRE acdc54e TIP 5f7a1e2; ITEMS 'sp vl py ar'; TAG 20261012; STUB=0 DRY=0 COOL_S=120 NO_PIPELINE=0 AR_SEED=0
+[2026-10-12 05:41:30] OUT /Users/yukohshimizu/Desktop/overnight_speed_20261012.noindex; RES /Users/yukohshimizu/Desktop/ChessAI_nonzero_main-research-overnight-speed/bench/batched_mcts/results/overnight_speed
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|micro_mps\\.py|micro_bundle\\.py|pytest'
+manifest /Users/yukohshimizu/Desktop/ChessAI_nonzero_main-research-overnight-speed/bench/batched_mcts/results/overnight_speed/manifest_20261012.json: arena orders (seed 0) blocks ['cand,cpu', 'cand,cpu', 'cpu,cand', 'cpu,cand', 'cand,cpu', 'cpu,cand'] spares ['cand,cpu', 'cpu,cand']
+[2026-10-12 05:42:09] HEAD 154547a; PRE acdc54e; TIP 5f7a1e2; models 1ab412b3cbaed2ed / 8ab599c0fc96071c; free disk 60 GB; top processes:
+  PID  %CPU COMM
+ 7792   1.1 claude
+  632   0.3 /System/Library/CoreServices/Finder.app/Contents/MacOS/Finder
+  818   0.3 /Applications/Orca.app/Contents/MacOS/Orca
+  628   0.3 /System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter
+86735   0.3 sh
+ 1028   0.1 /Library/Application Support/Logitech.localized/LogiOptionsPlus/logioptionsplus_agent.app/Contents/MacOS/logioptionsplus_agent
+ 2255   0.1 claude
+[2026-10-12 05:42:09] pre-flight passed
+[2026-10-12 05:42:09] ITEM item micro
+[2026-10-12 05:42:09] ---- micro_mps_20261012
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|micro_mps\\.py|micro_bundle\\.py'
+[2026-10-12 05:42:09] ITEM micro_mps_20261012 START (watchdog 30 min)
+micro_mps eager B 16 x 8: 4985.5 us/call, launch CPU 2484.0 us/call, overlap 100%, load 2.7
+micro_mps on B 16 x 8: 4425.6 us/call, launch CPU 2278.6 us/call, overlap 100%, load 2.8
+micro_mps on_cl B 16 x 8: 5178.5 us/call, launch CPU 2361.3 us/call, overlap 100%, load 2.9
+micro_mps on_cl B 16 x 8: 5189.7 us/call, launch CPU 2273.1 us/call, overlap 100%, load 3.5
+micro_mps on B 16 x 8: 4678.2 us/call, launch CPU 2158.6 us/call, overlap 100%, load 4.6
+micro_mps eager B 16 x 8: 5037.1 us/call, launch CPU 2480.3 us/call, overlap 100%, load 5.2
+micro_mps eager B 16 x 8: 5467.4 us/call, launch CPU 2842.6 us/call, overlap 100%, load 5.9
+micro_mps on B 16 x 8: 4564.1 us/call, launch CPU 2265.6 us/call, overlap 100%, load 5.8
+micro_mps on_cl B 16 x 8: 5225.1 us/call, launch CPU 2432.7 us/call, overlap 100%, load 5.9
+micro_mps on_cl B 16 x 8: 4810.4 us/call, launch CPU 2602.8 us/call, overlap 100%, load 5.5
+micro_mps on B 16 x 8: 4523.7 us/call, launch CPU 2175.2 us/call, overlap 100%, load 6.0
+micro_mps eager B 16 x 8: 4951.3 us/call, launch CPU 2524.0 us/call, overlap 100%, load 5.9
+micro_mps eager B 64 x 8: 8343.3 us/call, launch CPU 2633.4 us/call, overlap 100%, load 5.7
+micro_mps on B 64 x 8: 8191.5 us/call, launch CPU 2325.4 us/call, overlap 100%, load 6.3
+micro_mps on_cl B 64 x 8: 8620.1 us/call, launch CPU 2958.6 us/call, overlap 100%, load 6.3
+micro_mps on_cl B 64 x 8: 8824.0 us/call, launch CPU 2641.0 us/call, overlap 100%, load 6.4
+micro_mps on B 64 x 8: 7770.8 us/call, launch CPU 2333.6 us/call, overlap 100%, load 7.6
+micro_mps eager B 64 x 8: 8608.2 us/call, launch CPU 3062.6 us/call, overlap 100%, load 7.6
+micro_mps eager B 64 x 8: 8415.0 us/call, launch CPU 2774.8 us/call, overlap 100%, load 7.1
+micro_mps on B 64 x 8: 8297.3 us/call, launch CPU 2300.3 us/call, overlap 100%, load 6.3
+micro_mps on_cl B 64 x 8: 8954.6 us/call, launch CPU 2638.2 us/call, overlap 100%, load 6.5
+micro_mps on_cl B 64 x 8: 8741.5 us/call, launch CPU 2428.0 us/call, overlap 100%, load 5.7
+micro_mps on B 64 x 8: 8276.8 us/call, launch CPU 2344.6 us/call, overlap 100%, load 5.1
+micro_mps eager B 64 x 8: 8213.7 us/call, launch CPU 2893.5 us/call, overlap 100%, load 5.3
+micro_mps B 16 x 8: eager 5110.3 us, on 4547.9 us, on_cl 5100.9 us; speedup vs eager {'on': 1.1237, 'on_cl': 1.0018}
+micro_mps B 64 x 8: eager 8395.1 us, on 8134.1 us, on_cl 8785.1 us; speedup vs eager {'on': 1.0321, 'on_cl': 0.9556}
+  micro_mps_20261012.json: micro_mps, source acdc54e
+[2026-10-12 05:47:43] ITEM micro_mps_20261012 OK
+[2026-10-12 05:47:43] ---- micro_bundle_pre_20261012
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|micro_mps\\.py|micro_bundle\\.py'
+[2026-10-12 05:47:43] cool-down 120 s
+[2026-10-12 05:49:43] ITEM micro_bundle_pre_20261012 START (watchdog 30 min)
+{"source_rev": "acdc54e", "c9": {"batch": 64, "encode_stack_us_per_board": 7.345052344476244, "create_state_batch": "absent"}, "c7b": {"expand_positions": 100, "expand_us_per_node": 7.244759599416284, "select_nodes": 795, "tree_positions": 24, "select_us_per_node": 2.1553335173684447}, "c8": {"batch": 64, "collect_us_per_board": 53.350228122894805, "legal_memo_hits_per_board": 1.0, "legal_memo_fns": ["_legal_move_indices"], "priors_us_per_board": 21.171517187212885}}
+  micro_bundle_pre_20261012.json: micro_bundle, source acdc54e
+[2026-10-12 05:49:47] ITEM micro_bundle_pre_20261012 OK
+[2026-10-12 05:49:47] ---- micro_bundle_tip_20261012
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|micro_mps\\.py|micro_bundle\\.py'
+[2026-10-12 05:49:47] cool-down 120 s
+[2026-10-12 05:51:47] ITEM micro_bundle_tip_20261012 START (watchdog 30 min)
+{"source_rev": "5f7a1e2", "c9": {"batch": 64, "encode_stack_us_per_board": 7.332779688340452, "create_state_batch": "present", "encode_batch_us_per_board": 1.8839523420410842, "batch_equal": true}, "c7b": {"expand_positions": 100, "expand_us_per_node": 0.6281907990342006, "select_nodes": 795, "tree_positions": 24, "select_us_per_node": 2.0384880073543625}, "c8": {"batch": 64, "collect_us_per_board": 37.38089218927598, "legal_memo_hits_per_board": 1.0, "legal_memo_fns": ["_legal_flat_indices"], "priors_us_per_board": 8.639583592184863}}
+  micro_bundle_tip_20261012.json: micro_bundle, source 5f7a1e2
+[2026-10-12 05:51:50] ITEM micro_bundle_tip_20261012 OK
+G2_F_sp FAIL: B 64: B 64 x 8: best frozen variant on 1.032x < 1.1x (eager 8395.1 us/call; on 1.032x, on_cl 0.956x)
+freeze G2 B 16 x 8: on 1.124x >= 1.1x (eager 5110.3 us/call; on 1.124x, on_cl 1.002x)
+G2_F_ar PASS: on at B 16 x 8: 1.124x >= 1.1x
+[2026-10-12 05:51:50] item 1 G2: F_sp none, F_ar on
+[2026-10-12 05:51:50] ITEM item sp
+[2026-10-12 05:51:50] sp slots: E0_1 E2_1 E2_2 E0_2 (F_sp none, NO_PIPELINE 0)
+[2026-10-12 05:51:50] ---- sp_E0_1_20261012
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|micro_mps\\.py|micro_bundle\\.py'
+[2026-10-12 05:51:50] cool-down 120 s
+[2026-10-12 05:53:50] ITEM sp_E0_1_20261012 START (watchdog 70 min)
+run_6d: sp_E0_1_20261012: acdc54e --games 4096 --chunk 512 --seed 11 --device mps --lockstep on --lockstep-games 64 --workers 8 --mps-freeze off --pipeline off (2026-10-12T09:53:50Z)
+done: 4093 games kept, 3 capped, 323798 positions, W-D-L 2956-215-922, mean plies 79.11, wall 1090s
+run_6d: sp_E0_1_20261012: 323798 positions, 1090.4 s, 297 pos/s
+finished: sp_E0_1_20261012: 4096 games (4093 kept, 3 capped at max plies), 323798 positions
+flags: sp_E0_1_20261012: games=4096, chunk=512, seed=11, device=mps, lockstep=on, lockstep_games=64, mps_freeze=off, pipeline=off
+  sp_E0_1_20261012: 323798 positions, 1090.4 s, 296.95 pos/s, vl_collisions 0
+| run | positions | wall s | pos/s | mean plies | draw rate | capped | peak rss MB (meta) | sampler max rss MB (top 3) | mean batch | b<32 | b<8 | GPU util mean/max | load1 | sample coverage | flagged share | max consecutive | contaminated |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| sp_E0_1_20261012 | 323798 | 1090.4 | 297.0 | 79.11 | 0.053 | 3 | 1137.7 | 1138, 1108, 1092 | 51.7 | 20.5% | 13.6% | 57/69 | 1.7-8.9 | 99% | 0.5% | 1 | no |
+
+sp_E0_1_20261012 flags (within tolerance): 0.5% of 215 samples with a foreign process > 100% CPU (max 1 in a row; top: corespotlightd x1); GPU > 20% in a CPU run []
+[2026-10-12 06:12:02] ITEM sp_E0_1_20261012 OK
+[2026-10-12 06:12:02] ---- sp_E2_1_20261012
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|micro_mps\\.py|micro_bundle\\.py'
+[2026-10-12 06:12:02] cool-down 120 s
+[2026-10-12 06:14:03] ITEM sp_E2_1_20261012 START (watchdog 70 min)
+run_6d: sp_E2_1_20261012: acdc54e --games 4096 --chunk 512 --seed 11 --device mps --lockstep on --lockstep-games 64 --workers 8 --mps-freeze off --pipeline on (2026-10-12T10:14:03Z)
+done: 4093 games kept, 3 capped, 323798 positions, W-D-L 2956-215-922, mean plies 79.11, wall 1171s
+run_6d: sp_E2_1_20261012: 323798 positions, 1171.0 s, 277 pos/s
+finished: sp_E2_1_20261012: 4096 games (4093 kept, 3 capped at max plies), 323798 positions
+flags: sp_E2_1_20261012: games=4096, chunk=512, seed=11, device=mps, lockstep=on, lockstep_games=64, mps_freeze=off, pipeline=on
+  sp_E2_1_20261012: 323798 positions, 1171.0 s, 276.51 pos/s, vl_collisions 0
+| run | positions | wall s | pos/s | mean plies | draw rate | capped | peak rss MB (meta) | sampler max rss MB (top 3) | mean batch | b<32 | b<8 | GPU util mean/max | load1 | sample coverage | flagged share | max consecutive | contaminated |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| sp_E2_1_20261012 | 323798 | 1171.0 | 276.5 | 79.11 | 0.053 | 3 | 816.1 | 813, 811, 811 | 27.0 | 21.8% | 13.0% | 64/71 | 2.2-10.2 | 99% | 0.0% | 0 | no |
+[2026-10-12 06:33:35] ITEM sp_E2_1_20261012 OK
+[2026-10-12 06:33:35] ---- sp_E2_2_20261012
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|micro_mps\\.py|micro_bundle\\.py'
+[2026-10-12 06:33:35] cool-down 120 s
+[2026-10-12 06:35:35] ITEM sp_E2_2_20261012 START (watchdog 70 min)
+run_6d: sp_E2_2_20261012: acdc54e --games 4096 --chunk 512 --seed 11 --device mps --lockstep on --lockstep-games 64 --workers 8 --mps-freeze off --pipeline on (2026-10-12T10:35:35Z)
+done: 4093 games kept, 3 capped, 323798 positions, W-D-L 2956-215-922, mean plies 79.11, wall 1173s
+run_6d: sp_E2_2_20261012: 323798 positions, 1172.7 s, 276 pos/s
+finished: sp_E2_2_20261012: 4096 games (4093 kept, 3 capped at max plies), 323798 positions
+flags: sp_E2_2_20261012: games=4096, chunk=512, seed=11, device=mps, lockstep=on, lockstep_games=64, mps_freeze=off, pipeline=on
+  sp_E2_2_20261012: 323798 positions, 1172.7 s, 276.11 pos/s, vl_collisions 0
+| run | positions | wall s | pos/s | mean plies | draw rate | capped | peak rss MB (meta) | sampler max rss MB (top 3) | mean batch | b<32 | b<8 | GPU util mean/max | load1 | sample coverage | flagged share | max consecutive | contaminated |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| sp_E2_2_20261012 | 323798 | 1172.7 | 276.1 | 79.11 | 0.053 | 3 | 818.0 | 817, 811, 810 | 27.0 | 21.8% | 13.0% | 64/69 | 2.2-9.7 | 98% | 0.0% | 0 | no |
+[2026-10-12 06:55:09] ITEM sp_E2_2_20261012 OK
+[2026-10-12 06:55:09] ---- sp_E0_2_20261012
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|micro_mps\\.py|micro_bundle\\.py'
+[2026-10-12 06:55:10] cool-down 120 s
+[2026-10-12 06:57:10] ITEM sp_E0_2_20261012 START (watchdog 70 min)
+run_6d: sp_E0_2_20261012: acdc54e --games 4096 --chunk 512 --seed 11 --device mps --lockstep on --lockstep-games 64 --workers 8 --mps-freeze off --pipeline off (2026-10-12T10:57:10Z)
+done: 4093 games kept, 3 capped, 323798 positions, W-D-L 2956-215-922, mean plies 79.11, wall 1087s
+run_6d: sp_E0_2_20261012: 323798 positions, 1086.6 s, 298 pos/s
+finished: sp_E0_2_20261012: 4096 games (4093 kept, 3 capped at max plies), 323798 positions
+flags: sp_E0_2_20261012: games=4096, chunk=512, seed=11, device=mps, lockstep=on, lockstep_games=64, mps_freeze=off, pipeline=off
+  sp_E0_2_20261012: 323798 positions, 1086.6 s, 297.99 pos/s, vl_collisions 0
+| run | positions | wall s | pos/s | mean plies | draw rate | capped | peak rss MB (meta) | sampler max rss MB (top 3) | mean batch | b<32 | b<8 | GPU util mean/max | load1 | sample coverage | flagged share | max consecutive | contaminated |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| sp_E0_2_20261012 | 323798 | 1086.6 | 298.0 | 79.11 | 0.053 | 3 | 1127.2 | 1127, 1111, 1021 | 51.7 | 20.5% | 13.6% | 57/68 | 2.2-8.7 | 99% | 0.0% | 0 | no |
+[2026-10-12 07:15:18] ITEM sp_E0_2_20261012 OK
+clean sp_E0_1_20261012: yes (contaminated False, unmonitored False; foreign CPU: flagged 0.5%, max 1 in a row; GPU: mean 57%, max 69%, missing GPU 0; coverage 99%)
+clean sp_E2_1_20261012: yes (contaminated False, unmonitored False; foreign CPU: flagged 0.0%, max 0 in a row; GPU: mean 64%, max 71%, missing GPU 0; coverage 99%)
+clean sp_E2_2_20261012: yes (contaminated False, unmonitored False; foreign CPU: flagged 0.0%, max 0 in a row; GPU: mean 64%, max 69%, missing GPU 0; coverage 98%)
+clean sp_E0_2_20261012: yes (contaminated False, unmonitored False; foreign CPU: flagged 0.0%, max 0 in a row; GPU: mean 57%, max 68%, missing GPU 0; coverage 99%)
+G2_F_sp FAIL: B 64: B 64 x 8: best frozen variant on 1.032x < 1.1x (eager 8395.1 us/call; on 1.032x, on_cl 0.956x)
+freeze G2 B 16 x 8: on 1.124x >= 1.1x (eager 5110.3 us/call; on 1.124x, on_cl 1.002x)
+G2_F_ar PASS: on at B 16 x 8: 1.124x >= 1.1x
+D1 SKIPPED: F_sp failed G2: no frozen arm (sp = E0 E2 E2 E0)
+clean: 4 runs (sp_E0_1_20261012, sp_E2_1_20261012, sp_E2_2_20261012, sp_E0_2_20261012)
+finished: sp_E0_1_20261012: 4096 games (4093 kept, 3 capped at max plies), 323798 positions
+flags: sp_E0_1_20261012: mps_freeze=off, pipeline=off
+finished: sp_E2_1_20261012: 4096 games (4093 kept, 3 capped at max plies), 323798 positions
+flags: sp_E2_1_20261012: mps_freeze=off, pipeline=on
+finished: sp_E2_2_20261012: 4096 games (4093 kept, 3 capped at max plies), 323798 positions
+flags: sp_E2_2_20261012: mps_freeze=off, pipeline=on
+finished: sp_E0_2_20261012: 4096 games (4093 kept, 3 capped at max plies), 323798 positions
+flags: sp_E0_2_20261012: mps_freeze=off, pipeline=off
+positions per game E2/E0: 79.11 vs 79.11 (+0.0%, within 5%)
+D3 FAIL: E2/E0 pos/s 276.31 / 297.47 = 0.9289 (< 1.05); positions per game +0.0%
+PROD SET: --mps-freeze off --pipeline off (D1 SKIPPED, D3 FAIL; fallback E0)
+[2026-10-12 07:15:18] PROD: --mps-freeze off --pipeline off
+[2026-10-12 07:15:18] ITEM item vl
+[2026-10-12 07:15:18] ---- vl_K1_1_20261012
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|micro_mps\\.py|micro_bundle\\.py'
+[2026-10-12 07:15:19] cool-down 120 s
+[2026-10-12 07:17:19] ITEM vl_K1_1_20261012 START (watchdog 70 min)
+run_6d: vl_K1_1_20261012: acdc54e --games 4096 --chunk 512 --seed 11 --device mps --lockstep on --lockstep-games 64 --workers 8 --mps-freeze off --pipeline off --vl-k 1 (2026-10-12T11:17:19Z)
+done: 4093 games kept, 3 capped, 323798 positions, W-D-L 2956-215-922, mean plies 79.11, wall 1093s
+run_6d: vl_K1_1_20261012: 323798 positions, 1093.1 s, 296 pos/s
+finished: vl_K1_1_20261012: 4096 games (4093 kept, 3 capped at max plies), 323798 positions
+flags: vl_K1_1_20261012: games=4096, chunk=512, seed=11, device=mps, lockstep=on, lockstep_games=64, mps_freeze=off, pipeline=off, vl_k=1
+  vl_K1_1_20261012: 323798 positions, 1093.1 s, 296.22 pos/s, vl_collisions 0
+| run | positions | wall s | pos/s | mean plies | draw rate | capped | peak rss MB (meta) | sampler max rss MB (top 3) | mean batch | b<32 | b<8 | GPU util mean/max | load1 | sample coverage | flagged share | max consecutive | contaminated |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| vl_K1_1_20261012 | 323798 | 1093.1 | 296.2 | 79.11 | 0.053 | 3 | 1127.6 | 1128, 1106, 1077 | 51.7 | 20.5% | 13.6% | 57/67 | 2.5-9.2 | 99% | 0.0% | 0 | no |
+[2026-10-12 07:35:33] ITEM vl_K1_1_20261012 OK
+[2026-10-12 07:35:33] ---- vl_V4_1_20261012
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|micro_mps\\.py|micro_bundle\\.py'
+[2026-10-12 07:35:33] cool-down 120 s
+[2026-10-12 07:37:33] ITEM vl_V4_1_20261012 START (watchdog 70 min)
+run_6d: vl_V4_1_20261012: acdc54e --games 4096 --chunk 512 --seed 11 --device mps --lockstep on --lockstep-games 64 --workers 8 --mps-freeze off --pipeline off --vl-k 4 --vl-frac 1.0 (2026-10-12T11:37:33Z)
+done: 4092 games kept, 4 capped, 324574 positions, W-D-L 2797-311-984, mean plies 79.32, wall 1005s
+run_6d: vl_V4_1_20261012: 324574 positions, 1004.6 s, 323 pos/s
+finished: vl_V4_1_20261012: 4096 games (4092 kept, 4 capped at max plies), 324574 positions
+flags: vl_V4_1_20261012: games=4096, chunk=512, seed=11, device=mps, lockstep=on, lockstep_games=64, mps_freeze=off, pipeline=off, vl_k=4, vl_frac=1.0
+  vl_V4_1_20261012: 324574 positions, 1004.6 s, 323.09 pos/s, vl_collisions 7923
+| run | positions | wall s | pos/s | mean plies | draw rate | capped | peak rss MB (meta) | sampler max rss MB (top 3) | mean batch | b<32 | b<8 | GPU util mean/max | load1 | sample coverage | flagged share | max consecutive | contaminated |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| vl_V4_1_20261012 | 324574 | 1004.6 | 323.1 | 79.32 | 0.076 | 4 | 1649.9 | 1633, 1497, 1384 | 199.1 | 12.3% | 6.6% | 55/63 | 2.6-12.4 | 99% | 0.0% | 0 | no |
+[2026-10-12 07:54:20] ITEM vl_V4_1_20261012 OK
+[2026-10-12 07:54:20] ---- vl_V46_1_20261012
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|micro_mps\\.py|micro_bundle\\.py'
+[2026-10-12 07:54:20] cool-down 120 s
+[2026-10-12 07:56:20] ITEM vl_V46_1_20261012 START (watchdog 70 min)
+run_6d: vl_V46_1_20261012: acdc54e --games 4096 --chunk 512 --seed 11 --device mps --lockstep on --lockstep-games 64 --workers 8 --mps-freeze off --pipeline off --vl-k 4 --vl-frac 0.6 (2026-10-12T11:56:20Z)
+done: 4090 games kept, 6 capped, 323453 positions, W-D-L 2895-251-944, mean plies 79.08, wall 1058s
+run_6d: vl_V46_1_20261012: 323453 positions, 1058.4 s, 306 pos/s
+finished: vl_V46_1_20261012: 4096 games (4090 kept, 6 capped at max plies), 323453 positions
+flags: vl_V46_1_20261012: games=4096, chunk=512, seed=11, device=mps, lockstep=on, lockstep_games=64, mps_freeze=off, pipeline=off, vl_k=4, vl_frac=0.6
+  vl_V46_1_20261012: 323453 positions, 1058.4 s, 305.61 pos/s, vl_collisions 7819
+| run | positions | wall s | pos/s | mean plies | draw rate | capped | peak rss MB (meta) | sampler max rss MB (top 3) | mean batch | b<32 | b<8 | GPU util mean/max | load1 | sample coverage | flagged share | max consecutive | contaminated |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| vl_V46_1_20261012 | 323453 | 1058.4 | 305.6 | 79.08 | 0.061 | 6 | 1864.1 | 1845, 1634, 1581 | 92.9 | 17.0% | 10.8% | 54/65 | 2.1-16.2 | 99% | 12.0% | 19 | YES |
+
+vl_V46_1_20261012 contamination: 12.0% of 209 samples with a foreign process > 100% CPU (max 19 in a row; top: mds_stores x24, mds x13, duetexpertd x1); GPU > 20% in a CPU run []
+[2026-10-12 08:14:00] ITEM vl_V46_1_20261012 OK
+[2026-10-12 08:14:00] ---- vl_V46_2_20261012
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|micro_mps\\.py|micro_bundle\\.py'
+[2026-10-12 08:14:00] cool-down 120 s
+[2026-10-12 08:16:00] ITEM vl_V46_2_20261012 START (watchdog 70 min)
+run_6d: vl_V46_2_20261012: acdc54e --games 4096 --chunk 512 --seed 11 --device mps --lockstep on --lockstep-games 64 --workers 8 --mps-freeze off --pipeline off --vl-k 4 --vl-frac 0.6 (2026-10-12T12:16:00Z)
+done: 4090 games kept, 6 capped, 323453 positions, W-D-L 2895-251-944, mean plies 79.08, wall 1047s
+run_6d: vl_V46_2_20261012: 323453 positions, 1046.8 s, 309 pos/s
+finished: vl_V46_2_20261012: 4096 games (4090 kept, 6 capped at max plies), 323453 positions
+flags: vl_V46_2_20261012: games=4096, chunk=512, seed=11, device=mps, lockstep=on, lockstep_games=64, mps_freeze=off, pipeline=off, vl_k=4, vl_frac=0.6
+  vl_V46_2_20261012: 323453 positions, 1046.8 s, 308.99 pos/s, vl_collisions 7819
+| run | positions | wall s | pos/s | mean plies | draw rate | capped | peak rss MB (meta) | sampler max rss MB (top 3) | mean batch | b<32 | b<8 | GPU util mean/max | load1 | sample coverage | flagged share | max consecutive | contaminated |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| vl_V46_2_20261012 | 323453 | 1046.8 | 309.0 | 79.08 | 0.061 | 6 | 1786.8 | 1775, 1708, 1561 | 92.9 | 17.0% | 10.8% | 54/66 | 3.5-8.9 | 99% | 0.0% | 0 | no |
+[2026-10-12 08:33:29] ITEM vl_V46_2_20261012 OK
+[2026-10-12 08:33:29] ---- vl_V4_2_20261012
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|micro_mps\\.py|micro_bundle\\.py'
+[2026-10-12 08:33:29] cool-down 120 s
+[2026-10-12 08:35:29] ITEM vl_V4_2_20261012 START (watchdog 70 min)
+run_6d: vl_V4_2_20261012: acdc54e --games 4096 --chunk 512 --seed 11 --device mps --lockstep on --lockstep-games 64 --workers 8 --mps-freeze off --pipeline off --vl-k 4 --vl-frac 1.0 (2026-10-12T12:35:29Z)
+done: 4092 games kept, 4 capped, 324574 positions, W-D-L 2797-311-984, mean plies 79.32, wall 1003s
+run_6d: vl_V4_2_20261012: 324574 positions, 1002.7 s, 324 pos/s
+finished: vl_V4_2_20261012: 4096 games (4092 kept, 4 capped at max plies), 324574 positions
+flags: vl_V4_2_20261012: games=4096, chunk=512, seed=11, device=mps, lockstep=on, lockstep_games=64, mps_freeze=off, pipeline=off, vl_k=4, vl_frac=1.0
+  vl_V4_2_20261012: 324574 positions, 1002.7 s, 323.70 pos/s, vl_collisions 7923
+| run | positions | wall s | pos/s | mean plies | draw rate | capped | peak rss MB (meta) | sampler max rss MB (top 3) | mean batch | b<32 | b<8 | GPU util mean/max | load1 | sample coverage | flagged share | max consecutive | contaminated |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| vl_V4_2_20261012 | 324574 | 1002.7 | 323.7 | 79.32 | 0.076 | 4 | 2529.6 | 2450, 1843, 1530 | 199.1 | 12.3% | 6.6% | 55/66 | 1.9-8.4 | 99% | 0.0% | 0 | no |
+[2026-10-12 08:52:13] ITEM vl_V4_2_20261012 OK
+[2026-10-12 08:52:13] ---- vl_K1_2_20261012
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|micro_mps\\.py|micro_bundle\\.py'
+[2026-10-12 08:52:13] cool-down 120 s
+[2026-10-12 08:54:13] ITEM vl_K1_2_20261012 START (watchdog 70 min)
+run_6d: vl_K1_2_20261012: acdc54e --games 4096 --chunk 512 --seed 11 --device mps --lockstep on --lockstep-games 64 --workers 8 --mps-freeze off --pipeline off --vl-k 1 (2026-10-12T12:54:13Z)
+done: 4093 games kept, 3 capped, 323798 positions, W-D-L 2956-215-922, mean plies 79.11, wall 1085s
+run_6d: vl_K1_2_20261012: 323798 positions, 1084.6 s, 299 pos/s
+finished: vl_K1_2_20261012: 4096 games (4093 kept, 3 capped at max plies), 323798 positions
+flags: vl_K1_2_20261012: games=4096, chunk=512, seed=11, device=mps, lockstep=on, lockstep_games=64, mps_freeze=off, pipeline=off, vl_k=1
+  vl_K1_2_20261012: 323798 positions, 1084.6 s, 298.54 pos/s, vl_collisions 0
+| run | positions | wall s | pos/s | mean plies | draw rate | capped | peak rss MB (meta) | sampler max rss MB (top 3) | mean batch | b<32 | b<8 | GPU util mean/max | load1 | sample coverage | flagged share | max consecutive | contaminated |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| vl_K1_2_20261012 | 323798 | 1084.6 | 298.5 | 79.11 | 0.053 | 3 | 1140.0 | 1139, 1136, 1130 | 51.7 | 20.5% | 13.6% | 57/77 | 2.6-8.6 | 99% | 0.0% | 0 | no |
+[2026-10-12 09:12:19] ITEM vl_K1_2_20261012 OK
+clean vl_K1_1_20261012: yes (contaminated False, unmonitored False; foreign CPU: flagged 0.0%, max 0 in a row; GPU: mean 57%, max 67%, missing GPU 0; coverage 99%)
+clean vl_V4_1_20261012: yes (contaminated False, unmonitored False; foreign CPU: flagged 0.0%, max 0 in a row; GPU: mean 55%, max 63%, missing GPU 0; coverage 99%)
+clean vl_V46_1_20261012: NO (contaminated True, unmonitored False; foreign CPU: flagged 12.0%, max 19 in a row; GPU: mean 54%, max 65%, missing GPU 0; coverage 99%)
+[2026-10-12 09:12:20] vl_V46_1_20261012 not clean: one rerun
+[2026-10-12 09:12:20] ---- vl_V46_1r_20261012
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|micro_mps\\.py|micro_bundle\\.py'
+[2026-10-12 09:12:20] cool-down 120 s
+[2026-10-12 09:14:20] ITEM vl_V46_1r_20261012 START (watchdog 70 min)
+run_6d: vl_V46_1r_20261012: acdc54e --games 4096 --chunk 512 --seed 11 --device mps --lockstep on --lockstep-games 64 --workers 8 --mps-freeze off --pipeline off --vl-k 4 --vl-frac 0.6 (2026-10-12T13:14:20Z)
+done: 4090 games kept, 6 capped, 323453 positions, W-D-L 2895-251-944, mean plies 79.08, wall 1048s
+run_6d: vl_V46_1r_20261012: 323453 positions, 1048.2 s, 309 pos/s
+finished: vl_V46_1r_20261012: 4096 games (4090 kept, 6 capped at max plies), 323453 positions
+flags: vl_V46_1r_20261012: games=4096, chunk=512, seed=11, device=mps, lockstep=on, lockstep_games=64, mps_freeze=off, pipeline=off, vl_k=4, vl_frac=0.6
+  vl_V46_1r_20261012: 323453 positions, 1048.2 s, 308.58 pos/s, vl_collisions 7819
+| run | positions | wall s | pos/s | mean plies | draw rate | capped | peak rss MB (meta) | sampler max rss MB (top 3) | mean batch | b<32 | b<8 | GPU util mean/max | load1 | sample coverage | flagged share | max consecutive | contaminated |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| vl_V46_1r_20261012 | 323453 | 1048.2 | 308.6 | 79.08 | 0.061 | 6 | 1933.3 | 1915, 1669, 1595 | 92.9 | 17.0% | 10.8% | 54/67 | 2.3-8.6 | 99% | 0.0% | 0 | no |
+[2026-10-12 09:31:50] ITEM vl_V46_1r_20261012 OK
+clean vl_V46_2_20261012: yes (contaminated False, unmonitored False; foreign CPU: flagged 0.0%, max 0 in a row; GPU: mean 54%, max 66%, missing GPU 0; coverage 99%)
+clean vl_V4_2_20261012: yes (contaminated False, unmonitored False; foreign CPU: flagged 0.0%, max 0 in a row; GPU: mean 55%, max 66%, missing GPU 0; coverage 99%)
+clean vl_K1_2_20261012: yes (contaminated False, unmonitored False; foreign CPU: flagged 0.0%, max 0 in a row; GPU: mean 57%, max 77%, missing GPU 0; coverage 99%)
+[2026-10-12 09:31:50] ITEM item py
+[2026-10-12 09:31:50] ---- py_PRE_1_20261012
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|micro_mps\\.py|micro_bundle\\.py'
+[2026-10-12 09:31:50] cool-down 120 s
+[2026-10-12 09:33:50] ITEM py_PRE_1_20261012 START (watchdog 70 min)
+run_6d: py_PRE_1_20261012: acdc54e --games 4096 --chunk 512 --seed 11 --device mps --lockstep on --lockstep-games 64 --workers 8 --mps-freeze off --pipeline off (2026-10-12T13:33:50Z)
+done: 4093 games kept, 3 capped, 323798 positions, W-D-L 2956-215-922, mean plies 79.11, wall 1091s
+run_6d: py_PRE_1_20261012: 323798 positions, 1090.8 s, 297 pos/s
+finished: py_PRE_1_20261012: 4096 games (4093 kept, 3 capped at max plies), 323798 positions
+flags: py_PRE_1_20261012: games=4096, chunk=512, seed=11, device=mps, lockstep=on, lockstep_games=64, mps_freeze=off, pipeline=off
+  py_PRE_1_20261012: 323798 positions, 1090.8 s, 296.84 pos/s, vl_collisions 0
+| run | positions | wall s | pos/s | mean plies | draw rate | capped | peak rss MB (meta) | sampler max rss MB (top 3) | mean batch | b<32 | b<8 | GPU util mean/max | load1 | sample coverage | flagged share | max consecutive | contaminated |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| py_PRE_1_20261012 | 323798 | 1090.8 | 296.8 | 79.11 | 0.053 | 3 | 1146.8 | 1147, 1142, 1138 | 51.7 | 20.5% | 13.6% | 57/69 | 1.9-8.9 | 99% | 0.0% | 0 | no |
+[2026-10-12 09:52:03] ITEM py_PRE_1_20261012 OK
+[2026-10-12 09:52:03] ---- py_TIP_1_20261012
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|micro_mps\\.py|micro_bundle\\.py'
+[2026-10-12 09:52:03] cool-down 120 s
+[2026-10-12 09:54:03] ITEM py_TIP_1_20261012 START (watchdog 70 min)
+run_6d: py_TIP_1_20261012: 5f7a1e2 --games 4096 --chunk 512 --seed 11 --device mps --lockstep on --lockstep-games 64 --workers 8 --mps-freeze off --pipeline off (2026-10-12T13:54:03Z)
+done: 4093 games kept, 3 capped, 323798 positions, W-D-L 2956-215-922, mean plies 79.11, wall 852s
+run_6d: py_TIP_1_20261012: 323798 positions, 852.0 s, 380 pos/s
+finished: py_TIP_1_20261012: 4096 games (4093 kept, 3 capped at max plies), 323798 positions
+flags: py_TIP_1_20261012: games=4096, chunk=512, seed=11, device=mps, lockstep=on, lockstep_games=64, mps_freeze=off, pipeline=off
+  py_TIP_1_20261012: 323798 positions, 852.0 s, 380.04 pos/s, vl_collisions 0
+| run | positions | wall s | pos/s | mean plies | draw rate | capped | peak rss MB (meta) | sampler max rss MB (top 3) | mean batch | b<32 | b<8 | GPU util mean/max | load1 | sample coverage | flagged share | max consecutive | contaminated |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| py_TIP_1_20261012 | 323798 | 852.0 | 380.0 | 79.11 | 0.053 | 3 | 1140.0 | 1140, 1132, 1122 | 51.7 | 20.5% | 13.6% | 60/72 | 2.3-9.4 | 99% | 0.0% | 0 | no |
+[2026-10-12 10:08:16] ITEM py_TIP_1_20261012 OK
+[2026-10-12 10:08:16] ---- py_TIP_2_20261012
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|micro_mps\\.py|micro_bundle\\.py'
+[2026-10-12 10:08:16] cool-down 120 s
+[2026-10-12 10:10:16] ITEM py_TIP_2_20261012 START (watchdog 70 min)
+run_6d: py_TIP_2_20261012: 5f7a1e2 --games 4096 --chunk 512 --seed 11 --device mps --lockstep on --lockstep-games 64 --workers 8 --mps-freeze off --pipeline off (2026-10-12T14:10:17Z)
+done: 4093 games kept, 3 capped, 323798 positions, W-D-L 2956-215-922, mean plies 79.11, wall 855s
+run_6d: py_TIP_2_20261012: 323798 positions, 855.4 s, 379 pos/s
+finished: py_TIP_2_20261012: 4096 games (4093 kept, 3 capped at max plies), 323798 positions
+flags: py_TIP_2_20261012: games=4096, chunk=512, seed=11, device=mps, lockstep=on, lockstep_games=64, mps_freeze=off, pipeline=off
+  py_TIP_2_20261012: 323798 positions, 855.4 s, 378.53 pos/s, vl_collisions 0
+| run | positions | wall s | pos/s | mean plies | draw rate | capped | peak rss MB (meta) | sampler max rss MB (top 3) | mean batch | b<32 | b<8 | GPU util mean/max | load1 | sample coverage | flagged share | max consecutive | contaminated |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| py_TIP_2_20261012 | 323798 | 855.4 | 378.5 | 79.11 | 0.053 | 3 | 1134.3 | 1134, 1122, 1120 | 51.7 | 20.5% | 13.6% | 59/76 | 2.2-8.6 | 99% | 0.0% | 0 | no |
+[2026-10-12 10:24:34] ITEM py_TIP_2_20261012 OK
+[2026-10-12 10:24:34] ---- py_PRE_2_20261012
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|micro_mps\\.py|micro_bundle\\.py'
+[2026-10-12 10:24:34] cool-down 120 s
+[2026-10-12 10:26:34] ITEM py_PRE_2_20261012 START (watchdog 70 min)
+run_6d: py_PRE_2_20261012: acdc54e --games 4096 --chunk 512 --seed 11 --device mps --lockstep on --lockstep-games 64 --workers 8 --mps-freeze off --pipeline off (2026-10-12T14:26:34Z)
+done: 4093 games kept, 3 capped, 323798 positions, W-D-L 2956-215-922, mean plies 79.11, wall 1109s
+run_6d: py_PRE_2_20261012: 323798 positions, 1109.4 s, 292 pos/s
+finished: py_PRE_2_20261012: 4096 games (4093 kept, 3 capped at max plies), 323798 positions
+flags: py_PRE_2_20261012: games=4096, chunk=512, seed=11, device=mps, lockstep=on, lockstep_games=64, mps_freeze=off, pipeline=off
+  py_PRE_2_20261012: 323798 positions, 1109.4 s, 291.87 pos/s, vl_collisions 0
+| run | positions | wall s | pos/s | mean plies | draw rate | capped | peak rss MB (meta) | sampler max rss MB (top 3) | mean batch | b<32 | b<8 | GPU util mean/max | load1 | sample coverage | flagged share | max consecutive | contaminated |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| py_PRE_2_20261012 | 323798 | 1109.4 | 291.9 | 79.11 | 0.053 | 3 | 1142.9 | 1143, 1136, 1136 | 51.7 | 20.5% | 13.6% | 57/75 | 2.1-9.0 | 98% | 0.5% | 1 | no |
+
+py_PRE_2_20261012 flags (within tolerance): 0.5% of 217 samples with a foreign process > 100% CPU (max 1 in a row; top: Siri x1); GPU > 20% in a CPU run []
+[2026-10-12 10:45:04] ITEM py_PRE_2_20261012 OK
+clean py_PRE_1_20261012: yes (contaminated False, unmonitored False; foreign CPU: flagged 0.0%, max 0 in a row; GPU: mean 57%, max 69%, missing GPU 0; coverage 99%)
+clean py_TIP_1_20261012: yes (contaminated False, unmonitored False; foreign CPU: flagged 0.0%, max 0 in a row; GPU: mean 60%, max 72%, missing GPU 0; coverage 99%)
+clean py_TIP_2_20261012: yes (contaminated False, unmonitored False; foreign CPU: flagged 0.0%, max 0 in a row; GPU: mean 59%, max 76%, missing GPU 0; coverage 99%)
+clean py_PRE_2_20261012: yes (contaminated False, unmonitored False; foreign CPU: flagged 0.5%, max 1 in a row; GPU: mean 57%, max 75%, missing GPU 0; coverage 98%)
+[2026-10-12 10:45:05] ITEM item ar
+[2026-10-12 10:45:05] ar orders (blocks 1-6, spares 7-8): cand,cpu cand,cpu cpu,cand cpu,cand cand,cpu cpu,cand cand,cpu cpu,cand; cand --mps-freeze on
+[2026-10-12 10:45:05] ---- ar_b1_cand_20261012
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|micro_mps\\.py|micro_bundle\\.py'
+[2026-10-12 10:45:05] cool-down 120 s
+[2026-10-12 10:47:05] ITEM ar_b1_cand_20261012 START (watchdog 60 min)
+run_arena: ar_b1_cand_20261012:  A score: 263.5/499 completed (217-189-93 W-L-D)
+run_arena: ar_b1_cand_20261012:  Elo(A vs B): +19.5 +/- 14.0 (SE, completed games)
+run_arena: ar_b1_cand_20261012:  avg length 109 plies | 322.0s total | 0.64s/game
+run_arena: ar_b1_cand_20261012:  lockstep: 238637 batched forwards, mean batch 15.2
+finished: ar_b1_cand_20261012: 500 games (1 unfinished at max plies)
+flags: ar_b1_cand_20261012: engine=mcts, games=500, seed=0, device=mps, workers=8, lockstep=on, lockstep_games=64, mps_freeze=on
+  ar_b1_cand_20261012: 0.644 s/game, W-L-D 217-189-93, Elo 19.52 +/- 14.05
+[2026-10-12 10:52:29] ITEM ar_b1_cand_20261012 OK
+[2026-10-12 10:52:29] ---- ar_b1_cpu_20261012
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|micro_mps\\.py|micro_bundle\\.py'
+[2026-10-12 10:52:29] cool-down 120 s
+[2026-10-12 10:54:29] ITEM ar_b1_cpu_20261012 START (watchdog 60 min)
+run_arena: ar_b1_cpu_20261012:  A score: 263.5/499 completed (217-189-93 W-L-D)
+run_arena: ar_b1_cpu_20261012:  Elo(A vs B): +19.5 +/- 14.0 (SE, completed games)
+run_arena: ar_b1_cpu_20261012:  avg length 109 plies | 305.7s total | 0.61s/game
+finished: ar_b1_cpu_20261012: 500 games (1 unfinished at max plies)
+flags: ar_b1_cpu_20261012: engine=mcts, games=500, seed=0, device=cpu, workers=8, lockstep=off, cpu_freeze=on
+  ar_b1_cpu_20261012: 0.612 s/game, W-L-D 217-189-93, Elo 19.52 +/- 14.05
+[2026-10-12 10:59:36] ITEM ar_b1_cpu_20261012 OK
+clean ar_b1_cpu_20261012: yes (contaminated False, unmonitored False; foreign CPU: flagged 0.0%, max 0 in a row; GPU: mean 1%, max 34%, > 20% streak after 60 s 0 (CPU arm, contaminated at 3), missing GPU 0; coverage 100%)
+clean ar_b1_cand_20261012: yes (contaminated False, unmonitored False; foreign CPU: flagged 0.0%, max 0 in a row; GPU: mean 61%, max 70%, missing GPU 0; coverage 99%)
+[2026-10-12 10:59:36] ---- ar_b2_cand_20261012
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|micro_mps\\.py|micro_bundle\\.py'
+[2026-10-12 10:59:36] cool-down 120 s
+[2026-10-12 11:01:36] ITEM ar_b2_cand_20261012 START (watchdog 60 min)
+run_arena: ar_b2_cand_20261012:  A score: 263.5/499 completed (217-189-93 W-L-D)
+run_arena: ar_b2_cand_20261012:  Elo(A vs B): +19.5 +/- 14.0 (SE, completed games)
+run_arena: ar_b2_cand_20261012:  avg length 109 plies | 320.8s total | 0.64s/game
+run_arena: ar_b2_cand_20261012:  lockstep: 238637 batched forwards, mean batch 15.2
+finished: ar_b2_cand_20261012: 500 games (1 unfinished at max plies)
+flags: ar_b2_cand_20261012: engine=mcts, games=500, seed=0, device=mps, workers=8, lockstep=on, lockstep_games=64, mps_freeze=on
+  ar_b2_cand_20261012: 0.641 s/game, W-L-D 217-189-93, Elo 19.52 +/- 14.05
+[2026-10-12 11:06:58] ITEM ar_b2_cand_20261012 OK
+[2026-10-12 11:06:58] ---- ar_b2_cpu_20261012
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|micro_mps\\.py|micro_bundle\\.py'
+[2026-10-12 11:06:58] cool-down 120 s
+[2026-10-12 11:08:58] ITEM ar_b2_cpu_20261012 START (watchdog 60 min)
+run_arena: ar_b2_cpu_20261012:  A score: 263.5/499 completed (217-189-93 W-L-D)
+run_arena: ar_b2_cpu_20261012:  Elo(A vs B): +19.5 +/- 14.0 (SE, completed games)
+run_arena: ar_b2_cpu_20261012:  avg length 109 plies | 307.8s total | 0.62s/game
+finished: ar_b2_cpu_20261012: 500 games (1 unfinished at max plies)
+flags: ar_b2_cpu_20261012: engine=mcts, games=500, seed=0, device=cpu, workers=8, lockstep=off, cpu_freeze=on
+  ar_b2_cpu_20261012: 0.616 s/game, W-L-D 217-189-93, Elo 19.52 +/- 14.05
+[2026-10-12 11:14:08] ITEM ar_b2_cpu_20261012 OK
+clean ar_b2_cpu_20261012: yes (contaminated False, unmonitored False; foreign CPU: flagged 0.0%, max 0 in a row; GPU: mean 1%, max 31%, > 20% streak after 60 s 0 (CPU arm, contaminated at 3), missing GPU 0; coverage 99%)
+clean ar_b2_cand_20261012: yes (contaminated False, unmonitored False; foreign CPU: flagged 0.0%, max 0 in a row; GPU: mean 61%, max 72%, missing GPU 0; coverage 100%)
+[2026-10-12 11:14:08] ---- ar_b3_cpu_20261012
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|micro_mps\\.py|micro_bundle\\.py'
+[2026-10-12 11:14:08] cool-down 120 s
+[2026-10-12 11:16:08] ITEM ar_b3_cpu_20261012 START (watchdog 60 min)
+run_arena: ar_b3_cpu_20261012:  A score: 263.5/499 completed (217-189-93 W-L-D)
+run_arena: ar_b3_cpu_20261012:  Elo(A vs B): +19.5 +/- 14.0 (SE, completed games)
+run_arena: ar_b3_cpu_20261012:  avg length 109 plies | 307.6s total | 0.62s/game
+finished: ar_b3_cpu_20261012: 500 games (1 unfinished at max plies)
+flags: ar_b3_cpu_20261012: engine=mcts, games=500, seed=0, device=cpu, workers=8, lockstep=off, cpu_freeze=on
+  ar_b3_cpu_20261012: 0.615 s/game, W-L-D 217-189-93, Elo 19.52 +/- 14.05
+[2026-10-12 11:21:17] ITEM ar_b3_cpu_20261012 OK
+[2026-10-12 11:21:17] ---- ar_b3_cand_20261012
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|micro_mps\\.py|micro_bundle\\.py'
+[2026-10-12 11:21:17] cool-down 120 s
+[2026-10-12 11:23:17] ITEM ar_b3_cand_20261012 START (watchdog 60 min)
+run_arena: ar_b3_cand_20261012:  A score: 263.5/499 completed (217-189-93 W-L-D)
+run_arena: ar_b3_cand_20261012:  Elo(A vs B): +19.5 +/- 14.0 (SE, completed games)
+run_arena: ar_b3_cand_20261012:  avg length 109 plies | 321.1s total | 0.64s/game
+run_arena: ar_b3_cand_20261012:  lockstep: 238637 batched forwards, mean batch 15.2
+finished: ar_b3_cand_20261012: 500 games (1 unfinished at max plies)
+flags: ar_b3_cand_20261012: engine=mcts, games=500, seed=0, device=mps, workers=8, lockstep=on, lockstep_games=64, mps_freeze=on
+  ar_b3_cand_20261012: 0.642 s/game, W-L-D 217-189-93, Elo 19.52 +/- 14.05
+[2026-10-12 11:28:39] ITEM ar_b3_cand_20261012 OK
+clean ar_b3_cpu_20261012: yes (contaminated False, unmonitored False; foreign CPU: flagged 0.0%, max 0 in a row; GPU: mean 0%, max 1%, > 20% streak after 60 s 0 (CPU arm, contaminated at 3), missing GPU 0; coverage 99%)
+clean ar_b3_cand_20261012: yes (contaminated False, unmonitored False; foreign CPU: flagged 0.0%, max 0 in a row; GPU: mean 61%, max 68%, missing GPU 0; coverage 100%)
+[2026-10-12 11:28:40] ---- ar_b4_cpu_20261012
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|micro_mps\\.py|micro_bundle\\.py'
+[2026-10-12 11:28:40] cool-down 120 s
+[2026-10-12 11:30:40] ITEM ar_b4_cpu_20261012 START (watchdog 60 min)
+run_arena: ar_b4_cpu_20261012:  A score: 263.5/499 completed (217-189-93 W-L-D)
+run_arena: ar_b4_cpu_20261012:  Elo(A vs B): +19.5 +/- 14.0 (SE, completed games)
+run_arena: ar_b4_cpu_20261012:  avg length 109 plies | 308.2s total | 0.62s/game
+finished: ar_b4_cpu_20261012: 500 games (1 unfinished at max plies)
+flags: ar_b4_cpu_20261012: engine=mcts, games=500, seed=0, device=cpu, workers=8, lockstep=off, cpu_freeze=on
+  ar_b4_cpu_20261012: 0.616 s/game, W-L-D 217-189-93, Elo 19.52 +/- 14.05
+[2026-10-12 11:35:49] ITEM ar_b4_cpu_20261012 OK
+[2026-10-12 11:35:49] ---- ar_b4_cand_20261012
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|micro_mps\\.py|micro_bundle\\.py'
+[2026-10-12 11:35:50] cool-down 120 s
+[2026-10-12 11:37:50] ITEM ar_b4_cand_20261012 START (watchdog 60 min)
+run_arena: ar_b4_cand_20261012:  A score: 263.5/499 completed (217-189-93 W-L-D)
+run_arena: ar_b4_cand_20261012:  Elo(A vs B): +19.5 +/- 14.0 (SE, completed games)
+run_arena: ar_b4_cand_20261012:  avg length 109 plies | 318.0s total | 0.64s/game
+run_arena: ar_b4_cand_20261012:  lockstep: 238637 batched forwards, mean batch 15.2
+finished: ar_b4_cand_20261012: 500 games (1 unfinished at max plies)
+flags: ar_b4_cand_20261012: engine=mcts, games=500, seed=0, device=mps, workers=8, lockstep=on, lockstep_games=64, mps_freeze=on
+  ar_b4_cand_20261012: 0.636 s/game, W-L-D 217-189-93, Elo 19.52 +/- 14.05
+[2026-10-12 11:43:09] ITEM ar_b4_cand_20261012 OK
+clean ar_b4_cpu_20261012: yes (contaminated False, unmonitored False; foreign CPU: flagged 0.0%, max 0 in a row; GPU: mean 1%, max 26%, > 20% streak after 60 s 0 (CPU arm, contaminated at 3), missing GPU 0; coverage 99%)
+clean ar_b4_cand_20261012: yes (contaminated False, unmonitored False; foreign CPU: flagged 0.0%, max 0 in a row; GPU: mean 61%, max 70%, missing GPU 0; coverage 99%)
+[2026-10-12 11:43:09] ---- ar_b5_cand_20261012
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|micro_mps\\.py|micro_bundle\\.py'
+[2026-10-12 11:43:09] cool-down 120 s
+[2026-10-12 11:45:09] ITEM ar_b5_cand_20261012 START (watchdog 60 min)
+run_arena: ar_b5_cand_20261012:  A score: 263.5/499 completed (217-189-93 W-L-D)
+run_arena: ar_b5_cand_20261012:  Elo(A vs B): +19.5 +/- 14.0 (SE, completed games)
+run_arena: ar_b5_cand_20261012:  avg length 109 plies | 317.5s total | 0.63s/game
+run_arena: ar_b5_cand_20261012:  lockstep: 238637 batched forwards, mean batch 15.2
+finished: ar_b5_cand_20261012: 500 games (1 unfinished at max plies)
+flags: ar_b5_cand_20261012: engine=mcts, games=500, seed=0, device=mps, workers=8, lockstep=on, lockstep_games=64, mps_freeze=on
+  ar_b5_cand_20261012: 0.635 s/game, W-L-D 217-189-93, Elo 19.52 +/- 14.05
+[2026-10-12 11:50:28] ITEM ar_b5_cand_20261012 OK
+[2026-10-12 11:50:28] ---- ar_b5_cpu_20261012
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|micro_mps\\.py|micro_bundle\\.py'
+[2026-10-12 11:50:28] cool-down 120 s
+[2026-10-12 11:52:28] ITEM ar_b5_cpu_20261012 START (watchdog 60 min)
+run_arena: ar_b5_cpu_20261012:  A score: 263.5/499 completed (217-189-93 W-L-D)
+run_arena: ar_b5_cpu_20261012:  Elo(A vs B): +19.5 +/- 14.0 (SE, completed games)
+run_arena: ar_b5_cpu_20261012:  avg length 109 plies | 297.4s total | 0.59s/game
+finished: ar_b5_cpu_20261012: 500 games (1 unfinished at max plies)
+flags: ar_b5_cpu_20261012: engine=mcts, games=500, seed=0, device=cpu, workers=8, lockstep=off, cpu_freeze=on
+  ar_b5_cpu_20261012: 0.595 s/game, W-L-D 217-189-93, Elo 19.52 +/- 14.05
+[2026-10-12 11:57:27] ITEM ar_b5_cpu_20261012 OK
+clean ar_b5_cpu_20261012: yes (contaminated False, unmonitored False; foreign CPU: flagged 0.0%, max 0 in a row; GPU: mean 1%, max 42%, > 20% streak after 60 s 0 (CPU arm, contaminated at 3), missing GPU 0; coverage 99%)
+clean ar_b5_cand_20261012: yes (contaminated False, unmonitored False; foreign CPU: flagged 0.0%, max 0 in a row; GPU: mean 61%, max 70%, missing GPU 0; coverage 99%)
+[2026-10-12 11:57:28] ---- ar_b6_cpu_20261012
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|micro_mps\\.py|micro_bundle\\.py'
+[2026-10-12 11:57:28] cool-down 120 s
+[2026-10-12 11:59:28] ITEM ar_b6_cpu_20261012 START (watchdog 60 min)
+run_arena: ar_b6_cpu_20261012:  A score: 263.5/499 completed (217-189-93 W-L-D)
+run_arena: ar_b6_cpu_20261012:  Elo(A vs B): +19.5 +/- 14.0 (SE, completed games)
+run_arena: ar_b6_cpu_20261012:  avg length 109 plies | 297.6s total | 0.60s/game
+finished: ar_b6_cpu_20261012: 500 games (1 unfinished at max plies)
+flags: ar_b6_cpu_20261012: engine=mcts, games=500, seed=0, device=cpu, workers=8, lockstep=off, cpu_freeze=on
+  ar_b6_cpu_20261012: 0.595 s/game, W-L-D 217-189-93, Elo 19.52 +/- 14.05
+[2026-10-12 12:04:27] ITEM ar_b6_cpu_20261012 OK
+[2026-10-12 12:04:27] ---- ar_b6_cand_20261012
+  therm: Note: No thermal warning level has been recorded
+  therm: Note: No performance warning level has been recorded
+  therm: Note: No CPU power status has been recorded
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|micro_mps\\.py|micro_bundle\\.py'
+[2026-10-12 12:04:27] cool-down 120 s
+[2026-10-12 12:06:27] ITEM ar_b6_cand_20261012 START (watchdog 60 min)
+run_arena: ar_b6_cand_20261012:  A score: 263.5/499 completed (217-189-93 W-L-D)
+run_arena: ar_b6_cand_20261012:  Elo(A vs B): +19.5 +/- 14.0 (SE, completed games)
+run_arena: ar_b6_cand_20261012:  avg length 109 plies | 318.6s total | 0.64s/game
+run_arena: ar_b6_cand_20261012:  lockstep: 238637 batched forwards, mean batch 15.2
+finished: ar_b6_cand_20261012: 500 games (1 unfinished at max plies)
+flags: ar_b6_cand_20261012: engine=mcts, games=500, seed=0, device=mps, workers=8, lockstep=on, lockstep_games=64, mps_freeze=on
+  ar_b6_cand_20261012: 0.637 s/game, W-L-D 217-189-93, Elo 19.52 +/- 14.05
+[2026-10-12 12:11:47] ITEM ar_b6_cand_20261012 OK
+clean ar_b6_cpu_20261012: yes (contaminated False, unmonitored False; foreign CPU: flagged 0.0%, max 0 in a row; GPU: mean 0%, max 1%, > 20% streak after 60 s 0 (CPU arm, contaminated at 3), missing GPU 0; coverage 99%)
+clean ar_b6_cand_20261012: yes (contaminated False, unmonitored False; foreign CPU: flagged 0.0%, max 0 in a row; GPU: mean 61%, max 68%, missing GPU 0; coverage 99%)
+[2026-10-12 12:11:47] teardown: start (queue finished)
+leftovers: 0 process(es) match 'chess_engine\\.selfplay_gen|multiprocessing\\.|match\\.py|micro_mps\\.py|micro_bundle\\.py'
+G2_F_sp FAIL: B 64: B 64 x 8: best frozen variant on 1.032x < 1.1x (eager 8395.1 us/call; on 1.032x, on_cl 0.956x)
+freeze G2 B 16 x 8: on 1.124x >= 1.1x (eager 5110.3 us/call; on 1.124x, on_cl 1.002x)
+G2_F_ar PASS: on at B 16 x 8: 1.124x >= 1.1x
+D1 SKIPPED: F_sp failed G2: no frozen arm (sp = E0 E2 E2 E0)
+clean: 4 runs (sp_E0_1_20261012, sp_E2_1_20261012, sp_E2_2_20261012, sp_E0_2_20261012)
+finished: sp_E0_1_20261012: 4096 games (4093 kept, 3 capped at max plies), 323798 positions
+flags: sp_E0_1_20261012: mps_freeze=off, pipeline=off
+finished: sp_E2_1_20261012: 4096 games (4093 kept, 3 capped at max plies), 323798 positions
+flags: sp_E2_1_20261012: mps_freeze=off, pipeline=on
+finished: sp_E2_2_20261012: 4096 games (4093 kept, 3 capped at max plies), 323798 positions
+flags: sp_E2_2_20261012: mps_freeze=off, pipeline=on
+finished: sp_E0_2_20261012: 4096 games (4093 kept, 3 capped at max plies), 323798 positions
+flags: sp_E0_2_20261012: mps_freeze=off, pipeline=off
+positions per game E2/E0: 79.11 vs 79.11 (+0.0%, within 5%)
+D3 FAIL: E2/E0 pos/s 276.31 / 297.47 = 0.9289 (< 1.05); positions per game +0.0%
+PROD SET: --mps-freeze off --pipeline off (D1 SKIPPED, D3 FAIL; fallback E0)
+C9 G2: encode 3.899x cheaper per board (>= 1.3x)
+G2_C9 PASS: 3.899x cheaper per call
+C7b G2: expand 11.533x cheaper per node (>= 1.3x), select 1.057x (>= 1.0x)
+G2_C7b PASS: expand 11.533x, select 1.057x
+C8 G2: priors_us_per_board 2.451x cheaper at B 64 (>= 1.3x)
+G2_C8 PASS: 2.451x cheaper per call
+clean: 4 runs (vl_K1_1_20261012, vl_V4_1_20261012, vl_V4_2_20261012, vl_K1_2_20261012)
+finished: vl_K1_1_20261012: 4096 games (4093 kept, 3 capped at max plies), 323798 positions
+flags: vl_K1_1_20261012: mps_freeze=off, pipeline=off, vl_k=1
+finished: vl_V4_1_20261012: 4096 games (4092 kept, 4 capped at max plies), 324574 positions
+flags: vl_V4_1_20261012: mps_freeze=off, pipeline=off, vl_k=4, vl_frac=1.0
+finished: vl_V4_2_20261012: 4096 games (4092 kept, 4 capped at max plies), 324574 positions
+flags: vl_V4_2_20261012: mps_freeze=off, pipeline=off, vl_k=4, vl_frac=1.0
+finished: vl_K1_2_20261012: 4096 games (4093 kept, 3 capped at max plies), 323798 positions
+flags: vl_K1_2_20261012: mps_freeze=off, pipeline=off, vl_k=1
+pos/s V4/K1: 323.39 / 297.38 = 1.0875 >= 1.05
+D5_V4 PASS: V4/K1 pos/s 323.39 / 297.38 = 1.0875 (>= 1.05); positions per game +0.3% (report only)
+clean: 4 runs (vl_K1_1_20261012, vl_V46_1r_20261012, vl_V46_2_20261012, vl_K1_2_20261012)
+finished: vl_K1_1_20261012: 4096 games (4093 kept, 3 capped at max plies), 323798 positions
+flags: vl_K1_1_20261012: mps_freeze=off, pipeline=off, vl_k=1
+finished: vl_V46_1r_20261012: 4096 games (4090 kept, 6 capped at max plies), 323453 positions
+flags: vl_V46_1r_20261012: mps_freeze=off, pipeline=off, vl_k=4, vl_frac=0.6
+finished: vl_V46_2_20261012: 4096 games (4090 kept, 6 capped at max plies), 323453 positions
+flags: vl_V46_2_20261012: mps_freeze=off, pipeline=off, vl_k=4, vl_frac=0.6
+finished: vl_K1_2_20261012: 4096 games (4093 kept, 3 capped at max plies), 323798 positions
+flags: vl_K1_2_20261012: mps_freeze=off, pipeline=off, vl_k=1
+D5_V46 FAIL: V46/K1 pos/s 308.79 / 297.38 = 1.0384 (< 1.05); positions per game -0.0% (report only)
+D5 PASS: V4 PASS, V46 FAIL (useless for speed only if both fail; any pass feeds the next plan)
+clean: 4 runs (py_PRE_1_20261012, py_TIP_1_20261012, py_TIP_2_20261012, py_PRE_2_20261012)
+finished: py_PRE_1_20261012: 4096 games (4093 kept, 3 capped at max plies), 323798 positions
+flags: py_PRE_1_20261012: mps_freeze=off, pipeline=off
+finished: py_TIP_1_20261012: 4096 games (4093 kept, 3 capped at max plies), 323798 positions
+flags: py_TIP_1_20261012: mps_freeze=off, pipeline=off
+finished: py_TIP_2_20261012: 4096 games (4093 kept, 3 capped at max plies), 323798 positions
+flags: py_TIP_2_20261012: mps_freeze=off, pipeline=off
+finished: py_PRE_2_20261012: 4096 games (4093 kept, 3 capped at max plies), 323798 positions
+flags: py_PRE_2_20261012: mps_freeze=off, pipeline=off
+positions per game TIP/PRE: 79.11 vs 79.11 (+0.0%, within 5%)
+pos/s TIP/PRE: 379.29 / 294.34 = 1.2886 >= 1.05
+D4 PASS: TIP/PRE pos/s 379.29 / 294.34 = 1.2886 (>= 1.05); positions per game +0.0%
+finished: ar_b1_cpu_20261012: 500 games (1 unfinished at max plies)
+finished: ar_b1_cand_20261012: 500 games (1 unfinished at max plies)
+flags: ar_b1_cpu_20261012: device=cpu, lockstep=off, cpu_freeze=on, workers=8
+flags: ar_b1_cand_20261012: device=mps, lockstep=on, lockstep_games=64, mps_freeze=on, workers=8
+positions per game block 1: 108.90 vs 108.90 (+0.0%, within 5%)
+finished: ar_b2_cpu_20261012: 500 games (1 unfinished at max plies)
+finished: ar_b2_cand_20261012: 500 games (1 unfinished at max plies)
+flags: ar_b2_cpu_20261012: device=cpu, lockstep=off, cpu_freeze=on, workers=8
+flags: ar_b2_cand_20261012: device=mps, lockstep=on, lockstep_games=64, mps_freeze=on, workers=8
+positions per game block 2: 108.90 vs 108.90 (+0.0%, within 5%)
+finished: ar_b3_cpu_20261012: 500 games (1 unfinished at max plies)
+finished: ar_b3_cand_20261012: 500 games (1 unfinished at max plies)
+flags: ar_b3_cpu_20261012: device=cpu, lockstep=off, cpu_freeze=on, workers=8
+flags: ar_b3_cand_20261012: device=mps, lockstep=on, lockstep_games=64, mps_freeze=on, workers=8
+positions per game block 3: 108.90 vs 108.90 (+0.0%, within 5%)
+finished: ar_b4_cpu_20261012: 500 games (1 unfinished at max plies)
+finished: ar_b4_cand_20261012: 500 games (1 unfinished at max plies)
+flags: ar_b4_cpu_20261012: device=cpu, lockstep=off, cpu_freeze=on, workers=8
+flags: ar_b4_cand_20261012: device=mps, lockstep=on, lockstep_games=64, mps_freeze=on, workers=8
+positions per game block 4: 108.90 vs 108.90 (+0.0%, within 5%)
+finished: ar_b5_cpu_20261012: 500 games (1 unfinished at max plies)
+finished: ar_b5_cand_20261012: 500 games (1 unfinished at max plies)
+flags: ar_b5_cpu_20261012: device=cpu, lockstep=off, cpu_freeze=on, workers=8
+flags: ar_b5_cand_20261012: device=mps, lockstep=on, lockstep_games=64, mps_freeze=on, workers=8
+positions per game block 5: 108.90 vs 108.90 (+0.0%, within 5%)
+finished: ar_b6_cpu_20261012: 500 games (1 unfinished at max plies)
+finished: ar_b6_cand_20261012: 500 games (1 unfinished at max plies)
+flags: ar_b6_cpu_20261012: device=cpu, lockstep=off, cpu_freeze=on, workers=8
+flags: ar_b6_cand_20261012: device=mps, lockstep=on, lockstep_games=64, mps_freeze=on, workers=8
+positions per game block 6: 108.90 vs 108.90 (+0.0%, within 5%)
+same moves block 1: 100.0% of 500 games (>= 95%); differing -
+same moves block 2: 100.0% of 500 games (>= 95%); differing -
+same moves block 3: 100.0% of 500 games (>= 95%); differing -
+same moves block 4: 100.0% of 500 games (>= 95%); differing -
+same moves block 5: 100.0% of 500 games (>= 95%); differing -
+same moves block 6: 100.0% of 500 games (>= 95%); differing -
+D2 FAIL: MPS lockstep (--mps-freeze on) vs sequential frozen CPU: ratio gm 0.951 (min 0.934, max 0.969; 1.5x reference not met), sign-flip p 1.0000 (>= 0.05); same moves min 100.0%
+decide: 13 gates -> /Users/yukohshimizu/Desktop/ChessAI_nonzero_main-research-overnight-speed/bench/batched_mcts/results/overnight_speed/decisions_20261012.json
+  G2_F_sp FAIL: B 64: B 64 x 8: best frozen variant on 1.032x < 1.1x (eager 8395.1 us/call; on 1.032x, on_cl 0.956x)
+  G2_F_ar PASS: on at B 16 x 8: 1.124x >= 1.1x
+  D1 SKIPPED: F_sp failed G2: no frozen arm (sp = E0 E2 E2 E0)
+  D3 FAIL: E2/E0 pos/s 276.31 / 297.47 = 0.9289 (< 1.05); positions per game +0.0%
+  PROD SET: --mps-freeze off --pipeline off (D1 SKIPPED, D3 FAIL; fallback E0)
+  G2_C9 PASS: 3.899x cheaper per call
+  G2_C7b PASS: expand 11.533x, select 1.057x
+  G2_C8 PASS: 2.451x cheaper per call
+  D5_V4 PASS: V4/K1 pos/s 323.39 / 297.38 = 1.0875 (>= 1.05); positions per game +0.3% (report only)
+  D5_V46 FAIL: V46/K1 pos/s 308.79 / 297.38 = 1.0384 (< 1.05); positions per game -0.0% (report only)
+  D5 PASS: V4 PASS, V46 FAIL (useless for speed only if both fail; any pass feeds the next plan)
+  D4 PASS: TIP/PRE pos/s 379.29 / 294.34 = 1.2886 (>= 1.05); positions per game +0.0%
+  D2 FAIL: MPS lockstep (--mps-freeze on) vs sequential frozen CPU: ratio gm 0.951 (min 0.934, max 0.969; 1.5x reference not met), sign-flip p 1.0000 (>= 0.05); same moves min 100.0%
+[2026-10-12 12:11:47] summary:
+  item micro
+  micro_mps_20261012 START (watchdog 30 min)
+  micro_mps_20261012 OK
+  micro_bundle_pre_20261012 START (watchdog 30 min)
+  micro_bundle_pre_20261012 OK
+  micro_bundle_tip_20261012 START (watchdog 30 min)
+  micro_bundle_tip_20261012 OK
+  item sp
+  sp_E0_1_20261012 START (watchdog 70 min)
+  sp_E0_1_20261012 OK
+  sp_E2_1_20261012 START (watchdog 70 min)
+  sp_E2_1_20261012 OK
+  sp_E2_2_20261012 START (watchdog 70 min)
+  sp_E2_2_20261012 OK
+  sp_E0_2_20261012 START (watchdog 70 min)
+  sp_E0_2_20261012 OK
+  item vl
+  vl_K1_1_20261012 START (watchdog 70 min)
+  vl_K1_1_20261012 OK
+  vl_V4_1_20261012 START (watchdog 70 min)
+  vl_V4_1_20261012 OK
+  vl_V46_1_20261012 START (watchdog 70 min)
+  vl_V46_1_20261012 OK
+  vl_V46_2_20261012 START (watchdog 70 min)
+  vl_V46_2_20261012 OK
+  vl_V4_2_20261012 START (watchdog 70 min)
+  vl_V4_2_20261012 OK
+  vl_K1_2_20261012 START (watchdog 70 min)
+  vl_K1_2_20261012 OK
+  vl_V46_1r_20261012 START (watchdog 70 min)
+  vl_V46_1r_20261012 OK
+  item py
+  py_PRE_1_20261012 START (watchdog 70 min)
+  py_PRE_1_20261012 OK
+  py_TIP_1_20261012 START (watchdog 70 min)
+  py_TIP_1_20261012 OK
+  py_TIP_2_20261012 START (watchdog 70 min)
+  py_TIP_2_20261012 OK
+  py_PRE_2_20261012 START (watchdog 70 min)
+  py_PRE_2_20261012 OK
+  item ar
+  ar_b1_cand_20261012 START (watchdog 60 min)
+  ar_b1_cand_20261012 OK
+  ar_b1_cpu_20261012 START (watchdog 60 min)
+  ar_b1_cpu_20261012 OK
+  ar_b2_cand_20261012 START (watchdog 60 min)
+  ar_b2_cand_20261012 OK
+  ar_b2_cpu_20261012 START (watchdog 60 min)
+  ar_b2_cpu_20261012 OK
+  ar_b3_cpu_20261012 START (watchdog 60 min)
+  ar_b3_cpu_20261012 OK
+  ar_b3_cand_20261012 START (watchdog 60 min)
+  ar_b3_cand_20261012 OK
+  ar_b4_cpu_20261012 START (watchdog 60 min)
+  ar_b4_cpu_20261012 OK
+  ar_b4_cand_20261012 START (watchdog 60 min)
+  ar_b4_cand_20261012 OK
+  ar_b5_cand_20261012 START (watchdog 60 min)
+  ar_b5_cand_20261012 OK
+  ar_b5_cpu_20261012 START (watchdog 60 min)
+  ar_b5_cpu_20261012 OK
+  ar_b6_cpu_20261012 START (watchdog 60 min)
+  ar_b6_cpu_20261012 OK
+  ar_b6_cand_20261012 START (watchdog 60 min)
+  ar_b6_cand_20261012 OK
+[2026-10-12 12:11:48] DONE: queue finished; exit 0; wall 390 min; 2026-10-12 12:11:48

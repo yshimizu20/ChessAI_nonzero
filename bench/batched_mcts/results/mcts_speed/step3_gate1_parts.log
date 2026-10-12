@@ -1,0 +1,29 @@
+step 3 gate 1: self-play parts before (f6394fb) vs after (98e5a32), 2026-10-06T03:28:07Z
+model /Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_03/model.pth sha256 1ab412b3cbaed2ed
+arm tree-reuse off: python -m chess_engine.selfplay_gen --model <model> --out-dir <out>/off/<rev> --games 64 --chunk 16 --workers 4 --seed 7 --device cpu --lockstep off --tree-reuse off
+  f6394fb: done: 64 games kept, 0 capped, 4610 positions, W-D-L 50-3-11, mean plies 72.03, wall 280s
+    part_00000.npz sha256 0abf427d40e369bd
+    part_00001.npz sha256 bd83429533a57c30
+    part_00002.npz sha256 d80d29ecb679135b
+    part_00003.npz sha256 7c51f605137f3b35
+  98e5a32: done: 64 games kept, 0 capped, 4610 positions, W-D-L 50-3-11, mean plies 72.03, wall 266s
+    part_00000.npz sha256 0abf427d40e369bd
+    part_00001.npz sha256 bd83429533a57c30
+    part_00002.npz sha256 d80d29ecb679135b
+    part_00003.npz sha256 7c51f605137f3b35
+98e5a32 vs f6394fb: 4/4 parts byte-identical; missing -; extra -; arrays differing -; positions with different pi 0 of 4610; max |d pi| 0.0000 -> IDENTICAL
+  compare_parts.py exit 0
+arm tree-reuse on: python -m chess_engine.selfplay_gen --model <model> --out-dir <out>/on/<rev> --games 64 --chunk 16 --workers 4 --seed 7 --device cpu --lockstep off --tree-reuse on
+  f6394fb: done: 64 games kept, 0 capped, 4719 positions, W-D-L 51-3-10, mean plies 73.73, wall 180s
+    part_00000.npz sha256 5deaa74a7f71eb2a
+    part_00001.npz sha256 9b83a2dc3037faf8
+    part_00002.npz sha256 8ffb55b5568a136e
+    part_00003.npz sha256 38115e6f5da4be0c
+  98e5a32: done: 64 games kept, 0 capped, 4719 positions, W-D-L 51-3-10, mean plies 73.73, wall 173s
+    part_00000.npz sha256 5deaa74a7f71eb2a
+    part_00001.npz sha256 9b83a2dc3037faf8
+    part_00002.npz sha256 8ffb55b5568a136e
+    part_00003.npz sha256 38115e6f5da4be0c
+98e5a32 vs f6394fb: 4/4 parts byte-identical; missing -; extra -; arrays differing -; positions with different pi 0 of 4719; max |d pi| 0.0000 -> IDENTICAL
+  compare_parts.py exit 0
+verdict: IDENTICAL

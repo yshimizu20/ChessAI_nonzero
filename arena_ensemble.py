@@ -5,8 +5,14 @@
 that command line. This driver reuses match.py's worker machinery unchanged and
 only swaps in its own pool initializer, which builds the ensemble inside each
 worker. Everything else -- paired openings, colour reversal, the ply cap, the
-tally -- is match.py's code, so results are directly comparable with every
-earlier arena.
+tally -- is match.py's code, so results are directly comparable with other
+match.py arenas played under the same rules, with one exception: this driver
+plays eager nets (play.load_model default), as match.py --cpu-freeze off does;
+match.py's default (--cpu-freeze on, on CPU) plays the frozen net, whose
+rounding differs by ~1e-5, so near-tie moves can differ. Compare against a
+match.py arena run with --cpu-freeze off. Since games are adjudicated at
+threefold repetition (chess_engine/rules.py), arenas from before that change
+(fivefold adjudication) are not comparable.
 
     python arena_ensemble.py --games 500 --workers 6 --seed 0
 
@@ -84,17 +90,23 @@ def main():
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--device", default="cpu", choices=["cpu", "mps", "cuda"])
     parser.add_argument("--workers", type=int, default=6)
+    parser.add_argument("--repetition-draws", default="on", choices=["on", "off"],
+                        help="both sides: score repeated positions in the search "
+                             "as draws (off = fivefold only). Games are "
+                             "adjudicated at threefold either way")
     args = parser.parse_args()
 
     mcts_opts = {"sims": args.sims, "c_puct": args.c_puct,
                  "prior_temp": args.prior_temp, "dirichlet_eps": 0.0,
-                 "dirichlet_alpha": 0.3}
+                 "dirichlet_alpha": 0.3,
+                 "repetition_draws": args.repetition_draws == "on"}
     w = [x / sum(args.weights) for x in args.weights]
 
     print(f"Model A: {args.base}  (engine=mcts)  "
           f"value=ENSEMBLE[{w[0]:.2f}*base + {w[1]:.2f}*{args.member}]")
     print(f"Model B: {args.base}  (engine=mcts)  value=own head")
     print(f"{args.games} games | c_puct={args.c_puct} | sims={args.sims} | "
+          f"repetition_draws={args.repetition_draws} | "
           f"device={args.device} | workers={args.workers}\n")
 
     jobs = match.build_jobs(args.games, args.seed)
@@ -113,7 +125,7 @@ def main():
 
     tally = {"A": 0, "B": 0, "draw": 0, "unfinished": 0}
     total_plies = 0
-    for _, a_is_white, result, plies in results:
+    for _, a_is_white, result, plies, *_ in results:
         tally[match.score_for_a(result, a_is_white)] += 1
         total_plies += plies
 

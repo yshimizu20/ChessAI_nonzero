@@ -156,6 +156,7 @@ def _bare_cluster(loaders, monkeypatch, training_mode=True):
     buffer and the empty-refill counter must exist for get_data to run.
     """
     cluster = DataLoaderCluster.__new__(DataLoaderCluster)
+    cluster.run_name = "default"
     cluster.training_mode = training_mode
     cluster.loaders = loaders
     cluster.idx = 0

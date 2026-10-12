@@ -844,8 +844,11 @@ class TestTrainSmoke:
         assert report["baseline"]["trained_on_holdout_month"] is None
         assert report["historical_target_r2"] == 0.257   # recorded once, at top
         slice_a = report["eval_history"][-1]["slices"]["slice_a"]
+        # All three are rounded to 4 dp on their own and delta_r2 is taken
+        # before rounding, so the identity holds to 3 half-units of 1e-4 (CI
+        # Linux saw -0.1767 vs -0.1819 - -0.0051 = -0.1768).
         assert slice_a["delta_r2"] == pytest.approx(
-            slice_a["r2"] - slice_a["baseline_r2"], abs=1e-4)
+            slice_a["r2"] - slice_a["baseline_r2"], abs=1.5e-4 + 1e-9)
 
     def test_missing_baseline_degrades_to_no_comparison(self, tmp_path, pgn):
         report = _smoke(tmp_path, pgn, baseline_model=str(tmp_path / "nope.pth"),

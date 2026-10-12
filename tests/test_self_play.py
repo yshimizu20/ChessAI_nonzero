@@ -114,8 +114,8 @@ def test_mcts_policy_loss_ignores_illegal_logits():
 
     model = ChessModel(verbose=False)
     model.eval()
-    tree, key = run_search(model, board, DEVICE, num_simulations=20)
-    pi, mask = _encode_policy_and_mask(board, root_visit_policy(tree, key))
+    root = run_search(model, board, DEVICE, num_simulations=20)
+    pi, mask = _encode_policy_and_mask(board, root_visit_policy(root))
 
     logits = torch.zeros(1, 73, 8, 8)
     base = mcts_policy_loss(logits, pi.unsqueeze(0), mask.unsqueeze(0))

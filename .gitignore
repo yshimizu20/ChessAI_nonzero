@@ -11,3 +11,10 @@ __pycache__
 checkpoint/
 runs/
 tasks/
+!bench/batched_mcts/results/**/*.log
+!requirements.txt
+!tests/test_games.pgn
+
+# Agent instruction files are personal, not shared
+CLAUDE.md
+AGENTS.md

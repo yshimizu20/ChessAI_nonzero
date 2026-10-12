@@ -1,0 +1,15 @@
+run_arena: ar_b2_cand_20261012: source acdc54e: match.py --model-a /Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_03/model.pth --model-b /Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_00/model.pth --engine mcts --games 500 --seed 0 --device mps --workers 8 --lockstep on --lockstep-games 64 --mps-freeze on (2026-10-12T15:01:36Z)
+Model A: /Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_03/model.pth  (engine=mcts)
+Model B: /Users/yukohshimizu/Desktop/ChessAI_nonzero_main/runs/default/expert_iter/gen_00/model.pth  (engine=mcts)
+500 games | device=mps | mps_freeze=on | workers=8 | lockstep_games=64 | repetition_draws=on | tree_reuse=on
+
+  A wins:     217  █████████
+  B wins:     189  ████████
+  draws:       93  ████
+  unfinished:   1    (hit 300-ply cap)
+
+  A score: 263.5/499 completed (217-189-93 W-L-D)
+  Elo(A vs B): +19.5 +/- 14.0 (SE, completed games)
+  avg length 109 plies | 320.8s total | 0.64s/game
+  endings: CHECKMATE 406, THREEFOLD_REPETITION 73, INSUFFICIENT_MATERIAL 14, STALEMATE 6, UNFINISHED 1
+  lockstep: 238637 batched forwards, mean batch 15.2
