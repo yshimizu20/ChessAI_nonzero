@@ -28,10 +28,12 @@ commit 9f9c1fa; adapted to call each tree's own functions):
        the eager CPU net, the same (B, 73, 8, 8) layout the MPS path copies
        back): the per-board prior math (PRE) or the batched one (TIP), plus
        _host_outputs' permute and tolist, the same in both. Timed twice:
-       collect_us_per_board as is, and priors_us_per_board with
-       inference._legal_move_indices answered from a memo (the prior math
+       collect_us_per_board as is, and priors_us_per_board with the tree's
+       legal-move index functions (LEGAL_FNS: _legal_move_indices before C8,
+       _legal_flat_indices from C8 on) answered from a memo (the prior math
        alone, as profile2's 21.6 vs 8.1 us; legal-move generation is no bundle
-       item); legal_memo_hits_per_board = 1.0 when collect reaches the memo.
+       item); legal_memo_hits_per_board = 1.0 when collect reaches the memo
+       once per board, legal_memo_fns names the functions it reached.
 Times: best-of-REPEAT means, us per call (per board / per node as named).
 The tree walk reads either node.children (an {move: edge} mapping whose
 edges have .child) or C7b's per-node `child` list.
@@ -141,30 +143,39 @@ def c7b_part(model, boards, tree_boards, mcts, policy_value_eval):
     return out
 
 
+LEGAL_FNS = ("_legal_move_indices", "_legal_flat_indices")  # per-board legal-move indices
+
+
 def c8_part(eager, batch, inference):
-    """collect per board, as is (full) and with inference._legal_move_indices
-    answered from a memo (priors: the prior math alone, what profile2's 21.6 vs
-    8.1 us measured; legal-move generation is not a bundle item). memo hits per
-    board say whether this tree's collect reaches that module function."""
+    """collect per board, as is (full) and with the tree's LEGAL_FNS answered
+    from a memo (priors: the prior math alone, what profile2's 21.6 vs 8.1 us
+    measured; legal-move generation is not a bundle item). memo hits per
+    board say whether this tree's collect reaches those module functions."""
     pending = inference.submit_policy_value_batch(eager, batch, torch.device("cpu"))
     n = len(batch)
     out = {"batch": n, "collect_us_per_board":
            best_us(lambda: inference.collect_policy_value_batch(pending, 1.0), 20) / n}
-    real = inference._legal_move_indices
-    memo = {id(b): real(b) for b in pending.boards}
-    hits = [0]
+    real = {f: getattr(inference, f) for f in LEGAL_FNS if hasattr(inference, f)}
+    hits = dict.fromkeys(real, 0)
 
-    def cached(b):
-        hits[0] += 1
-        return memo[id(b)]
-    inference._legal_move_indices = cached
+    def cached(f):
+        memo = {id(b): real[f](b) for b in pending.boards}
+
+        def call(b):
+            hits[f] += 1
+            return memo[id(b)]
+        return call
+    for f in real:
+        setattr(inference, f, cached(f))
     try:
         inference.collect_policy_value_batch(pending, 1.0)
-        out["legal_memo_hits_per_board"] = hits[0] / n
+        out["legal_memo_hits_per_board"] = sum(hits.values()) / n
+        out["legal_memo_fns"] = sorted(f for f, h in hits.items() if h)
         out["priors_us_per_board"] = best_us(
             lambda: inference.collect_policy_value_batch(pending, 1.0), 20) / n
     finally:
-        inference._legal_move_indices = real
+        for f, fn in real.items():
+            setattr(inference, f, fn)
     return out
 
 
@@ -238,7 +249,11 @@ def self_test():
                       ("c7b", "select_us_per_node"), ("c8", "collect_us_per_board"),
                       ("c8", "priors_us_per_board")):
         assert got[part].get(key, 0) > 0, (part, key, got[part])
-    assert got["c8"]["legal_memo_hits_per_board"] == 1.0, got["c8"]
+    assert got["c8"]["legal_memo_hits_per_board"] == 1.0, got["c8"]  # either tree's LEGAL_FNS
+    assert len(got["c8"]["legal_memo_fns"]) == 1, got["c8"]
+    from chess_engine import inference
+    assert all(getattr(inference, f).__module__ == inference.__name__
+               for f in LEGAL_FNS if hasattr(inference, f))  # memo undone
     assert got["c8"]["priors_us_per_board"] < got["c8"]["collect_us_per_board"], got["c8"]
     # C9 either way, whatever this tree has: absent -> "absent"; present -> timed and compared
     old = types.SimpleNamespace(createStateObj=state.createStateObj)
