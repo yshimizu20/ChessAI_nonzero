@@ -1,0 +1,387 @@
+{
+ "tag": "20261012",
+ "manifest": "manifest_20261012.json",
+ "F_sp": null,
+ "F_ar": "on",
+ "prod": {
+  "mps_freeze": "off",
+  "pipeline": "off"
+ },
+ "gates": [
+  {
+   "gate": "G2_F_sp",
+   "verdict": "FAIL",
+   "line": "G2_F_sp FAIL: B 64: B 64 x 8: best frozen variant on 1.032x < 1.1x (eager 8395.1 us/call; on 1.032x, on_cl 0.956x)",
+   "evidence": [
+    "micro_mps_20261012.json"
+   ],
+   "numbers": {
+    "variant": null,
+    "speedups": {
+     "on": 1.032079124545027,
+     "on_cl": 0.9556067840570652
+    }
+   }
+  },
+  {
+   "gate": "G2_F_ar",
+   "verdict": "PASS",
+   "line": "G2_F_ar PASS: on at B 16 x 8: 1.124x >= 1.1x",
+   "evidence": [
+    "micro_mps_20261012.json"
+   ],
+   "numbers": {
+    "variant": "on",
+    "speedups": {
+     "on": 1.1236681636386991,
+     "on_cl": 1.0018406863118867
+    }
+   }
+  },
+  {
+   "gate": "D1",
+   "verdict": "SKIPPED",
+   "line": "D1 SKIPPED: F_sp failed G2: no frozen arm (sp = E0 E2 E2 E0)",
+   "evidence": [],
+   "numbers": {}
+  },
+  {
+   "gate": "D3",
+   "verdict": "FAIL",
+   "line": "D3 FAIL: E2/E0 pos/s 276.31 / 297.47 = 0.9289 (< 1.05); positions per game +0.0%",
+   "evidence": [
+    "6d_sp_E0_1_20261012.meta.json",
+    "6d_sp_E0_1_20261012.samples.jsonl",
+    "6d_sp_E0_2_20261012.meta.json",
+    "6d_sp_E0_2_20261012.samples.jsonl",
+    "6d_sp_E2_1_20261012.meta.json",
+    "6d_sp_E2_1_20261012.samples.jsonl",
+    "6d_sp_E2_2_20261012.meta.json",
+    "6d_sp_E2_2_20261012.samples.jsonl"
+   ],
+   "numbers": {
+    "ratio": 0.9289,
+    "base_pos_s": 297.47,
+    "cand_pos_s": 276.31,
+    "ppg_diff": 0.0,
+    "threshold": 1.05,
+    "runs": {
+     "E0_1": "sp_E0_1_20261012",
+     "E2_1": "sp_E2_1_20261012",
+     "E2_2": "sp_E2_2_20261012",
+     "E0_2": "sp_E0_2_20261012"
+    },
+    "cand_vl_collisions": [
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "gate": "PROD",
+   "verdict": "SET",
+   "line": "PROD SET: --mps-freeze off --pipeline off (D1 SKIPPED, D3 FAIL; fallback E0)",
+   "evidence": [],
+   "numbers": {
+    "net": "off",
+    "pipeline": "off"
+   }
+  },
+  {
+   "gate": "G2_C9",
+   "verdict": "PASS",
+   "line": "G2_C9 PASS: 3.899x cheaper per call",
+   "evidence": [
+    "micro_bundle_pre_20261012.json",
+    "micro_bundle_tip_20261012.json"
+   ],
+   "numbers": {
+    "ratio": 3.898746364527764
+   }
+  },
+  {
+   "gate": "G2_C7b",
+   "verdict": "PASS",
+   "line": "G2_C7b PASS: expand 11.533x, select 1.057x",
+   "evidence": [
+    "micro_bundle_pre_20261012.json",
+    "micro_bundle_tip_20261012.json"
+   ],
+   "numbers": {
+    "ratio": [
+     11.532737522667627,
+     1.0573196945935086
+    ]
+   }
+  },
+  {
+   "gate": "G2_C8",
+   "verdict": "PASS",
+   "line": "G2_C8 PASS: 2.451x cheaper per call",
+   "evidence": [
+    "micro_bundle_pre_20261012.json",
+    "micro_bundle_tip_20261012.json"
+   ],
+   "numbers": {
+    "ratio": 2.4505251857698416
+   }
+  },
+  {
+   "gate": "D5_V4",
+   "verdict": "PASS",
+   "line": "D5_V4 PASS: V4/K1 pos/s 323.39 / 297.38 = 1.0875 (>= 1.05); positions per game +0.3% (report only)",
+   "evidence": [
+    "6d_vl_K1_1_20261012.meta.json",
+    "6d_vl_K1_1_20261012.samples.jsonl",
+    "6d_vl_K1_2_20261012.meta.json",
+    "6d_vl_K1_2_20261012.samples.jsonl",
+    "6d_vl_V4_1_20261012.meta.json",
+    "6d_vl_V4_1_20261012.samples.jsonl",
+    "6d_vl_V4_2_20261012.meta.json",
+    "6d_vl_V4_2_20261012.samples.jsonl"
+   ],
+   "numbers": {
+    "ratio": 1.0875,
+    "base_pos_s": 297.38,
+    "cand_pos_s": 323.39,
+    "ppg_diff": 0.0026,
+    "threshold": 1.05,
+    "runs": {
+     "K1_1": "vl_K1_1_20261012",
+     "V4_1": "vl_V4_1_20261012",
+     "V4_2": "vl_V4_2_20261012",
+     "K1_2": "vl_K1_2_20261012"
+    },
+    "cand_vl_collisions": [
+     7923,
+     7923
+    ]
+   }
+  },
+  {
+   "gate": "D5_V46",
+   "verdict": "FAIL",
+   "line": "D5_V46 FAIL: V46/K1 pos/s 308.79 / 297.38 = 1.0384 (< 1.05); positions per game -0.0% (report only)",
+   "evidence": [
+    "6d_vl_K1_1_20261012.meta.json",
+    "6d_vl_K1_1_20261012.samples.jsonl",
+    "6d_vl_K1_2_20261012.meta.json",
+    "6d_vl_K1_2_20261012.samples.jsonl",
+    "6d_vl_V46_1r_20261012.meta.json",
+    "6d_vl_V46_1r_20261012.samples.jsonl",
+    "6d_vl_V46_2_20261012.meta.json",
+    "6d_vl_V46_2_20261012.samples.jsonl"
+   ],
+   "numbers": {
+    "ratio": 1.0384,
+    "base_pos_s": 297.38,
+    "cand_pos_s": 308.79,
+    "ppg_diff": -0.0003,
+    "threshold": 1.05,
+    "runs": {
+     "K1_1": "vl_K1_1_20261012",
+     "V46_1": "vl_V46_1r_20261012",
+     "V46_2": "vl_V46_2_20261012",
+     "K1_2": "vl_K1_2_20261012"
+    },
+    "cand_vl_collisions": [
+     7819,
+     7819
+    ]
+   }
+  },
+  {
+   "gate": "D5",
+   "verdict": "PASS",
+   "line": "D5 PASS: V4 PASS, V46 FAIL (useless for speed only if both fail; any pass feeds the next plan)",
+   "evidence": [],
+   "numbers": {}
+  },
+  {
+   "gate": "D4",
+   "verdict": "PASS",
+   "line": "D4 PASS: TIP/PRE pos/s 379.29 / 294.34 = 1.2886 (>= 1.05); positions per game +0.0%",
+   "evidence": [
+    "6d_py_PRE_1_20261012.meta.json",
+    "6d_py_PRE_1_20261012.samples.jsonl",
+    "6d_py_PRE_2_20261012.meta.json",
+    "6d_py_PRE_2_20261012.samples.jsonl",
+    "6d_py_TIP_1_20261012.meta.json",
+    "6d_py_TIP_1_20261012.samples.jsonl",
+    "6d_py_TIP_2_20261012.meta.json",
+    "6d_py_TIP_2_20261012.samples.jsonl"
+   ],
+   "numbers": {
+    "ratio": 1.2886,
+    "base_pos_s": 294.34,
+    "cand_pos_s": 379.29,
+    "ppg_diff": 0.0,
+    "threshold": 1.05,
+    "runs": {
+     "PRE_1": "py_PRE_1_20261012",
+     "TIP_1": "py_TIP_1_20261012",
+     "TIP_2": "py_TIP_2_20261012",
+     "PRE_2": "py_PRE_2_20261012"
+    },
+    "cand_vl_collisions": [
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "gate": "D2",
+   "verdict": "FAIL",
+   "line": "D2 FAIL: MPS lockstep (--mps-freeze on) vs sequential frozen CPU: ratio gm 0.951 (min 0.934, max 0.969; 1.5x reference not met), sign-flip p 1.0000 (>= 0.05); same moves min 100.0%",
+   "evidence": [
+    "arena_ar_b1_cand_20261012.log",
+    "arena_ar_b1_cand_20261012.results.json",
+    "arena_ar_b1_cand_20261012.samples.jsonl",
+    "arena_ar_b1_cand_20261012.summary.json",
+    "arena_ar_b1_cpu_20261012.log",
+    "arena_ar_b1_cpu_20261012.results.json",
+    "arena_ar_b1_cpu_20261012.samples.jsonl",
+    "arena_ar_b1_cpu_20261012.summary.json",
+    "arena_ar_b2_cand_20261012.log",
+    "arena_ar_b2_cand_20261012.results.json",
+    "arena_ar_b2_cand_20261012.samples.jsonl",
+    "arena_ar_b2_cand_20261012.summary.json",
+    "arena_ar_b2_cpu_20261012.log",
+    "arena_ar_b2_cpu_20261012.results.json",
+    "arena_ar_b2_cpu_20261012.samples.jsonl",
+    "arena_ar_b2_cpu_20261012.summary.json",
+    "arena_ar_b3_cand_20261012.log",
+    "arena_ar_b3_cand_20261012.results.json",
+    "arena_ar_b3_cand_20261012.samples.jsonl",
+    "arena_ar_b3_cand_20261012.summary.json",
+    "arena_ar_b3_cpu_20261012.log",
+    "arena_ar_b3_cpu_20261012.results.json",
+    "arena_ar_b3_cpu_20261012.samples.jsonl",
+    "arena_ar_b3_cpu_20261012.summary.json",
+    "arena_ar_b4_cand_20261012.log",
+    "arena_ar_b4_cand_20261012.results.json",
+    "arena_ar_b4_cand_20261012.samples.jsonl",
+    "arena_ar_b4_cand_20261012.summary.json",
+    "arena_ar_b4_cpu_20261012.log",
+    "arena_ar_b4_cpu_20261012.results.json",
+    "arena_ar_b4_cpu_20261012.samples.jsonl",
+    "arena_ar_b4_cpu_20261012.summary.json",
+    "arena_ar_b5_cand_20261012.log",
+    "arena_ar_b5_cand_20261012.results.json",
+    "arena_ar_b5_cand_20261012.samples.jsonl",
+    "arena_ar_b5_cand_20261012.summary.json",
+    "arena_ar_b5_cpu_20261012.log",
+    "arena_ar_b5_cpu_20261012.results.json",
+    "arena_ar_b5_cpu_20261012.samples.jsonl",
+    "arena_ar_b5_cpu_20261012.summary.json",
+    "arena_ar_b6_cand_20261012.log",
+    "arena_ar_b6_cand_20261012.results.json",
+    "arena_ar_b6_cand_20261012.samples.jsonl",
+    "arena_ar_b6_cand_20261012.summary.json",
+    "arena_ar_b6_cpu_20261012.log",
+    "arena_ar_b6_cpu_20261012.results.json",
+    "arena_ar_b6_cpu_20261012.samples.jsonl",
+    "arena_ar_b6_cpu_20261012.summary.json"
+   ],
+   "numbers": {
+    "p": 1.0,
+    "ratio_gm": 0.9511,
+    "ratio_min": 0.934,
+    "ratio_max": 0.9691,
+    "blocks": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6
+    ],
+    "s_per_game": [
+     [
+      0.6115,
+      0.6439
+     ],
+     [
+      0.6156,
+      0.6415
+     ],
+     [
+      0.6152,
+      0.6421
+     ],
+     [
+      0.6164,
+      0.6361
+     ],
+     [
+      0.5948,
+      0.635
+     ],
+     [
+      0.5951,
+      0.6372
+     ]
+    ],
+    "same_moves": {
+     "1": {
+      "share": 1.0,
+      "differing": []
+     },
+     "2": {
+      "share": 1.0,
+      "differing": []
+     },
+     "3": {
+      "share": 1.0,
+      "differing": []
+     },
+     "4": {
+      "share": 1.0,
+      "differing": []
+     },
+     "5": {
+      "share": 1.0,
+      "differing": []
+     },
+     "6": {
+      "share": 1.0,
+      "differing": []
+     }
+    },
+    "elo": {
+     "cpu": {
+      "W": 1302,
+      "L": 1134,
+      "D": 558,
+      "elo": 19.5,
+      "per_block": [
+       19.52,
+       19.52,
+       19.52,
+       19.52,
+       19.52,
+       19.52
+      ]
+     },
+     "cand": {
+      "W": 1302,
+      "L": 1134,
+      "D": 558,
+      "elo": 19.5,
+      "per_block": [
+       19.52,
+       19.52,
+       19.52,
+       19.52,
+       19.52,
+       19.52
+      ]
+     }
+    },
+    "candidate_mps_freeze": "on",
+    "reference_1_5x_met": false
+   }
+  }
+ ],
+ "written_utc": "2026-10-12T16:11:47+00:00"
+}
