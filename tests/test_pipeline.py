@@ -98,11 +98,13 @@ def test_submit_returns_device_outputs_and_refuses_policy_only(net):
 
 
 @pytest.mark.skipif(not HAS_MPS, reason="no MPS")
-def test_mps_queued_copies_are_exact_with_calls_in_flight(net):
+def test_mps_queued_copies_are_exact_collected_after_the_next_submit(net):
     """MPS: submit queues the host copies behind the forward and records an
-    event. With a second call queued behind each one (the copies cannot have
-    run at submit time), every collected output equals the blocking
-    evaluator's, bit for bit."""
+    event. Each batch is collected after the next one is submitted (the
+    driver's pattern); every output equals the blocking evaluator's, bit for
+    bit. The next submit's input copy (.to, blocking) lets the previous
+    batch finish first, so this does not show a real wait: the next test
+    does."""
     model = net.to("mps")
     try:
         boards = _boards(96, seed=1)
@@ -119,6 +121,33 @@ def test_mps_queued_copies_are_exact_with_calls_in_flight(net):
     finally:
         net.to(CPU)
 
+
+
+@pytest.mark.skipif(not HAS_MPS, reason="no MPS")
+def test_mps_collect_waits_for_batches_still_running(net, monkeypatch):
+    """MPS, calls really in flight: the inputs are encoded and copied to MPS
+    beforehand (inference.createStateObj patched to return them), so no
+    submit blocks on an input copy. Six batches are submitted before any
+    collect, then collected in another order; each equals the blocking
+    evaluator's output bit for bit, and at least one event was still pending
+    at its collect (the wait was real)."""
+    model = net.to("mps")
+    try:
+        boards = _boards(384, seed=2)
+        groups = [boards[i:i + 64] for i in range(0, 384, 64)]
+        want = [_eval_batch_before_the_split(model, g, "mps", 1.0) for g in groups]
+        on_mps = {id(b): createStateObj(b).to("mps") for b in boards}
+        torch.mps.synchronize()
+        monkeypatch.setattr(inference, "createStateObj", lambda b: on_mps[id(b)])
+        still_running = 0
+        for _ in range(3):
+            pending = [submit_policy_value_batch(model, g, "mps") for g in groups]
+            for i in (5, 2, 0, 4, 1, 3):
+                still_running += not pending[i].done.query()
+                _assert_exactly_equal(collect_policy_value_batch(pending[i], 1.0), want[i])
+        assert still_running >= 1, "every event was complete before its collect"
+    finally:
+        net.to(CPU)
 
 # 2. halves=2 on real self-play games ------------------------------------------
 
