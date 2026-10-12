@@ -79,7 +79,9 @@ def _mcts_ply(cfg, board, device, generator, tree):
                   sel=None if sel is None else sel[m], prior=edge.p,
                   q=edge.q if edge.n else None, n=edge.n)
              for m, edge in root.children.items()]
-    extras = dict(sims=root.sum_n, played_q=root.children[move].q)
+    # the move the engine would play at T=0 (pick_move's own tie rule)
+    extras = dict(sims=root.sum_n, played_q=root.children[move].q,
+                  argmax=pick_move(root, 0.0).uci())
     return move, cands, extras, (root, len(board.move_stack))
 
 
@@ -92,13 +94,17 @@ def _policy_ply(cfg, board, device, generator):
     temp = cfg["temperature"]
     if temp and temp > 0:
         pi = F.softmax(values / temp, dim=0).tolist()  # what select_policy_move samples
+        sel = pi  # ...so it IS the selection probability
     else:
-        pi = prior  # engine plays argmax; the softmax keeps the logits' ranking
+        pi, sel = prior, None  # engine plays argmax; the softmax keeps the logits' ranking
     # the arena's selector picks the move (a second forward, accepted)
     move = select_policy_move(cfg["model"], board, device, temperature=temp, generator=generator)
-    cands = [dict(uci=m.uci(), san=board.san(m), pi=p, sel=None, prior=pr, q=None, n=0)
+    cands = [dict(uci=m.uci(), san=board.san(m), pi=p, sel=None if sel is None else p,
+                  prior=pr, q=None, n=0)
              for m, p, pr in zip(moves, pi, prior)]
-    return move, cands, dict(sims=None, played_q=None)
+    # select_policy_move's T=0 rule: first maximal logit in legal-move order
+    argmax = moves[int(torch.argmax(values).item())].uci()
+    return move, cands, dict(sims=None, played_q=None, argmax=argmax)
 
 
 def _ply_record(ply, board, move, source, **extra):
@@ -179,13 +185,11 @@ def play_recorded_game(white, black, device, opening, max_plies, seed=0,
             move, cands, extras = _policy_ply(cfg, board, device, generator)
         value, value_label = _root_value(cfg, board, device)
         time_ms = (time.perf_counter() - t0) * 1000.0
-        cands.sort(key=lambda c: (-c["pi"], c["uci"]))
-        best_pi = cands[0]["pi"]
-        argmax = min(c["uci"] for c in cands if c["pi"] == best_pi)
+        cands.sort(key=lambda c: (-c["pi"], c["uci"]))  # display order only
         white_sign = 1.0 if board.turn == chess.WHITE else -1.0
         rec = _ply_record(
             len(board.move_stack), board, move, "engine",
-            sampled=move.uci() != argmax, sims=extras["sims"], time_ms=time_ms,
+            sampled=move.uci() != extras["argmax"], sims=extras["sims"], time_ms=time_ms,
             root_value=value, root_value_white=None if value is None else white_sign * value,
             root_value_model=value_label, played_q=extras["played_q"], cands=cands)
         try:

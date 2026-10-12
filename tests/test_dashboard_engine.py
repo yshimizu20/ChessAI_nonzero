@@ -2,8 +2,10 @@
 ply record is consistent (tasks/todo_dashboard.md §6). Tiny random nets, CPU,
 nothing on disk."""
 
+import builtins
+import io
 import json
-import subprocess
+import os
 
 import chess
 import pytest
@@ -105,18 +107,43 @@ def test_opening_that_ends_the_game(nets):
     assert rec["plies"][-1]["check"] and rec["plies"][-1]["san"] == "Qh4#"
 
 
-def test_nothing_written(nets, tmp_path):
-    """The engine never touches the disk: the worktree is as clean after a
-    game as before (ignored files included)."""
+_WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
+
+
+def _no_writes(monkeypatch):
+    """Make every file write raise: open()/io.open() in a writing mode,
+    os.open() with a writing flag, torch.save. Reads stay allowed."""
+    real_open, real_os_open = builtins.open, os.open
+
+    def guarded_open(file, mode="r", *args, **kwargs):
+        if any(c in mode for c in "wax+"):
+            raise AssertionError(f"write attempted: open({file!r}, {mode!r})")
+        return real_open(file, mode, *args, **kwargs)
+
+    def guarded_os_open(path, flags, *args, **kwargs):
+        if flags & _WRITE_FLAGS:
+            raise AssertionError(f"write attempted: os.open({path!r}, {flags:#x})")
+        return real_os_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", guarded_open)
+    monkeypatch.setattr(io, "open", guarded_open)
+    monkeypatch.setattr(os, "open", guarded_os_open)
+    monkeypatch.setattr(torch, "save", lambda *a, **k: (_ for _ in ()).throw(
+        AssertionError("write attempted: torch.save")))
+
+
+def test_nothing_written(nets, tmp_path, monkeypatch):
+    """Neither loading a checkpoint the server's way nor playing a game
+    writes anything: every write primitive is trapped for the whole path."""
+    from play import load_model
     a, _ = nets
-    root = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True,
-                          text=True, check=True).stdout.strip()
-
-    def snapshot():
-        return subprocess.run(["git", "status", "--porcelain", "--ignored", "--", "."],
-                              cwd=root, capture_output=True, text=True, check=True).stdout
-
-    before = snapshot()
-    engine.play_recorded_game(_side(a, "mcts", True), _side(a, "mcts", True), CPU, [], 4,
-                              seed=SEED)
-    assert snapshot() == before
+    path = tmp_path / "net.pth"
+    torch.save(a.state_dict(), path)  # the one write, before the guard
+    _no_writes(monkeypatch)
+    with pytest.raises(AssertionError, match="write attempted"):  # the guard works
+        open(tmp_path / "x", "w")
+    frozen = load_model(str(path), CPU, inference=True)
+    rec = engine.play_recorded_game(_side(frozen, "mcts", True), _side(a, "policy", False),
+                                    CPU, match.random_opening(SEED, 2), 6, seed=SEED)
+    assert len(rec["plies"]) == 6
+    json.dumps(rec)

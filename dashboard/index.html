@@ -109,6 +109,7 @@
   .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
   .seg button { border: 0; border-radius: 0; padding: 3px 10px; font-size: 12px; background: transparent; }
   .seg button.on { background: var(--accent); color: #fff; }
+  .seg button:disabled { opacity: .35; }
   .analysis { display: grid; grid-template-columns: 200px 1fr; gap: 16px; align-items: start; }
   .donut { width: 200px; height: 200px; }
   .donut path { transition: opacity .12s; cursor: pointer; }
@@ -336,6 +337,7 @@ function getSide(colour) {
     else if (type === 'vmodel') out[key] = el.value || null;
     else out[key] = el.value;
   }
+  if (out.engine !== 'mcts') for (const key of MCTS_ONLY) delete out[key];  // disabled fields are not sent
   return out;
 }
 
@@ -399,34 +401,38 @@ function renderJobs() {
 const shortLabel = s => s.replace(/^default\//, '').replace(/\/model( ·|$)/, '$1').replace('checkpoint/saved_models/', '');
 
 // ------------------------------------------------------------------ game loading
+const LIVE = new Set(['queued', 'loading', 'running', 'stopping']);
 async function openGame(id) {
-  S.openId = id; S.follow = true; $('follow').checked = true; S.showAll = false; stopAuto();
+  S.openId = id; S.follow = true; $('follow').checked = true; S.showAll = false; S.hover = null; stopAuto();
   if (!S.cache[id]) S.cache[id] = { plies: [], meta: null };
   S.game = S.cache[id];
-  await pollGame(true);
-  S.k = S.game.plies.length;
+  S.k = S.game.plies.length;  // never render with a cursor from another game
   $('view-setup').classList.add('hidden'); $('view-game').classList.remove('hidden');
   renderJobs(); renderAll();
+  await pollGame(true);
 }
 
 async function pollGame(force) {
-  const g = S.game; if (!g) return;
-  const live = !g.meta || ['queued', 'loading', 'running', 'stopping'].includes(g.meta.status);
+  const g = S.game, id = S.openId; if (!g) return;
+  const live = !g.meta || LIVE.has(g.meta.status);
   if (!live && !force) return;
   let snap;
-  try { snap = await api(`/api/games/${S.openId}?since=${g.plies.length}`); }
-  catch (e) { g.meta = Object.assign({}, g.meta || {}, { status: 'gone', error: e.message }); renderHeader(); return; }
+  try { snap = await api(`/api/games/${id}?since=${g.plies.length}`); }
+  catch (e) { if (S.openId !== id) return; g.meta = Object.assign({}, g.meta || {}, { status: 'gone', error: e.message }); renderAll(); return; }
+  if (S.openId !== id || S.game !== g) return;  // a late answer for a game no longer open
+  const before = g.meta ? [g.meta.status, g.meta.result, g.meta.ending, g.meta.error].join('|') : '';
   const grew = snap.plies.length > 0;
   if (snap.since === g.plies.length) g.plies.push(...snap.plies);
   g.meta = snap;
+  const changed = [snap.status, snap.result, snap.ending, snap.error].join('|') !== before;
   if (grew && S.follow) S.k = g.plies.length;
-  if (grew || force) renderAll(); else renderHeader();
+  if (grew || force || changed) renderAll(); else renderHeader();
 }
 
 setInterval(() => { refreshJobs(); if (S.openId != null) pollGame(false); }, 1000);
 
 // ------------------------------------------------------------------ replayer rendering
-function renderAll() { renderHeader(); renderBoard(); renderMoves(); renderAnalysis(); renderEval(); renderTime(); }
+function renderAll() { S.k = Math.max(0, Math.min(S.k, S.game.plies.length)); renderHeader(); renderBoard(); renderMoves(); renderAnalysis(); renderEval(); renderTime(); }
 
 function renderHeader() {
   const g = S.game, m = g.meta || {};
@@ -492,13 +498,17 @@ function renderBoard() {
   $('c-next').disabled = $('c-end').disabled = k >= total;
 }
 
-function metricOf(c) { return S.metric === 'sel' ? (c.sel == null ? c.pi : c.sel) : S.metric === 'prior' ? c.prior : c.pi; }
+// the metric in force for a ply: P(select) exists only where the engine sampled (T > 0, mcts)
+const hasSel = p => !!p && p.cands.some(c => c.sel != null);
+function effMetric(p) { return S.metric === 'sel' && !hasSel(p) ? 'pi' : S.metric; }
+function metricOf(c, m) { return m === 'sel' ? c.sel : m === 'prior' ? c.prior : c.pi; }
 
 function renderArrows() {
   const svg = $('arrows'); svg.innerHTML = '';
   const p = S.game.plies[S.k];
   if (!p || p.source !== 'engine') return;
-  const cands = p.cands.slice().sort((a, b) => metricOf(b) - metricOf(a));
+  const M = effMetric(p), metricOf_ = c => metricOf(c, M);
+  const cands = p.cands.slice().sort((a, b) => metricOf_(b) - metricOf_(a));
   const top = cands.slice(0, 3);
   const played = cands.find(c => c.uci === p.uci);
   const draw = [];
@@ -509,7 +519,7 @@ function renderArrows() {
   let body = '';
   for (const [c, isPlayed] of draw) {
     const [x1, y1] = sqXY(c.uci.slice(0, 2)), [x2, y2] = sqXY(c.uci.slice(2, 4));
-    const m = metricOf(c), w = 0.08 + 0.22 * Math.sqrt(Math.max(m, 0.02));
+    const m = metricOf_(c), w = 0.08 + 0.22 * Math.sqrt(Math.max(m, 0.02));
     const hov = S.hover === c.uci;
     const col = isPlayed ? 'var(--accent-2)' : hov ? '#fff' : 'var(--accent)';
     const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy) || 1, ex = x2 + 0.5 - dx / len * 0.28, ey = y2 + 0.5 - dy / len * 0.28;
@@ -536,8 +546,10 @@ function renderMoves() {
 
 function renderAnalysis() {
   const g = S.game, m = g.meta || {}, p = g.plies[S.k], box = $('analysis-body');
-  const live = ['queued', 'loading', 'running', 'stopping'].includes(m.status);
-  $('m-sel').classList.toggle('hidden', !g.plies.some(q => q.cands.some(c => c.sel != null)));
+  const live = LIVE.has(m.status);
+  const M = effMetric(p), metricOf_ = c => metricOf(c, M);
+  $('m-sel').disabled = !hasSel(p); $('m-sel').title = hasSel(p) ? 'what pick_move sampled from: visits^(1/T)' : 'only where the engine sampled (mcts, T > 0)';
+  document.querySelectorAll('#metric button').forEach(x => x.classList.toggle('on', x.dataset.m === M));
   if (!p) {
     if (live) { box.innerHTML = `<div class="final"><div class="note">${m.status === 'running' || m.status === 'stopping' ? 'Engine is thinking…' : m.status + '…'}</div></div>`; return; }
     const end = (m.ending || '').toLowerCase().replace(/_/g, ' ');
@@ -545,15 +557,15 @@ function renderAnalysis() {
     return;
   }
   if (p.source === 'opening') { box.innerHTML = `<div class="final"><div class="big" style="font-size:18px">${esc(p.san)}</div><div class="note">random opening move (seeded), no search</div></div>`; return; }
-  const cands = p.cands.slice().sort((a, b) => metricOf(b) - metricOf(a));
+  const cands = p.cands.slice().sort((a, b) => metricOf_(b) - metricOf_(a));
   const played = cands.find(c => c.uci === p.uci) || {};
   const top = S.showAll ? cands : cands.slice(0, 8);
   const rest = cands.slice(top.length);
-  const restSum = rest.reduce((s, c) => s + metricOf(c), 0);
+  const restSum = rest.reduce((s, c) => s + metricOf_(c), 0);
   const colour = {}; top.forEach((c, i) => colour[c.uci] = c.uci === p.uci ? 'var(--accent-2)' : PALETTE[i % PALETTE.length]);
   // donut
   const cx = 100, cy = 100, R = 92, r = 58; let a0 = -Math.PI / 2, paths = '';
-  const slices = top.map(c => [c.uci, metricOf(c), colour[c.uci]]); if (restSum > 0.0005) slices.push(['__rest', restSum, '#3a4150']);
+  const slices = top.map(c => [c.uci, metricOf_(c), colour[c.uci]]); if (restSum > 0.0005) slices.push(['__rest', restSum, '#3a4150']);
   const sum = slices.reduce((s, x) => s + x[1], 0) || 1;
   for (const [uci, v, col] of slices) {
     const a1 = a0 + 2 * Math.PI * v / sum;
@@ -564,16 +576,17 @@ function renderAnalysis() {
     a0 = a1;
   }
   const centre = S.hover && S.hover !== '__rest' ? cands.find(c => c.uci === S.hover) : played;
-  const label = S.metric === 'sel' ? 'P(select)' : S.metric === 'prior' ? 'prior' : 'π';
-  const donut = `<svg class="donut" viewBox="0 0 200 200">${paths}<text x="100" y="96" text-anchor="middle" class="center">${esc(centre ? centre.san : '')}</text><text x="100" y="114" text-anchor="middle" class="centersub">${centre ? fmtPct(metricOf(centre)) + ' ' + label : ''}</text></svg>`;
+  const label = M === 'sel' ? 'P(select)' : M === 'prior' ? 'prior' : 'π';
+  const donut = `<svg class="donut" viewBox="0 0 200 200">${paths}<text x="100" y="96" text-anchor="middle" class="center">${esc(centre ? centre.san : '')}</text><text x="100" y="114" text-anchor="middle" class="centersub">${centre ? fmtPct(metricOf_(centre)) + ' ' + label : ''}</text></svg>`;
   // table
-  let rows = top.map(c => `<tr data-uci="${c.uci}" class="${c.uci === p.uci ? 'played' : ''}"><td><span class="sw" style="background:${colour[c.uci]}"></span>${esc(c.san)}</td><td>${fmtPct(c.pi)}</td>${p.cands.some(x => x.sel != null) ? `<td>${c.sel == null ? '–' : fmtPct(c.sel)}</td>` : ''}<td>${fmtPct(c.prior)}</td><td>${fmtQ(c.q)}</td><td>${c.n || (p.sims == null ? '–' : 0)}</td></tr>`).join('');
-  if (rest.length) rows += `<tr class="more" data-uci="__rest"><td>${S.showAll ? '▲ show top 8' : `▼ ${rest.length} more`}</td><td>${fmtPct(rest.reduce((s, c) => s + c.pi, 0))}</td>${p.cands.some(x => x.sel != null) ? '<td></td>' : ''}<td>${fmtPct(rest.reduce((s, c) => s + c.prior, 0))}</td><td></td><td>${rest.reduce((s, c) => s + c.n, 0) || ''}</td></tr>`;
-  const hasSel = p.cands.some(x => x.sel != null);
-  const table = `<table class="cands"><thead><tr><th>move</th><th>π</th>${hasSel ? '<th>P(sel)</th>' : ''}<th>prior</th><th>Q</th><th>N</th></tr></thead><tbody>${rows}</tbody></table>`;
+  const sel = hasSel(p), mcts = p.sims != null;
+  const piTitle = mcts ? 'root visit share (what the engine ranks at T=0)' : 'policy softmax' + (sel ? '' : ' (engine plays its argmax)');
+  let rows = top.map(c => `<tr data-uci="${c.uci}" class="${c.uci === p.uci ? 'played' : ''}"><td><span class="sw" style="background:${colour[c.uci]}"></span>${esc(c.san)}</td><td>${fmtPct(c.pi)}</td>${sel ? `<td>${c.sel == null ? '–' : fmtPct(c.sel)}</td>` : ''}<td>${fmtPct(c.prior)}</td><td>${fmtQ(c.q)}</td><td>${mcts ? c.n : '–'}</td></tr>`).join('');
+  if (rest.length) rows += `<tr class="more" data-uci="__rest"><td>${S.showAll ? '▲ show top 8' : `▼ ${rest.length} more`}</td><td>${fmtPct(rest.reduce((s, c) => s + c.pi, 0))}</td>${sel ? '<td></td>' : ''}<td>${fmtPct(rest.reduce((s, c) => s + c.prior, 0))}</td><td></td><td>${mcts ? rest.reduce((s, c) => s + c.n, 0) : ''}</td></tr>`;
+  const table = `<table class="cands"><thead><tr><th>move</th><th title="${piTitle}">π</th>${sel ? '<th title="what pick_move sampled from: visits^(1/T)">P(sel)</th>' : ''}<th title="policy-head prior at the root">prior</th><th title="mean value of the subtree, mover's view">Q</th><th title="visits">N</th></tr></thead><tbody>${rows}</tbody></table>`;
   const info = `<div class="kv" style="margin-top:10px">
-    <div>played</div><div><b>${esc(p.san)}</b> ${p.sampled ? '<span class="pill sampled">sampled, not argmax</span>' : '<span class="pill">argmax π</span>'}</div>
-    <div>${p.sims != null ? 'search' : 'engine'}</div><div class="mono">${p.sims != null ? `${p.sims} sims · ${fmtMs(p.time_ms)}` : `policy head · ${fmtMs(p.time_ms)}`}</div>
+    <div>played</div><div><b>${esc(p.san)}</b> ${p.sampled ? '<span class="pill sampled">sampled, not the T=0 choice</span>' : '<span class="pill">T=0 choice</span>'}</div>
+    <div>${mcts ? 'search' : 'engine'}</div><div class="mono">${mcts ? `${p.sims} sims · ${fmtMs(p.time_ms)} · π = visit share` : `policy head · ${fmtMs(p.time_ms)} · π = ${sel ? 'softmax(logits/T), sampled' : 'softmax(logits), plays argmax'}`}</div>
     <div>root value</div><div class="mono">${p.root_value == null ? '– (policy-only net)' : fmtQ(p.root_value) + ' for ' + (p.side === 'w' ? 'White' : 'Black')}${p.played_q != null ? ` · Q(played) ${fmtQ(p.played_q)}` : ''}</div>
   </div>`;
   box.innerHTML = `<div class="analysis">${donut}<div>${table}${info}</div></div>`;
@@ -603,10 +616,11 @@ function renderEval() {
     return `<path d="${d}" fill="none" stroke="${col}" stroke-width="1.8" stroke-linejoin="round"/>${dots}`;
   };
   html += series('played_q', 'var(--accent-2)', true) + series('root_value_white', 'var(--accent)', false);
-  if (S.k > 0 && S.k <= g.plies.length) html += `<line class="cursor" x1="${x(S.k - 1)}" x2="${x(S.k - 1)}" y1="6" y2="${H - 6}"/>`;
+  // point i = the position BEFORE plies[i] (= cursor k=i), the one its analysis describes
+  if (S.k < g.plies.length) html += `<line class="cursor" x1="${x(S.k)}" x2="${x(S.k)}" y1="6" y2="${H - 6}"/>`;
   html += `<rect x="0" y="0" width="${W}" height="${H}" fill="transparent" id="eval-hit"/>`;
   svg.innerHTML = html;
-  $('eval-hit').addEventListener('click', ev => { const r = svg.getBoundingClientRect(); const i = Math.floor((ev.clientX - r.left - 6 * r.width / W) / ((W - 12) * r.width / W) * n); goTo(Math.max(0, Math.min(g.plies.length, i + 1))); });
+  $('eval-hit').addEventListener('click', ev => { const r = svg.getBoundingClientRect(); const i = Math.floor((ev.clientX - r.left - 6 * r.width / W) / ((W - 12) * r.width / W) * n); goTo(Math.max(0, Math.min(g.plies.length, i))); });
 }
 function renderTime() {
   const g = S.game, [svg, W] = stripSetup('time', 70), H = 70, n = Math.max(g.plies.length, 1);
@@ -640,8 +654,7 @@ $('c-play').addEventListener('click', toggleAuto);
 $('c-speed').addEventListener('change', () => { if (S.timer) { stopAuto(); toggleAuto(); } });
 $('c-flip').addEventListener('click', () => { S.flip = !S.flip; renderBoard(); });
 $('follow').addEventListener('change', e => { S.follow = e.target.checked; if (S.follow) goTo(S.game.plies.length); });
-document.querySelectorAll('#metric button').forEach(b => b.addEventListener('click', () => { S.metric = b.dataset.m; document.querySelectorAll('#metric button').forEach(x => x.classList.toggle('on', x === b)); if (S.game) { renderArrows(); renderAnalysis(); } }));
-$('btn-stop').addEventListener('click', () => api(`/api/games/${S.openId}/stop`, { method: 'POST' }).then(() => pollGame(true)).catch(e => alert(e.message)));
+document.querySelectorAll('#metric button').forEach(b => b.addEventListener('click', () => { S.metric = b.dataset.m; document.querySelectorAll('#metric button').forEach(x => x.classList.toggle('on', x === b)); if (S.game) { renderArrows(); renderAnalysis(); } }));$('btn-stop').addEventListener('click', () => api(`/api/games/${S.openId}/stop`, { method: 'POST' }).then(() => pollGame(true)).catch(e => alert(e.message)));
 $('btn-delete').addEventListener('click', async () => { if (!confirm(`Delete game #${S.openId}? It only exists in memory.`)) return; try { await api(`/api/games/${S.openId}`, { method: 'DELETE' }); } catch (e) {} delete S.cache[S.openId]; await refreshJobs(); showSetup(); });
 document.addEventListener('keydown', e => {
   if ($('view-game').classList.contains('hidden') || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;

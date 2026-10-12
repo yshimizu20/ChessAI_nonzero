@@ -37,7 +37,7 @@ from urllib.parse import parse_qs, urlparse
 import torch
 
 import match
-from chess_engine.model.model import ChessModel, PolicyModel, is_policy_only
+from chess_engine.model.model import ChessModel, PolicyModel, is_policy_only, value_head_shape
 from dashboard import engine
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -47,27 +47,39 @@ RUNS_DIR = "runs"
 
 _REF_POLICY = PolicyModel().state_dict()
 _REF_VALUE_KEYS = set(ChessModel(verbose=False).state_dict()) - set(_REF_POLICY)
+_ref_value_cache = {}  # (value_channels, value_hidden) -> reference state_dict
 _catalog_cache = {}  # path -> (mtime, entry or None)
+
+
+def _shapes_match(sd, ref):
+    return all(k in sd and hasattr(sd[k], "shape") and tuple(sd[k].shape) == tuple(v.shape)
+               for k, v in ref.items())
 
 
 def _classify(path):
     """Catalog entry for a .pth, or None when play.load_model could not load
-    it as a ChessModel/PolicyModel (optimizer states, other trunk geometries)."""
+    it as a ChessModel/PolicyModel (optimizer states, other trunk geometries,
+    a malformed head): every key and shape must equal the reference module's."""
     try:
         sd = torch.load(path, map_location="cpu", weights_only=True, mmap=True)
     except Exception:
         return None
-    if not isinstance(sd, dict):
+    if not isinstance(sd, dict) or not _shapes_match(sd, _REF_POLICY):
         return None
-    policy_keys = {k for k in sd if k not in _REF_VALUE_KEYS}
-    if policy_keys != set(_REF_POLICY):
-        return None
-    for k, ref in _REF_POLICY.items():
-        if not hasattr(sd[k], "shape") or tuple(sd[k].shape) != tuple(ref.shape):
+    if is_policy_only(sd):
+        if set(sd) != set(_REF_POLICY):
             return None
-    value_keys = set(sd) & _REF_VALUE_KEYS
-    if value_keys and value_keys != _REF_VALUE_KEYS:
-        return None
+    else:
+        try:
+            geom = value_head_shape(sd)  # (channels, hidden): wider heads load too
+            ref = _ref_value_cache.get(geom)
+            if ref is None:
+                ref = _ref_value_cache[geom] = ChessModel(
+                    verbose=False, value_channels=geom[0], value_hidden=geom[1]).state_dict()
+        except Exception:
+            return None
+        if set(sd) != set(ref) or not _shapes_match(sd, ref):
+            return None
     rel = os.path.relpath(path, RUNS_DIR)
     parts = rel.split(os.sep)
     return dict(path=path, label=rel[:-len(".pth")], group="/".join(parts[:-1]),
@@ -127,6 +139,8 @@ SIDE_DEFAULTS = dict(engine="mcts", sims=100, c_puct=1.5, prior_temp=1.0, dirich
                      dirichlet_alpha=0.3, temperature=0.0, tree_reuse=True,
                      repetition_draws=True, prior_reshape=None, value_model=None)
 GAME_DEFAULTS = dict(open_plies=0, seed=0, max_plies=300, device="cpu", cpu_freeze=True)
+MIN_TEMP = 1e-3
+MAX_SEED = 2**63 - 1  # torch.Generator.manual_seed's range (and random.Random is happy)
 
 
 def _finite(x):
@@ -143,8 +157,9 @@ def validate_side(raw, name, catalog):
         raise ValueError(f"{name}: model is required")
     for k, typ in SIDE_FIELDS.items():
         v = cfg[k]
-        if typ is float and isinstance(v, int) and not isinstance(v, bool):
-            cfg[k] = v = float(v)
+        is_float = typ is float or (isinstance(typ, tuple) and float in typ)
+        if is_float and isinstance(v, int) and not isinstance(v, bool):
+            cfg[k] = v = float(v)  # JSON "1.0" arrives as int 1
         if typ is int and isinstance(v, bool) or not isinstance(v, typ):
             raise ValueError(f"{name}.{k}: wrong type")
     if cfg["engine"] not in engine.ENGINES:
@@ -160,14 +175,15 @@ def validate_side(raw, name, catalog):
     for k in ("c_puct", "prior_temp", "dirichlet_eps", "dirichlet_alpha", "temperature"):
         if not _finite(cfg[k]):
             raise ValueError(f"{name}.{k}: must be a finite number")
-    if cfg["prior_temp"] <= 0:
-        raise ValueError(f"{name}.prior_temp: must be > 0")
-    if cfg["dirichlet_alpha"] <= 0:
-        raise ValueError(f"{name}.dirichlet_alpha: must be > 0")
+    # floors keep logits / T finite in float32 (a 1e-300 temperature underflows)
+    if cfg["prior_temp"] < MIN_TEMP:
+        raise ValueError(f"{name}.prior_temp: must be >= {MIN_TEMP}")
+    if cfg["dirichlet_alpha"] < MIN_TEMP:
+        raise ValueError(f"{name}.dirichlet_alpha: must be >= {MIN_TEMP}")
     if not 0 <= cfg["dirichlet_eps"] <= 1:
         raise ValueError(f"{name}.dirichlet_eps: must be in [0, 1]")
-    if cfg["temperature"] < 0:
-        raise ValueError(f"{name}.temperature: must be >= 0")
+    if cfg["temperature"] != 0 and not MIN_TEMP <= cfg["temperature"]:
+        raise ValueError(f"{name}.temperature: must be 0 or >= {MIN_TEMP}")
     if cfg["prior_reshape"] is not None:
         if not mcts:
             raise ValueError(f"{name}.prior_reshape: mcts only")
@@ -199,6 +215,8 @@ def validate_game(raw):
             raise ValueError(f"{k}: must be an integer")
     if cfg["open_plies"] < 0:
         raise ValueError("open_plies: must be >= 0")
+    if not -MAX_SEED - 1 <= cfg["seed"] <= MAX_SEED:
+        raise ValueError("seed: out of range")
     if cfg["max_plies"] < 1:
         raise ValueError("max_plies: must be >= 1")
     if cfg["device"] not in available_devices():
