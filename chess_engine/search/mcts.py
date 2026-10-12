@@ -74,6 +74,26 @@ it with the per-position evaluator (`_single_evaluator`); the lockstep
 self-play driver (chess_engine/selfplay_gen.py) multiplexes many searches
 over one batched forward. The evaluator owns `prior_temp`, `prior_reshape`
 and `value_model`.
+
+Virtual loss (`vl_k > 1`, lockstep only; plan: tasks/todo_overnight_speed.md
+§2 "C4" and §4 step 3 in the main checkout). During the first `vl_frac` of a
+search's new simulations, each step collects up to `vl_k` walks and yields
+them as ONE request, a list of `(leaf board, True)`, answered by a list of
+`(priors, value)` in the same order. Each walk to a non-terminal leaf
+reserves its path: `edge.vl += 1` on every edge of its trail and
+`node.vl_n += 1` on every node it leaves, so `_select_vl` makes the next
+walk of the step see each reserved visit as a loss and take another path.
+A walk that reaches a terminal backs up at once (it reserves nothing); a
+walk that reaches a leaf already pending in the step is a collision: it is
+counted (`root.vl_collisions`), reserves nothing, and ends the step's
+collection. When the outputs arrive every reservation is removed, then each
+leaf is expanded and backed up as usual. Virtual loss lives only in those
+integer counters, never in `n`, `w` or `sum_n` (`w` is a float: undoing a
+loss by arithmetic would drift it), and every counter is 0 between steps;
+a `finally` clears the pending ones when the coroutine is closed or the
+evaluator raises. The remaining simulations, and every simulation at
+`vl_k == 1`, take the single-request path above, which never reads or
+changes a counter. It changes the search, so it is measured for speed first.
 """
 
 import math
@@ -97,9 +117,15 @@ class _Node:
     terminals keep key=None. So a node is a repetition draw iff `terminal is not
     None and key is not None` (`_is_repetition_draw`), and a draw remembers why
     it is one, which a re-rooted tree needs (`_drop_stale_draws`).
+
+    `vl_n` (virtual loss) counts the walks of the current grouped step that
+    pass through this node and are still pending (0 between steps);
+    `vl_collisions`, set on a search's root when a vl_k > 1 search ends, is
+    how many walks of that search hit a leaf already pending.
     """
 
-    __slots__ = ("sum_n", "children", "expanded", "terminal", "key", "irreversible")
+    __slots__ = ("sum_n", "children", "expanded", "terminal", "key", "irreversible",
+                 "vl_n", "vl_collisions")
 
     def __init__(self, terminal=None, key=None, irreversible=False):
         self.sum_n = 0
@@ -108,6 +134,8 @@ class _Node:
         self.terminal = terminal
         self.key = key
         self.irreversible = irreversible
+        self.vl_n = 0
+        self.vl_collisions = 0
 
 
 def _is_repetition_draw(node):
@@ -116,15 +144,17 @@ def _is_repetition_draw(node):
 
 class _Edge:
     """Per-move stats: visit count, value sum, prior, and the child node
-    (None until the edge is first traversed)."""
+    (None until the edge is first traversed). `vl`: pending walks of the
+    current grouped step through this edge (virtual loss; 0 between steps)."""
 
-    __slots__ = ("n", "w", "p", "child")
+    __slots__ = ("n", "w", "p", "child", "vl")
 
     def __init__(self, prior):
         self.n = 0
         self.w = 0.0
         self.p = prior
         self.child = None
+        self.vl = 0
 
     @property
     def q(self):
@@ -229,18 +259,36 @@ def _select(node, c_puct):
     return best_move
 
 
-def _descend(root, board, c_puct, path):
+def _select_vl(node, c_puct):
+    """_select inside a grouped step, at a node with pending walks (vl_n > 0):
+    each of an edge's `vl` pending walks counts as one more visit that lost,
+    q = (w - vl) / (n + vl), the exploration term divides by 1 + n + vl, and
+    the parent total adds the node's vl_n. An edge with no pending walk reads
+    its q as _select does."""
+    sqrt_sum = math.sqrt(node.sum_n + node.vl_n + 1)
+    best_score, best_move = -math.inf, None
+    for move, edge in node.children.items():
+        n, vl = edge.n, edge.vl
+        q = (edge.w - vl) / (n + vl) if vl else (edge.w / n if n else 0.0)
+        score = q + c_puct * edge.p * sqrt_sum / (1 + n + vl)
+        if score > best_score:
+            best_score, best_move = score, move
+    return best_move
+
+
+def _descend(root, board, c_puct, path, vl=False):
     """Select from `root` down to a leaf (terminal or unexpanded node).
 
     `board` is root's position, a private copy: the moves taken are pushed on
     it, so at return it is the leaf's position. Missing children are created
     with _new_node; with a `path` (repetition_draws) every child's key is
     pushed on it. -> (trail, leaf), trail = [(node, edge taken), ...]
-    root-first.
+    root-first. vl (a grouped step): a node with pending walks selects with
+    _select_vl; vl=False never reads a counter.
     """
     node, trail = root, []
     while node.terminal is None and node.expanded:
-        move = _select(node, c_puct)
+        move = _select_vl(node, c_puct) if vl and node.vl_n else _select(node, c_puct)
         edge = node.children[move]
         child = edge.child
         if child is None:
@@ -275,6 +323,28 @@ def _backup(trail, leaf_value):
         edge.n += 1
         edge.w += v
         node.sum_n += 1
+
+
+def _reserve(trail):
+    """Virtual loss: one pending walk on every edge and node of `trail`."""
+    for node, edge in trail:
+        edge.vl += 1
+        node.vl_n += 1
+
+
+def _release(trail):
+    """Remove the pending walk _reserve put on `trail`."""
+    for node, edge in trail:
+        edge.vl -= 1
+        node.vl_n -= 1
+
+
+def _grouped_sims(new, vl_frac):
+    """How many of a search's `new` simulations are grouped:
+    ceil(vl_frac * new), the product rounded to 9 decimals first so a float
+    product just above an integer (0.07 * 100 = 7.000000000000001) does not
+    ceil one past it."""
+    return min(new, math.ceil(round(vl_frac * new, 9)))
 
 
 def subtree(root, moves):
@@ -344,13 +414,16 @@ def _drop_stale_draws(root, pre_root, root_key):
 
 def _check_tree(root):
     """Assert the visit-accounting invariants over the whole tree (tests only;
-    run_search does not call it)."""
+    run_search does not call it), and that no virtual loss is pending: every
+    vl and vl_n counter is 0, as it must be between grouped steps."""
     stack = [root]
     while stack:
         node = stack.pop()
         assert node.sum_n == sum(e.n for e in node.children.values()), \
             f"sum_n {node.sum_n} != sum of edge n"
+        assert node.vl_n == 0, f"vl_n {node.vl_n} pending"
         for move, edge in node.children.items():
+            assert edge.vl == 0, f"{move}: vl {edge.vl} pending"
             child = edge.child
             if child is None:
                 assert edge.n == 0, f"{move}: n={edge.n} with no child"
@@ -387,9 +460,63 @@ def _check_reuse_root(node, board, repetition_draws):
         raise ValueError("reuse_root was searched with repetition_draws=True")
 
 
+def _grouped_steps(root, b, c_puct, repetition_draws, pre_root, root_key, vl_k, grouped):
+    """The first `grouped` simulations of a vl_k > 1 search, in steps of up to
+    vl_k walks with virtual loss (module docstring). A generator for
+    search_coroutine's `yield from`: yields one list request per step and
+    receives the list of outputs. `b` is the search's private board at the
+    root, and is back at the root at every yield. -> (simulations run, which
+    is `grouped`; collisions).
+
+    Never more than `grouped` simulations: a step stops collecting when the
+    simulations done plus its pending walks reach it. Every step makes
+    progress: its first walk cannot collide (nothing is pending yet), so it
+    either backs up a terminal or becomes a pending leaf.
+    """
+    done = collisions = 0
+    reserved = []  # this step's pending walks: (trail, leaf, leaf board), reserved
+    try:
+        while done < grouped:
+            pending = set()  # leaf nodes of `reserved` (one node per path)
+            while done + len(reserved) < grouped and len(reserved) < vl_k:
+                path = _Path(pre_root, root_key) if repetition_draws else None
+                trail, leaf = _descend(root, b, c_puct, path, vl=True)
+                try:
+                    if leaf.terminal is not None:
+                        _backup(trail, leaf.terminal)
+                        done += 1
+                    elif leaf in pending:
+                        collisions += 1
+                        break
+                    else:
+                        _reserve(trail)
+                        # the net reads the position only: no move stack needed
+                        reserved.append((trail, leaf, b.copy(stack=False)))
+                        pending.add(leaf)
+                finally:  # back to the root, also on an exception
+                    for _ in trail:
+                        b.pop()
+            if not reserved:  # every walk of the step ended at a terminal
+                continue
+            outs = yield [(leaf_board, True) for _, _, leaf_board in reserved]
+            walks, reserved = reserved, []
+            for trail, _, _ in walks:
+                _release(trail)
+            if len(outs) != len(walks):
+                raise ValueError(f"{len(outs)} outputs for {len(walks)} positions")
+            for (trail, leaf, _), (priors, value) in zip(walks, outs):
+                _expand_with(leaf, priors)
+                _backup(trail, value)
+            done += len(walks)
+    finally:  # close() or an exception at the yield: no reservation outlives the step
+        for trail, _, _ in reserved:
+            _release(trail)
+    return done, collisions
+
+
 def search_coroutine(board, num_simulations=100, c_puct=1.5, dirichlet_eps=0.0,
                      dirichlet_alpha=0.3, generator=None, repetition_draws=True,
-                     reuse_root=None):
+                     reuse_root=None, vl_k=1, vl_frac=1.0):
     """The search of run_search as a generator (see run_search for the
     arguments; prior_temp, prior_reshape and value_model belong to the
     evaluator).
@@ -407,9 +534,21 @@ def search_coroutine(board, num_simulations=100, c_puct=1.5, dirichlet_eps=0.0,
     (num_simulations, no legal move, a bad reuse_root or spent budget) raise
     on the first next(), before any request; "no encodable legal moves"
     raises in the send() that delivers the empty priors.
+
+    vl_k > 1 (virtual loss, module docstring; the lockstep driver only): the
+    first ceil(vl_frac * new) of the search's new simulations (new =
+    num_simulations, minus a reused root's visits) run in steps of up to
+    vl_k walks, each step ONE request: a list of `(leaf board, True)`, every
+    board a private copy without move stack, answered by a list of
+    `(priors, value)` in the same order. The root request and the remaining
+    simulations stay single requests. The root's vl_collisions is set to the
+    number of walks that hit a leaf already pending. vl_k == 1 (the default)
+    is the search above, unchanged: no counter is read or changed.
     """
     if num_simulations < 1:
         raise ValueError("num_simulations must be >= 1")
+    if vl_k < 1 or not 0 < vl_frac <= 1:
+        raise ValueError(f"need vl_k >= 1 and 0 < vl_frac <= 1, got {vl_k}, {vl_frac}")
     if board.is_game_over() or not any(board.legal_moves):
         raise ValueError("No legal moves in this position")
 
@@ -447,7 +586,12 @@ def search_coroutine(board, num_simulations=100, c_puct=1.5, dirichlet_eps=0.0,
         sims = num_simulations
 
     b = board.copy()  # private: every simulation pushes down it and pops back
-    for _ in range(sims):
+    done = 0
+    if vl_k > 1:
+        done, root.vl_collisions = yield from _grouped_steps(
+            root, b, c_puct, repetition_draws, pre_root, root_key, vl_k,
+            _grouped_sims(sims, vl_frac))
+    for _ in range(sims - done):
         path = _Path(pre_root, root_key) if repetition_draws else None
         trail, leaf = _descend(root, b, c_puct, path)
         try:
@@ -489,12 +633,17 @@ def drive(search, evaluate):
     """Run a search coroutine to completion with evaluate(board, need_value);
     -> its return value (the root). StopIteration is caught only around
     next()/send(), never around the evaluator: an evaluator that raised
-    StopIteration would otherwise pass for a finished search."""
+    StopIteration would otherwise pass for a finished search. One position
+    per request: a list request (a vl_k > 1 search) raises ValueError."""
     try:
         request = next(search)
     except StopIteration as done:
         return done.value
     while True:
+        if isinstance(request, list):
+            search.close()
+            raise ValueError("drive evaluates one position per request; a vl_k > 1 "
+                             "search needs the lockstep driver")
         result = evaluate(*request)
         try:
             request = search.send(result)
@@ -505,7 +654,7 @@ def drive(search, evaluate):
 def run_search(model, board, device, num_simulations=100, c_puct=1.5,
                prior_temp=1.0, dirichlet_eps=0.0, dirichlet_alpha=0.3,
                generator=None, value_model=None, repetition_draws=True,
-               reuse_root=None, prior_reshape=None):
+               reuse_root=None, prior_reshape=None, vl_k=1, vl_frac=1.0):
     """Run MCTS from `board` without mutating it.
 
     Returns the expanded root _Node; inspect root.children[move].n / .q for
@@ -541,10 +690,17 @@ def run_search(model, board, device, num_simulations=100, c_puct=1.5,
     catch gross misuse (wrong move set, wrong position key, the other
     repetition rule, a terminal or unexpanded node, a budget already spent)
     and raise ValueError.
+
+    `vl_k` / `vl_frac` are accepted so a game's search kwargs pass through
+    (selfplay_gen); virtual loss (vl_k > 1) needs the lockstep driver, so
+    vl_k != 1 raises ValueError here.
     """
+    if vl_k != 1:
+        raise ValueError(f"run_search is sequential: vl_k must be 1, got {vl_k} "
+                         f"(virtual loss runs only under the lockstep driver)")
     return drive(search_coroutine(board, num_simulations, c_puct, dirichlet_eps,
                                   dirichlet_alpha, generator, repetition_draws,
-                                  reuse_root),
+                                  reuse_root, vl_k=1, vl_frac=vl_frac),
                  _single_evaluator(model, device, prior_temp, value_model,
                                    prior_reshape=prior_reshape))
 
