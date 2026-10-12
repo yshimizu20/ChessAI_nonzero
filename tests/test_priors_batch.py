@@ -37,14 +37,18 @@ def bucket(n_moves):
 
 def compare(want, got):
     """Per-board prior dicts -> (max abs diff, exact). Raises AssertionError
-    on a different board count or key order (keys must be legal-move order)."""
+    on a different board count or key order (keys must be legal-move order) or
+    on a non-finite prior (max(0.0, nan) is 0.0: a NaN would pass as diff 0)."""
     assert len(got) == len(want), f"{len(got)} boards != {len(want)}"
     worst, exact = 0.0, True
     for i, (w, g) in enumerate(zip(want, got)):
         assert list(g) == list(w), f"board {i}: keys or their order differ"
         for move, p in w.items():
+            assert math.isfinite(p) and math.isfinite(g[move]), (
+                f"board {i} {move.uci()}: prior {g[move]} vs {p}: not finite")
             worst = max(worst, abs(g[move] - p))
             exact &= g[move] == p and type(g[move]) is type(p)
+    assert math.isfinite(worst), f"max abs prior diff {worst}: not finite"
     return worst, exact
 
 
@@ -63,7 +67,7 @@ def check_batches(model, boards, batch, prior_temp=1.0, prior_reshape=None, tol=
         got = collect(pending, prior_temp, prior_reshape)
         assert [v for _, v in got] == values
         d, e = compare(want, [p for p, _ in got])
-        if d > tol:
+        if not math.isfinite(d) or d > tol:  # a NaN diff fails, never compares as small
             raise AssertionError(f"boards {s}-{s + len(chunk) - 1} (prior_temp {prior_temp}, "
                                  f"reshape {prior_reshape}): max abs prior diff {d:.3g} > {tol}")
         worst, exact = max(worst, d), exact and e
@@ -114,7 +118,7 @@ def test_a_board_without_an_encodable_move_gets_empty_priors(net, monkeypatch):
         assert collect_policy_value_batch(submit_policy_value_batch(net, [lone], CPU))[0][0] == {}
 
 
-@pytest.mark.parametrize("corrupt", ["prior", "order"])
+@pytest.mark.parametrize("corrupt", ["prior", "order", "nan", "inf"])
 def test_check_batches_fails_on_a_corrupted_prior(net, corrupt):
     boards = random_positions(20, 9)
 
@@ -122,14 +126,15 @@ def test_check_batches_fails_on_a_corrupted_prior(net, corrupt):
         out = collect_policy_value_batch(pending, prior_temp, prior_reshape)
         priors, value = out[-1]
         moves = list(priors)
-        if corrupt == "prior":
+        if corrupt in ("prior", "nan", "inf"):
             priors = dict(priors)
-            priors[moves[0]] += 1e-5
+            priors[moves[0]] = {"prior": priors[moves[0]] + 1e-5, "nan": math.nan,
+                                "inf": math.inf}[corrupt]
         else:
             priors = {m: priors[m] for m in moves[::-1]}
         return out[:-1] + [(priors, value)]
 
-    with torch.no_grad(), pytest.raises(AssertionError, match="prior diff|order"):
+    with torch.no_grad(), pytest.raises(AssertionError, match="prior diff|order|not finite"):
         check_batches(net, boards, 8, collect=bad)
 
 

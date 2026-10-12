@@ -8,14 +8,15 @@ Keys must be in board.legal_moves order. Reports the max abs prior diff,
 whether every prior is the same Python float, and how many boards fall in
 each row-length bucket of inference._SOFTMAX_BUCKETS.
 
-Writes <out.json>, prints it as one JSON line; exit 0 if the max abs diff is
-<= 1e-6, else 1.
+Writes <out.json>, prints it as one JSON line; exit 0 if every prior is finite
+and the max abs diff is <= 1e-6, else 1 (a NaN or inf prior is a failure).
 
 Usage (checkout root, PYTHONPATH=.):
     python bench/batched_mcts/gate_priors_batch.py <model.pth> <out.json>
-    python bench/batched_mcts/gate_priors_batch.py --test   # a corrupted prior must raise
+    python bench/batched_mcts/gate_priors_batch.py --test   # a corrupted or NaN prior must raise
 """
 import json
+import math
 import sys
 from collections import Counter
 
@@ -52,6 +53,7 @@ def main(model_path, out_path):
     diffs = [r["max_abs_diff"] for r in row["runs"]]
     row["max_abs_diff"] = None if None in diffs else max(diffs)  # None: a run failed
     row["exact"] = all(r["exact"] for r in row["runs"])
+    ok = ok and row["max_abs_diff"] is not None and math.isfinite(row["max_abs_diff"])
     row["pass"] = ok
     with open(out_path, "w") as f:
         json.dump(row, f, indent=1)
@@ -65,20 +67,22 @@ def self_test():
     boards = random_positions(100, 0)
     with torch.no_grad():
         assert check_batches(net, boards, 64) == (0.0, True)
-        for delta in (1e-5, -1e-5):
+        for delta in (1e-5, -1e-5, math.nan):
             def bad(pending, prior_temp, prior_reshape, delta=delta):
                 out = collect_policy_value_batch(pending, prior_temp, prior_reshape)
                 priors, value = out[-1]
                 priors = dict(priors)
-                priors[next(iter(priors))] += delta
+                first = next(iter(priors))
+                priors[first] = math.nan if math.isnan(delta) else priors[first] + delta
                 return out[:-1] + [(priors, value)]
             try:
                 check_batches(net, boards, 64, collect=bad)
             except AssertionError as e:
-                assert "prior diff" in str(e), str(e)
+                assert ("not finite" if math.isnan(delta) else "prior diff") in str(e), str(e)
             else:
                 raise AssertionError(f"a prior corrupted by {delta} passed")
-    print("gate_priors_batch self-test: clean passes exactly; a prior off by +-1e-5 raises")
+    print("gate_priors_batch self-test: clean passes exactly; a prior off by +-1e-5 raises; "
+          "a NaN prior raises")
 
 
 if __name__ == "__main__":
