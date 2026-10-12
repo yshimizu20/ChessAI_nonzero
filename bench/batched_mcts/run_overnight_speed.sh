@@ -46,14 +46,16 @@
 # Env: PRE, TIP (required; PRE = the commit before the bundle, TIP = C8); TAG (default today,
 #   YYYYmmdd); OUT (default ~/Desktop/overnight_speed_$TAG.noindex; must not exist); RES (default
 #   bench/batched_mcts/results/overnight_speed); ITEMS; NO_PIPELINE (0; 1 = item 2 out); AR_SEED
-#   (0: the arena order draw); a CPU arena arm right after an MPS run waits max(COOL_S, 90 s);
+#   (0: the arena order draw); PY (this script's python, default /opt/anaconda3/envs/chess/bin/python;
+#   CI has no conda; run_6d.sh and run_arena.sh keep their own); a CPU arena arm right after an MPS
+#   run waits max(COOL_S, 90 s);
 #   dry runs only: STUB=1 (needs DRY=1; cells --games 64 --chunk 8, 16-game arenas, micro_mps
 #   --seconds 1 --repeats 1, micro_bundle --quick), COOL_S (120), DRY=1 (dirty tree, another
 #   branch, HEAD != origin, no fetch, battery, Jupyter, vl without --vl-k: warnings; leftovers
 #   neither checked nor killed, since other sessions may run).
 set -u
 NEW=$(cd "$(dirname "$0")/../.." && pwd)
-PY=/opt/anaconda3/envs/chess/bin/python
+PY=${PY:-/opt/anaconda3/envs/chess/bin/python}
 EI=$HOME/Desktop/ChessAI_nonzero_main/runs/default/expert_iter
 MODEL_A=$EI/gen_03/model.pth; MODEL_A_SHA=1ab412b3cbaed2ed
 MODEL_B=$EI/gen_00/model.pth; MODEL_B_SHA=8ab599c0fc96071c

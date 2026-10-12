@@ -31,8 +31,9 @@ def test_queue_self_test_with_spaces(tmp_path):
     d = tmp_path / "a b"
     d.mkdir()
     script = os.path.join(ROOT, "bench", "batched_mcts", "run_overnight_speed.sh")
-    r = subprocess.run(["sh", script, "--self-test", str(d)], cwd=ROOT, capture_output=True,
-                       text=True, timeout=120)
+    r = subprocess.run(["sh", script, "--self-test", str(d)], cwd=ROOT,
+                       env=dict(os.environ, PY=sys.executable), capture_output=True, text=True,
+                       timeout=120)
     assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
     assert "self-test" in r.stdout, r.stdout
 
