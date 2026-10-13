@@ -1,9 +1,14 @@
 """Q1 of tasks/todo_deep_selfplay.md §3 (main checkout): how far does recorded
 self-play pi move from gen_03's prior at 800 sims, compared with 100 sims?
 
-    python -m bench.deep_selfplay.pi_vs_prior --model <gen_03.pth> --deep <deep800/selfplay> \\
+    python -m bench.deep_selfplay.pi_vs_prior --model <gen_03.pth> --deep <deep800/selfplay_b*> \\
         --base <gen_08/selfplay> <gen_07/selfplay> [--n 20000] [--n-control 1000] [--workers 5]
     python -m bench.deep_selfplay.pi_vs_prior --test    # checks pass clean, raise dirty
+
+--deep takes one directory or several (a window recorded in batches): the
+batches are one window when their meta.json args agree except seed and
+out_dir; their parts are pooled, and game ids get a per-batch offset
+(BATCH_GAME_STRIDE) so the game clusters of two batches never merge.
 
 Every window must be finished and played by --model (meta.json model_sha256),
 so "the prior" is the prior of the net whose search made pi. Per window, a
@@ -80,6 +85,7 @@ PLY_BUCKETS = [("1-30", 0, 29), ("31-80", 30, 79), ("81+", 80, 10 ** 9)]  # 0-ba
 STATS = (["differs", "kl", "h_pi", "h_prior"] + [f"pi_{b}" for b, _, _ in BANDS]
          + [f"prior_{b}" for b, _, _ in BANDS] + [f"rank_{b}" for b, _, _ in RANK_BINS])
 FORWARD_BATCH = 1024
+BATCH_GAME_STRIDE = 10_000_000  # game-id offset per batch of a --deep window; > any --games
 
 
 def control_seed(i):
@@ -191,6 +197,38 @@ def open_window(d, model_sha):
     return meta, parts, np.array(sizes, dtype=np.int64)
 
 
+def open_windows(dirs, model_sha):
+    """open_window over one directory or a list of batches of one window ->
+    (meta, part paths, positions per part, game-id offset per part). Batches
+    must agree on every meta.json arg except seed and out_dir; the pooled meta
+    sums games, games_kept and positions, and lists the seeds when they differ."""
+    dirs = [dirs] if isinstance(dirs, str) else list(dirs)
+    metas, parts, sizes, base = [], [], [], []
+    for b, d in enumerate(dirs):
+        m, p, s = open_window(d, model_sha)
+        metas.append(m)
+        parts += p
+        sizes.append(s)
+        base += [b * BATCH_GAME_STRIDE] * len(p)
+        if m["args"]["games"] > BATCH_GAME_STRIDE:
+            raise ValueError(f"{d}: {m['args']['games']} games > BATCH_GAME_STRIDE")
+    loose = ("seed", "out_dir")
+    first = {k: v for k, v in metas[0]["args"].items() if k not in loose}
+    for d, m in zip(dirs[1:], metas[1:]):
+        if {k: v for k, v in m["args"].items() if k not in loose} != first:
+            raise ValueError(f"{d}: meta.json args differ from {dirs[0]} beyond seed and out_dir")
+    meta = dict(metas[0], args=dict(metas[0]["args"]))
+    if len(dirs) > 1:
+        seeds = [m["args"]["seed"] for m in metas]
+        meta["args"]["seed"] = seeds if len(set(seeds)) > 1 else seeds[0]
+        meta["args"]["games"] = sum(m["args"]["games"] for m in metas)
+        for k in ("games_kept", "positions"):
+            meta[k] = sum(m[k] for m in metas)
+        heads = sorted({m.get("git_head") or "" for m in metas})
+        meta["git_head"] = heads[0] if len(heads) == 1 else ",".join(h[:7] for h in heads)
+    return meta, parts, np.concatenate(sizes), np.array(base, dtype=np.int64)
+
+
 def sample_positions(sizes, n, seed, eligible=None):
     """(part index, row) arrays of n positions drawn uniformly without
     replacement (default_rng(seed)), sorted; eligible: optional bool mask over
@@ -205,11 +243,12 @@ def sample_positions(sizes, n, seed, eligible=None):
     return part, sel - starts[part]
 
 
-def load_positions(parts, part_of, rows, with_games=False):
+def load_positions(parts, part_of, rows, with_games=False, game_base=None):
     """Records of the sampled positions, in sample order: dict of lists
-    state (21,8,8) int8, idx int64, pi float32, ply, game. with_games: also
-    "history", per position the whole game's (states, idxs, pis, plies) up to
-    and including it (for the replay)."""
+    state (21,8,8) int8, idx int64, pi float32, ply, game (+ game_base of its
+    part, from open_windows). with_games: also "history", per position the
+    whole game's (states, idxs, pis, plies) up to and including it (for the
+    replay)."""
     R = {k: [] for k in ("state", "idx", "pi", "ply", "game")}
     if with_games:
         R["history"] = []
@@ -222,7 +261,7 @@ def load_positions(parts, part_of, rows, with_games=False):
             R["idx"].append(pidx[off[r]:off[r + 1]].astype(np.int64))
             R["pi"].append(pprob[off[r]:off[r + 1]])
             R["ply"].append(int(ply[r]))
-            R["game"].append(int(game[r]))
+            R["game"].append(int(game[r]) + (0 if game_base is None else int(game_base[j])))
             if with_games:
                 g = np.nonzero(game == game[r])[0]
                 g = g[ply[g] <= ply[r]]
@@ -334,8 +373,18 @@ def run_control(model_path, R, meta, workers):
 
 # ---------------------------------------------------------------- main
 
+def as_dirs(d):
+    return [d] if isinstance(d, str) else list(d)
+
+
+def dir_text(d):
+    """A window's directory, or its first batch + the batch count."""
+    ds = [os.path.relpath(os.path.abspath(x), REPO) for x in as_dirs(d)]
+    return ds[0] if len(ds) == 1 else f"{ds[0]} + {len(ds) - 1} more batches"
+
+
 def window_label(d, seen):
-    lab = os.path.basename(os.path.dirname(os.path.normpath(d)))
+    lab = os.path.basename(os.path.dirname(os.path.normpath(as_dirs(d)[0])))
     while lab in seen:
         lab += "'"
     seen.add(lab)
@@ -343,13 +392,13 @@ def window_label(d, seen):
 
 
 def analyse_window(model, d, model_sha, n):
-    meta, parts, sizes = open_window(d, model_sha)
+    meta, parts, sizes, base = open_windows(d, model_sha)
     part_of, rows = sample_positions(sizes, n, SAMPLE_SEED)
-    R = load_positions(parts, part_of, rows)
+    R = load_positions(parts, part_of, rows, game_base=base)
     S = stats_table(log_priors(model, R["state"], R["idx"]), [p.astype(np.float64) for p in R["pi"]], R["idx"])
     games, plies = np.array(R["game"]), np.array(R["ply"])
     a = meta["args"]
-    info = {"dir": os.path.relpath(os.path.abspath(d), REPO), "sims": a["sims"], "seed": a["seed"],
+    info = {"dir": dir_text(d), "sims": a["sims"], "seed": a["seed"],
             "games": a["games"], "games_kept": meta["games_kept"], "positions": meta["positions"],
             "tree_reuse": a.get("tree_reuse"), "git_head": meta.get("git_head")}
     return {"info": info, "all": summarize(S, games),
@@ -357,9 +406,9 @@ def analyse_window(model, d, model_sha, n):
 
 
 def analyse_control(model, model_path, d, model_sha, n, workers):
-    meta, parts, sizes = open_window(d, model_sha)
+    meta, parts, sizes, base = open_windows(d, model_sha)
     part_of, rows = sample_positions(sizes, n, CONTROL_SEED)
-    R = load_positions(parts, part_of, rows, with_games=True)
+    R = load_positions(parts, part_of, rows, with_games=True, game_base=base)
     t0 = time.time()
     R["moves"] = [replay(h, meta["args"]["temp_plies"])[1] for h in R["history"]]
     t_replay = time.time() - t0
@@ -591,6 +640,8 @@ REF_SETTINGS = {"c_puct": 1.5, "dirichlet_eps": 0.25, "dirichlet_alpha": 0.3, "r
 REF_SIMS = 100
 REF_BANDS = {"1": [0], "2": [1], "3-10": [2, 3, 4], "11+": [5]}  # this module's bands as pi_rank_profile columns
 REF_WINDOW = os.path.join(EI, "gen_08/selfplay")
+BATCH_WINDOW = os.path.join(EI, "gen_07/selfplay")  # a second "batch": same args as REF_WINDOW but seed
+TEST_BATCH_N = 2000
 TEST_N, TEST_CONTROL_N = 50, 3
 MIN_EQUAL = 0.9  # share of positions whose search result must match the saved row
                  # (eager vs frozen net and the pi-tie rule may flip a few)
@@ -746,16 +797,55 @@ def self_test():
         a = control_search(model, moves, control_seed(i), settings, CONTROL_SIMS[0])
         b = control_search(model, moves, control_seed(i), settings, CONTROL_SIMS[0])
         assert np.array_equal(a, b) and abs(a.sum() - 1) < 1e-9 and len(a) == len(R["idx"][i]), (i, a, b)
+    # 4. a window in batches: gen_07 + gen_08 differ only in seed and out_dir, so they pool
+    n_batches = check_batches(sha256_file(REF_MODELS["gen_03/selfplay"]))
     print(f"PASS pi_vs_prior self-test: pi_rank_profile reproduced on its first {TEST_N} positions "
           f"({'; '.join(done)}); {TEST_N} gen_08-window positions replayed exactly, stored-state prior == "
-          f"search prior (max |Δ| {d_prior:.0e}); 4 dirty inputs raised; control search deterministic per seed",
+          f"search prior (max |Δ| {d_prior:.0e}); 5 dirty inputs raised; control search deterministic per seed; "
+          f"{n_batches} batches pooled with distinct game ids",
           flush=True)
+
+
+def check_batches(sha):
+    """open_windows on one dir == open_window; on two batches (gen_07, gen_08 windows): sizes and
+    positions add up, the second batch's games carry the offset, a game key never spans two
+    batches, and batches whose args differ beyond seed / out_dir raise. -> number of batches."""
+    meta1, parts1, sizes1 = open_window(REF_WINDOW, sha)
+    m, p, s, base = open_windows(REF_WINDOW, sha)
+    assert p == parts1 and np.array_equal(s, sizes1) and not base.any() and m == meta1
+    dirs = [BATCH_WINDOW, REF_WINDOW]
+    m, p, s, base = open_windows(dirs, sha)
+    n0 = len(open_window(BATCH_WINDOW, sha)[1])
+    assert m["positions"] == int(s.sum()) == open_window(BATCH_WINDOW, sha)[0]["positions"] + meta1["positions"]
+    assert m["args"]["seed"] == [700, 800] and list(base) == [0] * n0 + [BATCH_GAME_STRIDE] * len(parts1), m["args"]["seed"]
+    part_of, rows = sample_positions(s, TEST_BATCH_N, SAMPLE_SEED)
+    R = load_positions(p, part_of, rows, game_base=base)
+    games, batch = np.array(R["game"]), (part_of >= n0).astype(int)
+    assert np.array_equal(games // BATCH_GAME_STRIDE, batch), "game key does not carry its batch"
+    raw = games % BATCH_GAME_STRIDE
+    assert len(set(zip(batch, raw))) == len(set(games)) > len(set(raw)), \
+        "the offset changes nothing: the test sample has no game id shared by both batches"
+    real = open_window
+
+    def other_sims(d, model_sha):
+        mm, pp, ss = real(d, model_sha)
+        return (dict(mm, args=dict(mm["args"], sims=mm["args"]["sims"] * 8)) if d == REF_WINDOW else mm), pp, ss
+    globals()["open_window"] = other_sims  # open_windows looks it up at call time
+    try:
+        open_windows(dirs, sha)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("dirty check did not raise: batches whose sims differ")
+    finally:
+        globals()["open_window"] = real
+    return len(dirs)
 
 
 def parse_args(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--model", help="the net that played every window (gen_03)")
-    ap.add_argument("--deep", help="the 800-sim self-play window directory")
+    ap.add_argument("--deep", nargs="+", help="the 800-sim self-play window directory, or its batches")
     ap.add_argument("--base", nargs="+", default=[], help="100-sim window directories")
     ap.add_argument("--n", type=int, default=20000, help="positions per window")
     ap.add_argument("--n-control", type=int, default=1000, help="same-position control size (0 = skip)")
