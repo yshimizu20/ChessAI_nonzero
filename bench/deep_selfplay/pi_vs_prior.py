@@ -6,8 +6,8 @@ self-play pi move from gen_03's prior at 800 sims, compared with 100 sims?
     python -m bench.deep_selfplay.pi_vs_prior --test    # checks pass clean, raise dirty
 
 --deep takes one directory or several (a window recorded in batches): the
-batches are one window when their meta.json args agree except seed and
-out_dir; their parts are pooled, and game ids get a per-batch offset
+batches are one window when their meta.json args agree except seed,
+out_dir and games; their parts are pooled, and game ids get a per-batch offset
 (BATCH_GAME_STRIDE) so the game clusters of two batches never merge.
 
 Every window must be finished and played by --model (meta.json model_sha256),
@@ -200,7 +200,7 @@ def open_window(d, model_sha):
 def open_windows(dirs, model_sha):
     """open_window over one directory or a list of batches of one window ->
     (meta, part paths, positions per part, game-id offset per part). Batches
-    must agree on every meta.json arg except seed and out_dir; the pooled meta
+    must agree on every meta.json arg except seed, out_dir and games; the pooled meta
     sums games, games_kept and positions, and lists the seeds when they differ."""
     dirs = [dirs] if isinstance(dirs, str) else list(dirs)
     metas, parts, sizes, base = [], [], [], []
@@ -212,11 +212,11 @@ def open_windows(dirs, model_sha):
         base += [b * BATCH_GAME_STRIDE] * len(p)
         if m["args"]["games"] > BATCH_GAME_STRIDE:
             raise ValueError(f"{d}: {m['args']['games']} games > BATCH_GAME_STRIDE")
-    loose = ("seed", "out_dir")
+    loose = ("seed", "out_dir", "games")
     first = {k: v for k, v in metas[0]["args"].items() if k not in loose}
     for d, m in zip(dirs[1:], metas[1:]):
         if {k: v for k, v in m["args"].items() if k not in loose} != first:
-            raise ValueError(f"{d}: meta.json args differ from {dirs[0]} beyond seed and out_dir")
+            raise ValueError(f"{d}: meta.json args differ from {dirs[0]} beyond seed, out_dir and games")
     meta = dict(metas[0], args=dict(metas[0]["args"]))
     if len(dirs) > 1:
         seeds = [m["args"]["seed"] for m in metas]
@@ -809,7 +809,7 @@ def self_test():
 def check_batches(sha):
     """open_windows on one dir == open_window; on two batches (gen_07, gen_08 windows): sizes and
     positions add up, the second batch's games carry the offset, a game key never spans two
-    batches, and batches whose args differ beyond seed / out_dir raise. -> number of batches."""
+    batches, and batches whose args differ beyond seed / out_dir / games raise. -> number of batches."""
     meta1, parts1, sizes1 = open_window(REF_WINDOW, sha)
     m, p, s, base = open_windows(REF_WINDOW, sha)
     assert p == parts1 and np.array_equal(s, sizes1) and not base.any() and m == meta1
