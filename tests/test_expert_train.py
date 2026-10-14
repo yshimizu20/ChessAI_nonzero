@@ -738,3 +738,42 @@ def test_start_file_without_bn_counters_passes_the_check(mode, tmp_path, small_p
     assert all(torch.equal(trained[k], state[k]) for k in locked if k in state)
     meta = json.loads((tmp_path / "gen" / "model.meta.json").read_text())
     assert meta["locked_check"] == {"entries": len(locked), "passed": True}
+
+
+# 13. --positions-per-game --------------------------------------------------
+
+def test_sample_per_game_keeps_n_rows_per_game_and_is_seeded(tmp_path):
+    data_dir = _write_dir(tmp_path / "sp", list(range(40)), chunk=10)
+    data = expert_train.load_data([data_dir], 0.2)
+    rows = torch.nonzero(~data.holdout).squeeze(1)
+    # games 0-3 keep only their first 2 plies: fewer than n, so they keep all
+    short = np.isin(data.game_key[rows.numpy()], [0, 1, 2, 3]) & (
+        np.concatenate([np.arange(c) for c in np.bincount(data.game_key)])[rows.numpy()] >= 2)
+    rows = rows[torch.from_numpy(~short)]
+    kept = expert_train.sample_per_game(rows, data.game_key, 3, seed=0)
+    assert set(kept.tolist()) <= set(rows.tolist())
+    assert torch.equal(kept, kept.sort().values)
+    have = np.bincount(data.game_key[rows.numpy()], minlength=40)
+    assert np.array_equal(np.bincount(data.game_key[kept.numpy()], minlength=40),
+                          np.minimum(have, 3))
+    assert (have[4:] >= 3).any() and (have[:4] == 2).any()  # both branches exercised
+    assert torch.equal(expert_train.sample_per_game(rows, data.game_key, 3, seed=0), kept)
+    assert not torch.equal(expert_train.sample_per_game(rows, data.game_key, 3, seed=1), kept)
+    assert torch.equal(expert_train.sample_per_game(rows, data.game_key, 0, seed=0), rows)
+
+
+def test_positions_per_game_samples_train_and_keeps_the_holdout(model_path, tmp_path,
+                                                                 small_probe):
+    data_dir = _write_dir(tmp_path / "sp", list(range(40)), chunk=10)
+    out = tmp_path / "gen" / "model.pth"
+    assert _mode_run(model_path, data_dir, out, "value-head", 1,
+                     "--positions-per-game", "2") == 0
+    data = expert_train.load_data([data_dir], 0.2)
+    n_hold = int(data.holdout.sum())
+    n_train_games = len(np.unique(data.game_key[~data.holdout.numpy()]))
+    meta = json.loads((tmp_path / "gen" / "model.meta.json").read_text())
+    assert meta["positions"] == {"train": 2 * n_train_games, "holdout": n_hold}
+    assert meta["games"]["train"] == n_train_games
+    report = json.loads((tmp_path / "gen" / "train.report.json").read_text())
+    assert report["args"]["positions_per_game"] == 2
+    assert report["positions"]["train"] == 2 * n_train_games

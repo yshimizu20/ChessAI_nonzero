@@ -24,7 +24,8 @@ Usage:
     python -m chess_engine.expert_train --model <best.pth> \\
         --data <gen_N/selfplay> [<gen_N-1/selfplay> ...] --out <gen_N/model.pth> \\
         [--train both|value|value-head] [--epochs 8] [--batch 1024] [--lr 1e-4] \\
-        [--wd 1e-4] [--holdout-frac 0.05] [--patience 2] [--seed 0] [--device mps]
+        [--wd 1e-4] [--holdout-frac 0.05] [--patience 2] [--seed 0] [--device mps] \\
+        [--positions-per-game 0]
 
 Holdout is split by GAME, keyed by (recorder seed, game index), so a game is
 on the same side of the split in every generation whose window contains it.
@@ -33,6 +34,12 @@ holdout_policy_ce + holdout_value_mse (--train both) or holdout_value_mse
 alone (value, value-head) is kept (epoch 0 = the start net, so a run that
 never improves writes the start weights back, best_epoch 0). Holdout policy
 CE and top1 are reported in every mode.
+
+--positions-per-game N (default 0 = every position) keeps N positions per TRAIN
+game, uniform without replacement (seeded by --seed; a game with fewer keeps
+all): the ~100 rows of one game share one z, so the value head's effective
+sample is nearer the game count than the row count (tasks/todo_value_ppg.md).
+The holdout keeps every position, so holdout_value_mse stays comparable.
 
 Writes <out> (state_dict, loadable by play.load_model), <out stem>.meta.json
 and train.report.json beside <out>. Refuses if any of them exists.
@@ -193,6 +200,19 @@ def load_data(data_dirs, holdout_frac):
         game_key=np.concatenate(game_key),
         sources=sources,
     )
+
+
+def sample_per_game(rows, game_key, n, seed):
+    """Up to n of `rows` per game, uniform without replacement, in row order.
+    n <= 0 keeps every row. Deterministic in (seed, rows, game_key)."""
+    if n <= 0:
+        return rows
+    keys = game_key[rows.numpy()]
+    rnd = np.random.default_rng(seed).random(len(keys))
+    order = np.lexsort((rnd, keys))  # by game, random within a game
+    first = np.r_[0, np.flatnonzero(np.diff(keys[order])) + 1]
+    rank = np.arange(len(order)) - np.repeat(first, np.diff(np.r_[first, len(order)]))
+    return rows[torch.from_numpy(np.sort(order[rank < n]))]
 
 
 def dense_targets(rows, pi_off, pi_idx, pi_prob, device):
@@ -392,6 +412,8 @@ def validate(args, paths):
         return "a --data dir is listed twice"
     if not 0 < args.holdout_frac < 1 or args.epochs < 1 or args.batch < 1 or args.patience < 1:
         return "need 0 < --holdout-frac < 1 and --epochs, --batch, --patience >= 1"
+    if args.positions_per_game < 0:
+        return "need --positions-per-game >= 0"
     return None
 
 
@@ -449,8 +471,11 @@ def train(args):
         return fail(f"empty split: {len(train_rows)} train / {len(hold_rows)} holdout positions")
     split_games = {"train": int(len(np.unique(data.game_key[train_rows.numpy()]))),
                    "holdout": int(len(np.unique(data.game_key[hold_rows.numpy()])))}
+    train_rows = sample_per_game(train_rows, data.game_key, args.positions_per_game, args.seed)
+    per_game = (f" (<= {args.positions_per_game} per game)" if args.positions_per_game
+                else "")
     print(f"data: {len(data.z)} positions from {len(args.data)} dir(s) | train "
-          f"{len(train_rows)} pos / {split_games['train']} games | holdout "
+          f"{len(train_rows)} pos{per_game} / {split_games['train']} games | holdout "
           f"{len(hold_rows)} pos / {split_games['holdout']} games", flush=True)
 
     torch.manual_seed(args.seed)
@@ -557,6 +582,9 @@ def parse_args(argv=None):
     p.add_argument("--patience", type=int, default=2)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--device", default="mps", choices=["cpu", "mps", "cuda"])
+    p.add_argument("--positions-per-game", type=int, default=0,
+                   help="train on N random positions per game (0 = every position); "
+                        "the holdout keeps every position")
     return p.parse_args(argv)
 
 
