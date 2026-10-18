@@ -392,3 +392,147 @@ def test_main_refuses_a_second_driver(tmp_path):
     with open(out / "driver.lock", "w") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
         assert cl.main(["run", "--out", str(out), "--generations", "0"]) == 1
+
+
+# matched40k profile (plan Rev 3) ----------------------------------------------------------
+
+M40 = cl.MATCHED40K
+
+
+def test_matched40k_commands():
+    flags = lambda cmd: dict(zip(cmd[3::2], cmd[4::2]))
+    sp = flags(cl.selfplay_cmd("PY", "/o", 2, M40))
+    assert (sp["--model"], sp["--games"], sp["--seed"]) == ("/o/gen_1/model.pth", "10000", "702000")
+    assert cl.selfplay_cmd("PY", "/o", 1, M40)[4] == cl.GEN03
+    s = " ".join(cl.train_cmd("PY", "/o", 2, ["/a", "/b"], M40, sample_n=1234))
+    assert "--exclude-parts /o/holdout_parts.json --sample-positions 1234 --sample-seed 2" in s
+    assert "--holdout-dir /o/holdout --train both --epochs 1 --lr 1e-4 --export final" in s
+    assert "newest" not in s
+    with pytest.raises(ValueError):
+        cl.train_cmd("PY", "/o", 2, ["/a"], M40)                # no sample_n
+    g = " ".join(cl.match_cmd("PY", "/m", "/d", "mcts", 710000, model_b=cl.GEN08, games=1000))
+    assert f"--model-b {cl.GEN08} --engine mcts --sims 100 --c-puct 1.5 --games 1000" in g
+    assert "--seed 710000" in g
+    assert (cl.m3_seed(3, M40), cl.m3_seed(3)) == (730003, 600003)
+    assert M40.steps(0) == () and M40.steps(2) == ("selfplay", "train", "m3", "m5", "monitor")
+    assert cl.REV2.steps(0) == cl.STEPS_GEN0 and cl.REV2.steps(1) == cl.STEPS
+
+
+def test_seed_bases_never_overlap_earlier_runs():
+    """Game seed = --seed * 1,000,003 + game index, so distinct --seed values never
+    share a game. Earlier --seed values: 100..906 (gens, deep800, ...) and rev2's
+    401000.. ; matched40k: 701000..704000."""
+    rev3 = {cl.MATCHED40K.seed_base + 1000 * k for k in range(1, 5)}
+    rev2 = {cl.REV2.seed_base + 1000 * k for k in range(1, 13)}
+    assert rev3 == {701000, 702000, 703000, 704000} and not rev3 & rev2
+    assert min(rev3) > 906
+
+
+def test_gate_reading():
+    assert cl.gate_reading(30.0, 14.0) == "PASS"
+    assert cl.gate_reading(28.0, 14.0) == "FAIL (flat)"          # -2 SE exactly: not > 0
+    assert cl.gate_reading(-29.0, 14.0) == "FAIL (worse)"
+    assert cl.gate_reading(-10.0, 14.0) == "FAIL (flat)"
+    assert cl.gate_reading(None, 14.0) == "UNDEFINED"
+
+
+def test_buffer_positions_and_full_pass_check(tmp_path):
+    dirs = []
+    for i, n in enumerate((100, 250)):
+        d = tmp_path / f"sp{i}"
+        d.mkdir()
+        (d / "meta.json").write_text(json.dumps({"positions": n, "finished_utc": "x"}))
+        dirs.append(str(d))
+    assert cl.buffer_positions(dirs) == 350
+    (tmp_path / "sp0" / "meta.json").write_text(json.dumps({"positions": 100}))
+    with pytest.raises(cl.StepFailed, match="not finished"):
+        cl.buffer_positions(dirs)
+    mix = tmp_path / "mix.json"
+    mix.write_text(json.dumps({"n_sampled": 350, "positions_available": 350}))
+    cl.check_full_pass(str(mix), 350)
+    mix.write_text(json.dumps({"n_sampled": 300, "positions_available": 350}))
+    with pytest.raises(cl.StepFailed, match="not one full pass"):
+        cl.check_full_pass(str(mix), 350)
+
+
+class _WiredDriver(cl.Driver):
+    """The real matched40k driver with run_step faked: records each command and
+    writes the files the real step would, so the wiring (generator, seeds,
+    buffer, sample size, final steps) is checked end to end without a game."""
+
+    POS = 1000                                                  # positions per generation
+
+    def __init__(self, out):
+        super().__init__(out, "PY", "/w/bench/stockfish_elo/sf_elo.py", "/sf", 12, prof=M40)
+        self.cmds = []
+
+    def run_step(self, cmd, log_path, cwd=cl.ROOT):
+        self.cmds.append(cmd)
+        f = dict(zip(cmd[1:], cmd[2:]))
+        if "chess_engine.selfplay_gen" in cmd:
+            d = f["--out-dir"]
+            os.makedirs(d, exist_ok=True)
+            cl._write_json({"games_kept": 10000, "positions": self.POS, "finished_utc": "x",
+                            "wall_seconds": 1.0}, os.path.join(d, "meta.json"))
+        elif "chess_engine.expert_train" in cmd and "diag" not in cmd:
+            g = os.path.dirname(f["--out"])
+            n = int(f["--sample-positions"])
+            cl._write_json({"n_sampled": n, "positions_available": n, "dirs": []},
+                           os.path.join(g, "sample_mix.json"))
+            open(f["--out"], "wb").close()
+        elif "diag" in cmd:
+            cl._write_json({"prior_entropy_mean": 1.5, "pi_argmax_ne_prior_top1": 0.3,
+                            "mean_plies": 80.0, "W": 1, "D": 1, "L": 1, "capped_share": 0.0},
+                           f["--out"])
+        elif "match.py" in cmd:
+            elo = 40.0 if "final/gate" in f["--summary-json"] else 1.0
+            cl._write_json({"games": int(f["--games"]), "W": 1, "D": 1, "L": 1, "unfinished": 0,
+                            "elo": elo, "elo_se": 14.0, "seconds": 1.0, "avg_plies": 80.0},
+                           f["--summary-json"])
+        else:                                                   # sf_elo
+            os.makedirs(f["--out"], exist_ok=True)
+            cl._write_json({"results": [dict(games=1000, elo=2040.0, se=12.0, elo50=2045.0,
+                                             se50=24.0, scale=866.0)]},
+                           os.path.join(f["--out"], "summary.json"))
+        return 0.0
+
+
+def test_matched40k_wiring_end_to_end(tmp_path, monkeypatch):
+    hold = tmp_path / "gen_08_selfplay"
+    hold.mkdir()
+    for j in cl.FIXED_HOLDOUT_PARTS:
+        (hold / cl.part_name(j)).write_bytes(b"x")
+    monkeypatch.setattr(cl, "FIXED_HOLDOUT_DIR", str(hold))
+    out = tmp_path / "cont40k"
+    d = _WiredDriver(str(out))
+    assert d.run(4) == 0
+    by = lambda tag: [c for c in d.cmds if tag in " ".join(c)]
+    sp, tr = by("selfplay_gen"), [c for c in by("expert_train") if "diag" not in c]
+    assert len(sp) == len(tr) == 4 and not (out / "gen_0").exists()
+    for k, (s, t) in enumerate(zip(sp, tr), start=1):
+        fs, ft = dict(zip(s[3::2], s[4::2])), " ".join(t)
+        assert fs["--model"] == (cl.GEN03 if k == 1 else str(out / f"gen_{k-1}" / "model.pth"))
+        assert (fs["--seed"], fs["--games"]) == (str(700000 + 1000 * k), "10000")
+        data = " ".join(str(out / f"gen_{j}" / "selfplay") for j in range(1, k + 1))
+        assert f"--data {data} --exclude-parts {out}/holdout_parts.json --sample-positions " \
+               f"{1000 * k} " in ft                              # own gens only, full pass
+        assert "gen_07" not in ft and "gen_08" not in ft and "newest" not in ft
+    assert [c[c.index("--seed") + 1] for c in by("match.py")] == [
+        "730001", "730002", "730003", "730004", "710000", "720000"]
+    gate, vs08 = by("match.py")[-2:]
+    assert gate[gate.index("--model-a") + 1] == str(out / "gen_4" / "model.pth")
+    assert gate[gate.index("--model-b") + 1] == cl.GEN03 and "1000" in gate
+    assert vs08[vs08.index("--model-b") + 1] == cl.GEN08
+    sf = by("sf_elo")
+    assert len(sf) == 1 and "100:fixed:1940,2040,2140:1000" in sf[0]
+    assert len(by("diag")) == 4
+    final = json.loads((out / "final" / "final.json").read_text())
+    assert final["reading"] == "PASS" and final["m1"]["elo"] == 2045.0
+    text = (out / "summary.md").read_text()
+    assert "## Final measurements on gen 4" in text and "**PASS**" in text
+    assert "## M3" in text and "## M1" not in text and "## M4" not in text
+    assert json.loads((out / "buffer.json").read_text())["positions"] == 4000
+    again = _WiredDriver(str(out))
+    assert again.run(4) == 0 and again.cmds == []               # resume: all done
+    with pytest.raises(cl.StepFailed, match="belongs to profile 'matched40k'"):
+        cl.Driver(str(out), "PY", "/w/b/s/sf.py", "/sf", 12).run(4)
