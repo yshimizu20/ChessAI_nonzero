@@ -32,7 +32,7 @@ exclusion), training = one pass over every buffer position (sample = buffer size
 per-generation monitors M3 + M5 only, no generation 0, no collapse stop; after the last
 generation: (a) MCTS 100 sims vs gen_03, 1000 games, seed 710000 (the gate: PASS iff
 Elo - 2 SE > 0), (b) the same vs gen_08, seed 720000, (c) M1 on the 1940/2040/2140
-ladder -> <out>/final/final.json and summary.md.
+ladder -> <out>/gen_N/final/final.json and summary.md.
 
 Usage:
     python -m chess_engine.continuous_loop run --out runs/default/expert_iter/cont --generations 12
@@ -398,8 +398,10 @@ class LoopState:
 
     def bind_profile(self, name):
         """Record the run's profile once; refuse a resume under another one.
-        A state.json from before profiles existed is the rev2 run."""
-        have = self.s.get("profile", "rev2" if self.s["steps"] else None)
+        A state.json from before profiles existed is the rev2 run once anything
+        is in it (a finished step, or a buffer manifest: setup ran)."""
+        legacy = "rev2" if (self.s["steps"] or self.s["manifest"]) else None
+        have = self.s.get("profile", legacy)
         if have is not None and have != name:
             raise StepFailed(f"{self.path} belongs to profile {have!r}, not {name!r}")
         if self.s.get("profile") != name:
@@ -593,7 +595,9 @@ class Driver:
                     os.path.join(self.out, "buffer.json"))
         if os.path.exists(os.path.join(g, "model.pth")):
             log(f"  gen {k}: model.pth exists (published before the marker); marking done")
-            return dict(seconds=None, recovered=True)
+            if sample_n is not None:
+                check_full_pass(os.path.join(g, "sample_mix.json"), sample_n)
+            return dict(seconds=None, recovered=True, sample_n=sample_n)
         for p in self.state.recover_train(k):
             log(f"  removed stale {p}")
         secs = self.run_step(train_cmd(self.py, self.out, k, dirs, self.prof, sample_n),
@@ -642,15 +646,15 @@ class Driver:
 
     # -- final measurements on the last generation's net (Rev 3) -----------------
 
-    def final_dir(self):
-        return os.path.join(self.out, "final")
+    def final_dir(self, n):
+        return final_dir(self.out, n)
 
     def _final_match(self, n, name, model_b, seed):
-        d = os.path.join(self.final_dir(), name)
+        d = os.path.join(self.final_dir(n), name)
         os.makedirs(d, exist_ok=True)
         secs = self.run_step(match_cmd(self.py, model_path(self.out, n), d, "mcts", seed,
                                        model_b=model_b, games=FINAL_GAMES),
-                             os.path.join(self.final_dir(), f"{name}.log"))
+                             os.path.join(self.final_dir(n), f"{name}.log"))
         return dict(seconds=secs, seed=seed)
 
     def do_final_gate(self, n):
@@ -662,13 +666,13 @@ class Driver:
     def do_final_m1(self, n):
         secs = self.run_step(sf_elo_cmd(self.py, self.sf_elo, self.stockfish,
                                         model_path(self.out, n), m1_track(M1_START),
-                                        os.path.join(self.final_dir(), "m1"), self.m1_workers),
-                             os.path.join(self.final_dir(), "m1.log"), cwd=sf_root(self.sf_elo))
+                                        os.path.join(self.final_dir(n), "m1"), self.m1_workers),
+                             os.path.join(self.final_dir(n), "m1.log"), cwd=sf_root(self.sf_elo))
         return dict(seconds=secs, levels=list(M1_START))
 
     def do_final_report(self, n):
         rep = collect_final(self.out, n)
-        _write_json(rep, os.path.join(self.final_dir(), "final.json"))
+        _write_json(rep, os.path.join(self.final_dir(n), "final.json"))
         write_summary(self.out)
         g, v, m = rep["gate"], rep["vs08"], rep["m1"]
         log(f"  final L{n}: gate vs gen_03 {fmt_pm(g['elo'], g['elo_se'])} -> {rep['reading']}"
@@ -739,6 +743,22 @@ class Driver:
         log(f"done: generations 0..{generations}"
             + (f" + final measurements on gen {generations}" if self.prof.final else ""))
         return 0
+
+
+def final_dir(out, n):
+    """The final measurements of the generation-n net: <out>/gen_n/final (per
+    target generation, so a longer rerun never reuses a shorter run's games)."""
+    return os.path.join(gen_dir(out, n), "final")
+
+
+def latest_final(out):
+    """final.json of the highest generation that has one, else None."""
+    best = None
+    for k in monitors(out):
+        p = os.path.join(final_dir(out, k), "final.json")
+        if os.path.exists(p):
+            best = p
+    return None if best is None else _read_json(best)
 
 
 def sf_root(sf_elo):
@@ -860,7 +880,7 @@ def collect_monitor(out, k, levels, steps=None):
 
 def collect_final(out, n):
     """final.json: the Rev 3 measurements on the generation-n net and the reading."""
-    f = os.path.join(out, "final")
+    f = final_dir(out, n)
     gate = _match_summary(os.path.join(f, "gate", "summary.json"))
     m1 = _read_json(os.path.join(f, "m1", "summary.json"))["results"][0]
     p1 = ladder_point(m1)
@@ -898,9 +918,8 @@ def write_summary(out):
     L = ["# Continuous loop, stage 1: summary", "",
          f"Regenerated {_utc_now()} from {len(mons)} monitor.json file(s). "
          "Plan: tasks/todo_continuous_loop.md. Monitors are recorded only; no gate.", ""]
-    final_path = os.path.join(out, "final", "final.json")
-    if os.path.exists(final_path):
-        fr = _read_json(final_path)
+    fr = latest_final(out)
+    if fr is not None:
         g, v, m = fr["gate"], fr["vs08"], fr["m1"]
         L += [f"## Final measurements on gen {fr['generation']} (Rev 3)", "",
               f"- (a) gate vs gen_03, MCTS 100 sims, {g['games']} games: "
@@ -948,23 +967,30 @@ def write_summary(out):
         d = m["m5"]
         L.append(f"| {k} | {d['prior_entropy_mean']:.3f} | {d['pi_argmax_ne_prior_top1']:.3f} "
                  f"| {d['mean_plies']:.1f} | {d['W']}-{d['D']}-{d['L']} | {d['capped_share']:.4f} |")
-    L += ["", "## Training: start -> after the epoch", "",
-          "| gen | train pos | train CE | train vMSE | fixed holdout CE | fixed vMSE "
-          "| newest CE | newest vMSE | s |",
-          "|---|---|---|---|---|---|---|---|---|"]
-    for k, m in mons.items():
-        t = m.get("train")
-        if not t:
-            continue
-        ex = list(t["extra_holdouts"].values())
-        nce = f"{ex[0]['policy_ce'][0]:.4f} -> {ex[0]['policy_ce'][1]:.4f}" if ex else ""
-        nmse = f"{ex[0]['value_mse'][0]:.4f} -> {ex[0]['value_mse'][1]:.4f}" if ex else ""
-        tpl, tvl = t.get("train_policy_loss"), t.get("train_value_loss")
-        L.append(f"| {k} | {t['positions']['train']} "
-                 f"| {'' if tpl is None else f'{tpl:.4f}'} | {'' if tvl is None else f'{tvl:.4f}'} "
-                 f"| {t['holdout_policy_ce'][0]:.4f} -> {t['holdout_policy_ce'][1]:.4f} "
-                 f"| {t['holdout_value_mse'][0]:.4f} -> {t['holdout_value_mse'][1]:.4f} "
-                 f"| {nce} | {nmse} | {t['train_seconds']} |")
+    trains = {k: m["train"] for k, m in mons.items() if m.get("train")}
+    newest = any(t["extra_holdouts"] for t in trains.values())
+    if newest:   # rev2: a newest-data holdout per generation
+        L += ["", "## Training: start -> after the epoch", "",
+              "| gen | train pos | fixed holdout CE | fixed vMSE | newest CE | newest vMSE | s |",
+              "|---|---|---|---|---|---|---|"]
+    else:        # matched40k: no newest holdout (all data trains); train loss instead
+        L += ["", "## Training: start -> after the epoch", "",
+              "| gen | train pos | train CE | train vMSE | fixed holdout CE | fixed vMSE | s |",
+              "|---|---|---|---|---|---|---|"]
+    for k, t in trains.items():
+        fixed = (f"| {t['holdout_policy_ce'][0]:.4f} -> {t['holdout_policy_ce'][1]:.4f} "
+                 f"| {t['holdout_value_mse'][0]:.4f} -> {t['holdout_value_mse'][1]:.4f} ")
+        if newest:
+            ex = list(t["extra_holdouts"].values())
+            nce = f"{ex[0]['policy_ce'][0]:.4f} -> {ex[0]['policy_ce'][1]:.4f}" if ex else ""
+            nmse = f"{ex[0]['value_mse'][0]:.4f} -> {ex[0]['value_mse'][1]:.4f}" if ex else ""
+            L.append(f"| {k} | {t['positions']['train']} {fixed}| {nce} | {nmse} "
+                     f"| {t['train_seconds']} |")
+        else:
+            tpl, tvl = t.get("train_policy_loss"), t.get("train_value_loss")
+            L.append(f"| {k} | {t['positions']['train']} "
+                     f"| {'' if tpl is None else f'{tpl:.4f}'} "
+                     f"| {'' if tvl is None else f'{tvl:.4f}'} {fixed}| {t['train_seconds']} |")
     if not m1s and not has("m4"):
         L.append("")
         _write_text(os.path.join(out, "summary.md"), L)

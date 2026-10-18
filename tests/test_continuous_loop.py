@@ -526,7 +526,7 @@ def test_matched40k_wiring_end_to_end(tmp_path, monkeypatch):
     sf = by("sf_elo")
     assert len(sf) == 1 and "100:fixed:1940,2040,2140:1000" in sf[0]
     assert len(by("diag")) == 4
-    final = json.loads((out / "final" / "final.json").read_text())
+    final = json.loads((out / "gen_4" / "final" / "final.json").read_text())
     assert final["reading"] == "PASS" and final["m1"]["elo"] == 2045.0
     text = (out / "summary.md").read_text()
     assert "## Final measurements on gen 4" in text and "**PASS**" in text
@@ -536,3 +536,72 @@ def test_matched40k_wiring_end_to_end(tmp_path, monkeypatch):
     assert again.run(4) == 0 and again.cmds == []               # resume: all done
     with pytest.raises(cl.StepFailed, match="belongs to profile 'matched40k'"):
         cl.Driver(str(out), "PY", "/w/b/s/sf.py", "/sf", 12).run(4)
+
+
+def _hold(tmp_path, monkeypatch):
+    hold = tmp_path / "gen_08_selfplay"
+    hold.mkdir()
+    for j in cl.FIXED_HOLDOUT_PARTS:
+        (hold / cl.part_name(j)).write_bytes(b"x")
+    monkeypatch.setattr(cl, "FIXED_HOLDOUT_DIR", str(hold))
+
+
+def test_matched40k_final_is_per_target_generation(tmp_path, monkeypatch):
+    """--generations 1 then 4: gen 4's final steps run fresh (own dir), never
+    reusing gen 1's Stockfish games; the summary reports the latest final."""
+    _hold(tmp_path, monkeypatch)
+    out = tmp_path / "c"
+    d1 = _WiredDriver(str(out))
+    assert d1.run(1) == 0 and (out / "gen_1" / "final" / "final.json").exists()
+    d4 = _WiredDriver(str(out))
+    assert d4.run(4) == 0
+    sf = [c for c in d4.cmds if "sf_elo" in " ".join(c)]
+    assert len(sf) == 1 and sf[0][sf[0].index("--out") + 1] == str(out / "gen_4" / "final" / "m1")
+    assert "## Final measurements on gen 4" in (out / "summary.md").read_text()
+
+
+def test_matched40k_resume_after_publish_still_checks_the_full_pass(tmp_path, monkeypatch):
+    _hold(tmp_path, monkeypatch)
+    out = tmp_path / "c"
+    out.mkdir()
+    d = _WiredDriver(str(out))
+    d.setup()
+    d.state.bind_profile(M40.name)
+    d.do_selfplay(1)
+    g = out / "gen_1"
+    open(g / "model.pth", "wb").close()                          # published, marker missing
+    cl._write_json({"n_sampled": 900, "positions_available": 1000}, str(g / "sample_mix.json"))
+    with pytest.raises(cl.StepFailed, match="not one full pass"):
+        d.do_train(1)
+    cl._write_json({"n_sampled": 1000, "positions_available": 1000}, str(g / "sample_mix.json"))
+    assert d.do_train(1)["recovered"] is True
+
+
+def test_legacy_state_with_only_a_manifest_is_rev2(tmp_path):
+    """A rev2 driver killed after setup leaves seed buffers but no finished step:
+    matched40k must not adopt it (its training would include gen_07/gen_08)."""
+    s = cl.LoopState(str(tmp_path))
+    s.add_buffer(-1, "gen_07/selfplay")
+    with pytest.raises(cl.StepFailed, match="belongs to profile 'rev2'"):
+        cl.LoopState(str(tmp_path)).bind_profile("matched40k")
+    cl.LoopState(str(tmp_path)).bind_profile("rev2")
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    cl.LoopState(str(fresh)).bind_profile("matched40k")
+    assert json.loads((fresh / "state.json").read_text())["profile"] == "matched40k"
+
+
+def test_rev2_training_table_keeps_its_columns(tmp_path):
+    os.makedirs(tmp_path / "gen_1")
+    mon = _monitor(1, 2000.0)
+    mon["train"] = {"positions": {"train": 5}, "train_seconds": 1.0,
+                    "holdout_policy_ce": [1.6, 1.5], "holdout_value_mse": [0.3, 0.29],
+                    "train_policy_loss": 1.4, "train_value_loss": 0.2,
+                    "extra_holdouts": {"holdout_newest": {"policy_ce": [1.7, 1.6],
+                                                          "value_mse": [0.31, 0.3]}}}
+    cl._write_json(mon, str(tmp_path / "gen_1" / "monitor.json"))
+    cl.write_summary(str(tmp_path))
+    text = (tmp_path / "summary.md").read_text()
+    assert ("| gen | train pos | fixed holdout CE | fixed vMSE | newest CE | newest vMSE | s |"
+            in text)
+    assert "| 1 | 5 | 1.6000 -> 1.5000 | 0.3000 -> 0.2900 | 1.7000 -> 1.6000 | 0.3100 -> 0.3000 | 1.0 |" in text
