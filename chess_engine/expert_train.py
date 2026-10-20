@@ -153,7 +153,9 @@ class Data:
 
 def onehot_pi(pi_off, pi_idx, pi_prob):
     """Replace each row's visit distribution with a one-hot on its most-visited
-    move (ties -> the first stored entry). -> (pi_off, pi_idx, pi_prob) tensors."""
+    move (ties -> the first stored entry). Every entry is kept, with probability
+    0, because the entries also define the legal-move mask (dense_targets).
+    -> (pi_off, pi_idx, pi_prob) tensors."""
     off = pi_off.numpy()
     prob = pi_prob.numpy()
     lens = np.diff(off)
@@ -166,9 +168,9 @@ def onehot_pi(pi_off, pi_idx, pi_prob):
     hit = np.flatnonzero(prob == seg_max[row_of])
     _, first = np.unique(row_of[hit], return_index=True)
     pick = hit[first]
-    return (torch.arange(len(lens) + 1, dtype=torch.int64),
-            pi_idx[torch.from_numpy(pick)].clone(),
-            torch.ones(len(lens), dtype=pi_prob.dtype))
+    out = torch.zeros_like(pi_prob)
+    out[torch.from_numpy(pick)] = 1.0
+    return pi_off.clone(), pi_idx.clone(), out
 
 
 def onehot_data(data):

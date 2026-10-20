@@ -10,9 +10,9 @@ def test_onehot_picks_most_visited_and_first_tie():
     idx = torch.tensor([10, 11, 12, 20, 30, 31], dtype=torch.int16)
     prob = torch.tensor([0.2, 0.5, 0.3, 1.0, 0.5, 0.5], dtype=torch.float32)
     o, i, p = onehot_pi(off, idx, prob)
-    assert o.tolist() == [0, 1, 2, 3]
-    assert i.tolist() == [11, 20, 30]
-    assert p.tolist() == [1.0, 1.0, 1.0]
+    assert o.tolist() == off.tolist()            # every legal entry kept (legal mask)
+    assert i.tolist() == idx.tolist()
+    assert p.tolist() == [0.0, 1.0, 0.0, 1.0, 1.0, 0.0]
     assert i.dtype == torch.int16 and p.dtype == torch.float32
 
 
