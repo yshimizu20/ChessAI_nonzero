@@ -216,9 +216,10 @@ def _game_coroutine(game_seed, cfg, tally=None):
         if abs(float(probs.sum()) - 1.0) >= 1e-4:
             raise AssertionError(f"pi sums to {probs.sum()} in {board.fen()}")
         ply = len(board.move_stack)
-        nq = root_n_q(root, moves) if cfg.get("store_q", False) else None
+        # --store-q on appends (N, Q) as a 6th element; off keeps the 5-tuple
+        nq = (root_n_q(root, moves),) if cfg.get("store_q", False) else ()
         records.append((state_int8(board), idx.astype(np.int16), probs,
-                        board.turn == chess.WHITE, ply, nq))
+                        board.turn == chess.WHITE, ply) + nq)
         fens.append(board.fen())
         if ply < cfg["temp_plies"]:
             k = int(torch.multinomial(torch.from_numpy(probs), 1, generator=gen))
@@ -318,10 +319,11 @@ def _assemble(games, results):
         stats["games_kept"] += 1
         stats[{"1-0": "W", "1/2-1/2": "D", "0-1": "L"}[result]] += 1
         zs.append(z_labels(records, result))
-        for state, idx, prob, _, ply, nq in records:
-            if nq is not None:
-                ns.append(nq[0])
-                qs.append(nq[1])
+        for rec in records:
+            state, idx, prob, _, ply = rec[:5]
+            if len(rec) > 5:
+                ns.append(rec[5][0])
+                qs.append(rec[5][1])
             states.append(state)
             idxs.append(idx)
             probs.append(prob)

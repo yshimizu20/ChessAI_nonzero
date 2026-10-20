@@ -80,13 +80,13 @@ def test_selfplay_stores_root_n_q(net):
         assert (np.abs(q[n > 0]) <= 1.0 + 1e-6).all()
     arrays = selfplay_gen._assemble([0], {0: (records, result)})
     assert len(arrays["pi_n"]) == len(arrays["pi_q"]) == len(arrays["pi_idx"])
-    off = selfplay_gen._assemble([0], {0: ([r[:5] + (None,) for r in records], result)})
+    off = selfplay_gen._assemble([0], {0: ([r[:5] for r in records], result)})
     assert "pi_n" not in off and "pi_q" not in off
 
 
 def test_store_q_off_by_default(net):
     records, _, _ = selfplay_gen.play_one_game(net, CPU, 3, _cfg())
-    assert all(r[5] is None for r in records)
+    assert all(len(r) == 5 for r in records)
 
 
 def test_prior_matches_search_prior(net):
