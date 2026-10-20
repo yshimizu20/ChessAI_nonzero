@@ -75,7 +75,7 @@ import os
 import sys
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 import torch
@@ -149,6 +149,32 @@ class Data:
     holdout: torch.Tensor   # (n,) bool
     game_key: np.ndarray    # (n,) int64 = data dir index * 2**32 + game
     sources: list           # one dict per --data dir (path + recorder meta totals)
+
+
+def onehot_pi(pi_off, pi_idx, pi_prob):
+    """Replace each row's visit distribution with a one-hot on its most-visited
+    move (ties -> the first stored entry). -> (pi_off, pi_idx, pi_prob) tensors."""
+    off = pi_off.numpy()
+    prob = pi_prob.numpy()
+    lens = np.diff(off)
+    if len(lens) == 0:
+        return pi_off.clone(), pi_idx.clone(), pi_prob.clone()
+    if (lens <= 0).any():
+        raise ValueError(f"{int((lens <= 0).sum())} row(s) with an empty pi")
+    seg_max = np.maximum.reduceat(prob, off[:-1])
+    row_of = np.repeat(np.arange(len(lens)), lens)
+    hit = np.flatnonzero(prob == seg_max[row_of])
+    _, first = np.unique(row_of[hit], return_index=True)
+    pick = hit[first]
+    return (torch.arange(len(lens) + 1, dtype=torch.int64),
+            pi_idx[torch.from_numpy(pick)].clone(),
+            torch.ones(len(lens), dtype=pi_prob.dtype))
+
+
+def onehot_data(data):
+    """`data` with its policy target replaced by onehot_pi (states, z unchanged)."""
+    off, idx, prob = onehot_pi(data.pi_off, data.pi_idx, data.pi_prob)
+    return replace(data, pi_off=off, pi_idx=idx, pi_prob=prob)
 
 
 def holdout_games(recorder_seed, games, frac):
@@ -651,6 +677,12 @@ def train(args):
                      for d in args.holdout_dir[1:]]
     except (ValueError, OSError) as e:
         return fail(str(e))
+    if args.policy_target == "onehot":
+        data = onehot_data(data)
+        if hold_data is not None:
+            hold_data = onehot_data(hold_data)
+        extra = [(name, onehot_data(d)) for name, d in extra]
+        print("policy target: one-hot on the most-visited move", flush=True)
     if hold_data is None:
         hold_rows = torch.nonzero(data.holdout).squeeze(1)
         train_rows = torch.nonzero(~data.holdout).squeeze(1)
@@ -798,6 +830,9 @@ def parse_args(argv=None):
                    help="JSON files, each a list of part paths never sampled")
     p.add_argument("--holdout-dir", nargs="+", default=None,
                    help="dirs of part files to evaluate on; the first selects the best epoch")
+    p.add_argument("--policy-target", default="visits", choices=["visits", "onehot"],
+                   help="visits: train toward the stored visit distribution pi (default); "
+                        "onehot: toward its most-visited move only")
     p.add_argument("--export", default="best", choices=["best", "final"],
                    help="best (default): best holdout epoch, epoch 0 included; "
                         "final: the last epoch's weights, no early stop")
