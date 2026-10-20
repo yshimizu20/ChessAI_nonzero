@@ -142,6 +142,7 @@ from chess_engine.utils.moves import legal_flat_indices, state_int8, z_from_resu
 
 GAME_SEED_STRIDE = 1_000_003
 PART_KEYS = ("states", "pi_off", "pi_idx", "pi_prob", "z", "game", "ply", "stats")
+Q_KEYS = ("pi_n", "pi_q")  # --store-q on only: root visits and Q per pi entry (NaN = unvisited)
 STATS_FIELDS = ("games_kept", "capped", "W", "D", "L")  # W/D/L White-absolute
 ARG_KEYS_UNLOCKED = ("workers",)  # may change across a resume
 _ZIP_TIME = (1980, 1, 1, 0, 0, 0)
@@ -215,8 +216,9 @@ def _game_coroutine(game_seed, cfg, tally=None):
         if abs(float(probs.sum()) - 1.0) >= 1e-4:
             raise AssertionError(f"pi sums to {probs.sum()} in {board.fen()}")
         ply = len(board.move_stack)
+        nq = root_n_q(root, moves) if cfg.get("store_q", False) else None
         records.append((state_int8(board), idx.astype(np.int16), probs,
-                        board.turn == chess.WHITE, ply))
+                        board.turn == chess.WHITE, ply, nq))
         fens.append(board.fen())
         if ply < cfg["temp_plies"]:
             k = int(torch.multinomial(torch.from_numpy(probs), 1, generator=gen))
@@ -232,9 +234,20 @@ def _game_coroutine(game_seed, cfg, tally=None):
     return records, result, fens
 
 
+def root_n_q(root, moves):
+    """(N int32, Q float32) per move of `moves` (legal order) from the searched
+    root; Q = W / N from the root's side to move, NaN where N == 0."""
+    at = {m: i for i, m in enumerate(root.moves)}
+    n = np.array([root.N[at[m]] if m in at else 0 for m in moves], dtype=np.int32)
+    w = np.array([root.W[at[m]] if m in at else 0.0 for m in moves], dtype=np.float64)
+    q = np.full(len(moves), np.nan, dtype=np.float32)
+    q[n > 0] = (w[n > 0] / n[n > 0]).astype(np.float32)
+    return n, q
+
+
 def z_labels(records, result):
     """int8 z per record from its side to move; result must be decided."""
-    z = [z_from_result(result, stm_white) for _, _, _, stm_white, _ in records]
+    z = [z_from_result(result, rec[3]) for rec in records]
     if any(v is None for v in z):
         raise ValueError(f"no z for result {result!r}")
     return np.asarray(z, dtype=np.int8)
@@ -295,7 +308,7 @@ def _lockstep_game(game_seed, cfg, tally=None):
 def _assemble(games, results):
     """Part arrays from {g: (records, result)}, iterating `games` in order, so
     the bytes do not depend on the order games finished in."""
-    states, idxs, probs, zs, game_ids, plies = [], [], [], [], [], []
+    states, idxs, probs, zs, game_ids, plies, ns, qs = [], [], [], [], [], [], [], []
     stats = dict.fromkeys(STATS_FIELDS, 0)
     for g in games:
         records, result = results[g]
@@ -305,14 +318,23 @@ def _assemble(games, results):
         stats["games_kept"] += 1
         stats[{"1-0": "W", "1/2-1/2": "D", "0-1": "L"}[result]] += 1
         zs.append(z_labels(records, result))
-        for state, idx, prob, _, ply in records:
+        for state, idx, prob, _, ply, nq in records:
+            if nq is not None:
+                ns.append(nq[0])
+                qs.append(nq[1])
             states.append(state)
             idxs.append(idx)
             probs.append(prob)
             game_ids.append(g)
             plies.append(ply)
     lens = np.array([len(i) for i in idxs], dtype=np.int64)
-    return {
+    if ns and len(ns) != len(idxs):
+        raise AssertionError(f"{len(ns)} of {len(idxs)} records carry root N/Q")
+    extra = {}
+    if ns:
+        extra = {"pi_n": np.concatenate(ns).astype(np.int32),
+                 "pi_q": np.concatenate(qs).astype(np.float32)}
+    return extra | {
         "states": (np.stack(states) if states
                    else np.zeros((0, 21, 8, 8), dtype=np.int8)),
         "pi_off": np.concatenate([[0], np.cumsum(lens)]).astype(np.int64),
@@ -329,7 +351,7 @@ def write_part(arrays, path):
     """Compressed .npz with fixed zip timestamps (deterministic bytes), atomically."""
     def write(f):
         with zipfile.ZipFile(f, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-            for key in PART_KEYS:
+            for key in PART_KEYS + tuple(k for k in Q_KEYS if k in arrays):
                 info = zipfile.ZipInfo(f"{key}.npy", date_time=_ZIP_TIME)
                 info.compress_type = zipfile.ZIP_DEFLATED
                 with zf.open(info, "w", force_zip64=True) as fh:
@@ -517,6 +539,7 @@ def generate(args):
     cfg["lockstep_games"] = args.lockstep_games
     cfg["pipeline"] = pipeline_resolved(args)
     cfg["vl_k"], cfg["vl_frac"] = args.vl_k, args.vl_frac
+    cfg["store_q"] = args.store_q == "on"
     jobs, skipped = [], []
     for j in range(n_jobs):
         path = part_path(args.out_dir, j)
@@ -619,6 +642,10 @@ def parse_args(argv=None):
     p.add_argument("--workers", type=int, default=8)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--device", default="cpu", choices=list(DEVICE_AVAILABLE))
+    p.add_argument("--store-q", default="off", choices=["on", "off"],
+                   help="on: each part also stores pi_n (root visits) and pi_q (root Q from "
+                        "the side to move, NaN if unvisited) per pi entry, for the "
+                        "completed-Q target (chess_engine.cq_target)")
     p.add_argument("--repetition-draws", default="on", choices=["on", "off"],
                    help="the search scores repeated positions as draws (off = "
                         "fivefold only). A meta.json written before this flag "
