@@ -121,3 +121,43 @@ def test_convert_end_to_end(net, tmp_path):
         assert sums == pytest.approx(np.ones(len(off) - 1), abs=1e-5)
     meta = json.load(open(out / "meta.json"))
     assert meta["cq_target"]["c_visit"] == 50.0 and meta["finished_utc"]
+
+
+def _recorded(net, tmp_path):
+    src = tmp_path / "src"
+    model_path = tmp_path / "model.pth"
+    torch.save(net.state_dict(), model_path)
+    argv = ["--model", str(model_path), "--out-dir", str(src), "--games", "2", "--chunk", "2",
+            "--sims", "4", "--workers", "1", "--seed", "0", "--start-fen", KQK, "--store-q", "on"]
+    assert selfplay_gen.main(argv) == 0
+    return src, model_path
+
+
+def _convert(model_path, src, out):
+    return cq_target.main(["--model", str(model_path), "--src", str(src), "--out", str(out),
+                           "--device", "cpu"])
+
+
+def test_convert_keeps_all_capped_part(net, tmp_path):
+    """A part whose games were all capped has no pi_n; it is kept, not refused."""
+    src, model_path = _recorded(net, tmp_path)
+    selfplay_gen.write_part(selfplay_gen._assemble([0], {0: ([], "*")}), str(src / "part_00000.npz"))
+    meta = json.load(open(src / "meta.json"))
+    meta["positions"] = 0
+    json.dump(meta, open(src / "meta.json", "w"))
+    assert _convert(model_path, src, tmp_path / "cq") == 0
+    with np.load(tmp_path / "cq" / "part_00000.npz") as b:
+        assert len(b["z"]) == 0 and len(b["pi_n"]) == 0
+
+
+def test_convert_refuses_wrong_model_and_missing_part(net, tmp_path):
+    src, model_path = _recorded(net, tmp_path)
+    other = tmp_path / "other.pth"
+    torch.manual_seed(1)
+    torch.save(ChessModel(verbose=False).state_dict(), other)
+    with pytest.raises(SystemExit, match="generator"):
+        _convert(other, src, tmp_path / "cq")
+    os.remove(src / "part_00000.npz")
+    with pytest.raises(SystemExit, match="parts"):
+        _convert(model_path, src, tmp_path / "cq")
+    assert not (tmp_path / "cq").exists()
