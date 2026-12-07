@@ -16,6 +16,10 @@ of self-play expert iteration) played Stockfish 19 with `UCI_LimitStrength` at a
 > nothing else. It was not used in training in any capacity: no Stockfish moves, evaluations,
 > or labels are in the training data, and Stockfish results never select which model trains
 > next. The network learns only from human games (Lichess Elite) and from its own self-play.
+> All Stockfish code is in [`bench/stockfish_elo/`](bench/stockfish_elo/), and no training code
+> imports it. The test [`tests/test_stockfish_containment.py`](tests/test_stockfish_containment.py)
+> enforces this in CI. It fails if any other file refers to Stockfish or to any UCI engine, or if
+> the Elo harness gains a training operation.
 
 | Search budget (MCTS simulations per move) | Games | Elo | 95% CI |
 | ---: | ---: | ---: | :---: |
@@ -39,6 +43,9 @@ How to read these numbers:
   temperature 0 and no exploration noise. A game that reaches 300 plies counts as a draw.
 - The Elo comes from a logistic fit with a free slope (the 50% point), because the score falls
   more slowly across Stockfish levels than the standard 400-point curve predicts.
+- Reproduce: [`bench/stockfish_elo/sf_elo.py`](bench/stockfish_elo/sf_elo.py). Every game
+  (moves, result, Stockfish level) is in `bench/stockfish_elo/results*/games.jsonl`, and the fits
+  are in the `summary.json` next to each file.
 
 ## Similar Projects
 - [Chess Engine using the AlphaZero algorithm](https://github.com/yshimizu20/ChessAI_alphazero)
